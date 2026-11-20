@@ -233,6 +233,10 @@ out of git; they contain the book photos.
 10. `TextbookScanner.spec` (one-folder) may lag the one-file spec.
 11. Performance: ~20 s for 2 pages; a 300-page book is roughly 1–1.5 h
     including OCR. The user is fine with that.
+12. The UI label **“Flat-field reference”** is photography jargon and confused
+    the user. Consider renaming it to “White-sheet light reference” (keep the
+    DB column `flatfield_page`), with the hint “corrects uneven light, not page
+    shape”.
 
 ## Next recommended checks
 
