@@ -37,7 +37,7 @@
           <span class="hint">JPEG/PNG/TIFF. RAW files are archived untouched; re-importing rebuilds the page list.</span>
         </label>
 
-        <div class="field-grid field-grid-3">
+        <div class="field-grid field-grid-2">
           <label class="field">
             <span class="field-label">Page shape</span>
             <select name="page_size" id="page-size">
@@ -47,24 +47,12 @@
               {% endfor %}
               <option value="custom" {% if project['page_size'] == 'custom' %}selected{% endif %}>Custom size…</option>
             </select>
-            <span class="hint">Auto measures the shape; changing it needs a re-import.</span>
+            <span class="hint">Auto estimates the shape; exact sizes are more reliable. Changing it needs a re-import.</span>
           </label>
           <label class="field">
             <span class="field-label">Resolution</span>
             <input type="number" name="dpi" min="150" max="600" step="50" value="{{ project['dpi'] }}">
             <span class="hint">300 dpi is the sweet spot; 400 for small print.</span>
-          </label>
-          <label class="field">
-            <span class="field-label">Flat-field reference</span>
-            <select name="flatfield_page">
-              <option value="">None</option>
-              {% for page in pages %}
-                <option value="{{ page['page_no'] }}" {% if project['flatfield_page'] == page['page_no'] %}selected{% endif %}>
-                  Page {{ page['page_no'] }}{% if page['page_no'] == 1 %} (white sheet){% endif %}
-                </option>
-              {% endfor %}
-            </select>
-            <span class="hint">A blank white sheet, excluded from the PDF.</span>
           </label>
         </div>
 
@@ -99,14 +87,18 @@
               <span>Neutralize paper (auto WB)</span>
             </label>
             <label class="check">
+              <input type="checkbox" name="smart_dewarp" {% if project['smart_dewarp'] %}checked{% endif %}>
+              <span>Automatic curl correction (checked)</span>
+            </label>
+            <label class="check">
               <input type="checkbox" name="dewarp" {% if project['dewarp'] %}checked{% endif %}>
-              <span>Dewarp curved pages (UVDoc)</span>
+              <span>UVDoc for unrectified pages (experimental)</span>
             </label>
           </div>
           <p class="hint">
-            Split + smart crop find the paper edges and the fold, then straighten each page — with or without a book cradle.
-            Auto WB neutralises the paper; a white-sheet reference is more accurate.
-            Dewarp is skipped once the page is straightened.
+            Smart crop finds the paper edges and straightens single pages. Splitting spreads also finds the fold — with or without a book cradle.
+            Auto WB is used only when no white-sheet reference is added.
+            Automatic curl correction checks straightness and word retention, keeping the existing page when unsure. Experimental UVDoc is skipped once perspective is corrected.
           </p>
         </fieldset>
 
@@ -115,8 +107,8 @@
             <span class="field-label">OCR engine</span>
             <select name="ocr_engine">
               <option value="auto" {% if project['ocr_engine'] == 'auto' %}selected{% endif %}>Auto (RapidOCR, else Tesseract)</option>
-              <option value="rapidocr" {% if project['ocr_engine'] == 'rapidocr' %}selected{% endif %}>RapidOCR — best full-page layout</option>
-              <option value="tesseract" {% if project['ocr_engine'] == 'tesseract' %}selected{% endif %}>Tesseract — fast, simple pages</option>
+              <option value="rapidocr" {% if project['ocr_engine'] == 'rapidocr' %}selected{% endif %}>RapidOCR — neural text detection</option>
+              <option value="tesseract" {% if project['ocr_engine'] == 'tesseract' %}selected{% endif %}>Tesseract — German prose</option>
             </select>
           </label>
           <label class="field">
@@ -129,7 +121,7 @@
           </label>
         </div>
         <p class="hint">
-          RapidOCR handles full-page schoolbook layouts best; Tesseract is faster on plain prose.
+          The engines handle layouts differently and can miss different text. Compare a few pages; both preserve the visible page images.
           Old Fraktur needs a separate model.
         </p>
 
@@ -138,6 +130,48 @@
           <button class="btn btn-primary" type="submit" name="start_import" value="1">Save &amp; import images</button>
         </div>
       </form>
+
+      <div class="calibration-panel">
+        <h3>White-sheet light reference</h3>
+        <p class="card-sub">Optional: a separate photo for white balance. Broad light correction is added when the reference is suitable. Never added to the book or PDF.</p>
+        {% if project['flatfield_path'] %}
+          <div class="calibration-current">
+            <a href="/projects/{{ project['id'] }}/calibration/preview" target="_blank" aria-label="Preview white-sheet reference">
+              <img src="/projects/{{ project['id'] }}/calibration/preview" alt="Your white-sheet calibration photo">
+            </a>
+            <div class="calibration-details">
+              <strong class="calibration-name">{{ project['flatfield_name'] or 'White-sheet photo' }}</strong>
+              <p class="hint">Saved with this book. Kept when you re-import the book photos.</p>
+            </div>
+            <form method="post" action="/projects/{{ project['id'] }}/calibration/remove">
+              <button class="btn" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>Remove reference</button>
+            </form>
+          </div>
+        {% elif project['flatfield_page'] %}
+          <div class="calibration-legacy">
+            <p class="hint">Older setting: book page {{ project['flatfield_page'] }} is used as the reference and excluded from the PDF. Add a separate photo below to replace it.</p>
+            <form method="post" action="/projects/{{ project['id'] }}/calibration/remove">
+              <button class="btn" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>Stop using book page</button>
+            </form>
+          </div>
+        {% endif %}
+        <form method="post" action="/projects/{{ project['id'] }}/calibration" enctype="multipart/form-data" class="calibration-upload">
+          <label class="field">
+            <span class="field-label">{{ 'Replace reference photo' if project['flatfield_path'] else 'Choose a white-sheet photo' }}</span>
+            <input type="file" name="white_sheet" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp" required {% if job_state in ['queued', 'running'] %}disabled{% endif %}>
+          </label>
+          <button class="btn" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>{{ 'Replace reference' if project['flatfield_path'] else 'Add reference' }}</button>
+        </form>
+        <p class="hint calibration-hint">Use a blank matte white sheet under the same light; avoid clipped whites. Page placement may vary. Different framing still works for white balance; shading correction needs roughly matching framing and enough sheet coverage. JPEG/PNG/TIFF/WebP, including phone HDR JPEGs, up to 64 MB.</p>
+        {% if calibration_needs_reimport %}
+          <p class="hint calibration-hint">White balance works with these older imports. Re-import only if you want to enable broad light correction with a suitable reference.</p>
+        {% elif project['status'] == 'calibration_changed' %}
+          <p class="calibration-notice">Reference changed. Run “Process book” to apply the change.</p>
+        {% endif %}
+        {% if project['flatfield_path'] and project['status'] != 'calibration_changed' and reference_wb_only_count %}
+          <p class="hint calibration-hint">Reference used for white balance only on {{ reference_wb_only_count }} page{{ 's' if reference_wb_only_count != 1 else '' }}. Shading correction was skipped because framing or sheet coverage differed — normal for handheld reference shots.</p>
+        {% endif %}
+      </div>
     </section>
 
     <section class="card">
@@ -203,6 +237,9 @@
         <h2>Output</h2>
       </div>
       {% if pdf_exists %}
+        {% if project['status'] == 'calibration_changed' %}
+          <p class="calibration-notice">This PDF is from the previous run. Process the book to update it.</p>
+        {% endif %}
         <a class="output-primary" href="/projects/{{ project['id'] }}/output/book.pdf" target="_blank">
           <span class="output-title">book.pdf</span>
           <span class="output-sub">The searchable book — this is the file you keep.</span>

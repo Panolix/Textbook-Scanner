@@ -19,9 +19,169 @@ dark theme, no terminal, no browser tab.
 
 ## Current state
 
-- Canonical exe: `Textbook Scanner.exe` (single file, ~227 MB, built
-  2026-11-20 12:57). Shortcuts point at it. It embeds Python, OCRmyPDF,
+- **Guarded automatic curl correction implemented (2026-11-20):**
+  `pipeline/smart_dewarp.py` uses OpenCV glyph components/printed baselines to
+  detect curvature and fit a low-dimensional smooth vertical mesh. This is
+  custom orchestration/math around established CV/OCR tools, not a new trained
+  OCR engine or an unconstrained UVDoc pass. All frame edges are anchored.
+- New project column `smart_dewarp` defaults to 1 and is in the update whitelist.
+  It runs after rectification/lighting/resolution fitting, only on `page_rectified`
+  or `page_warped` pages. It tests strengths 1/.75/.5/.4 and requires regular
+  geometry, at least 20%/0.5-pixel straightness improvement, stable text-line
+  count and at least 95% strong-token retention/confident-character count, with no
+  material confidence drop. A stricter 98% native-resolution guard can veto thumbnail
+  approval. Tesseract is preferred for checking, with bundled RapidOCR fallback
+  when no external Tesseract is available. No guard model downloads are initiated.
+- Accepted pages get `smart_dewarped` and a saved
+  `work/page_XXXX_before_dewarp.jpg`; rejected/failed checks keep the existing
+  image with `dewarp_review`. Flat/text-insufficient pages are left unchanged.
+  Each page gets `work/page_XXXX.dewarp.json`. API:
+  `/api/projects/<id>/pages/<page>/dewarp`. The page preview now has Processed /
+  Before curl correction toggles on accepted pages. `dewarp_review` is amber.
+- Full phone test with current gates: 2 accepted corrections (printed pages
+  10 and 18), 5 flat no-ops, 3 conservative review fallbacks. Measured text-line
+  curl score reductions were about 49% and 26%; these are **not** OCR accuracy
+  percentages. The 13 selected introduction search terms remain present.
+  The full PDF still has 10 pages; Tesseract reading-order/footer recognition
+  errors remain, including on pages not changed by the new stage.
+- **50 tests passed**, including synthetic geometry/word-coverage guards,
+  native-resolution veto, no-download behavior, settings/preview/report routes,
+  pipeline failure preservation, and both opt-in original OCR fixture tests.
+  Real-image experiment uses isolated state under
+  `C:\Users\panag\AppData\Local\Temp\opencode\smart-dewarp-lab`.
+
+- **Real phone test / casual reference handling (2026-11-20):** user supplied
+  `C:\Users\panag\ownCloud\Test` with `IMG_6576.JPG` (white sheet) and
+  `IMG_6581.JPG`–`IMG_6585.JPG` (five spreads). iPhone Air, 48 MP, ISO 50,
+  f/1.6, similar exposures. These `.JPG` files are MPO/multi-picture images
+  with extra HDR/gain-map frames; the old calibration uploader rejected them.
+  `store_reference` now accepts MPO and uses the EXIF-corrected primary frame.
+- User explicitly rejected any requirement for precisely aligned sheet/page
+  placement. External reference white balance now works across framing and
+  orientation differences; spatial correction is attempted only when camera
+  geometry is available, framing is compatible and the mapped white sheet
+  covers at least 90% of the page image. Small shifts are tolerated. Otherwise
+  processing uses `reference_wb,reference_wb_only` and continues, not an error.
+  The UI explains this normal handheld fallback; old imports can use white
+  balance without re-importing. No vendor/dependency files were changed.
+- Phone tests run in isolated writable state under
+  `C:\Users\panag\AppData\Local\Temp\opencode\textbook-phone-review-n4em9wl_`.
+  Originals and the real application database/books remain untouched.
+  Three initial complete runs (reference WB, auto WB, camera colour) produced
+  10 upright pages, printed order 10–19, all rectified, ~28,340 text characters.
+  Auto aspect varies 1.3868–1.3936 (<0.5%); user chose auto for this evaluation,
+  so physical dimensions are not independently verified. Reference white point
+  is already neutral (~225 RGB), correction <0.3%, no measured clipped whites.
+- Visual QA: page numbers/headers/graphics retained, a narrow outer cover strip
+  and residual gutter curl remain. A luminance-only edge-trim probe did not
+  improve the phone crop and shifted the stable Fuji fixture, so it was rejected
+  and **not** applied. Prefer a safe outer margin over clipping book content.
+- OCR QA found a real limitation missed by character-count-only smoke tests:
+  default RapidOCR drops several visible intro lines on printed pages 14/18.
+  Tesseract recovers more of them but mixes some sidebars/line order. Testing
+  RapidOCR's public `max_side_len=4096` setting alone did not fix this and was
+  worse on the three probe pages; that setting was **not** adopted.
+- New regression coverage includes MPO primary-frame handling, reference WB
+  across different framing, old geometry-free spread imports, partial-sheet
+  coverage, dark references, global white point and small-shift tolerance.
+
+- **Single-page geometry fixed (2026-11-20):** import now auto-rotates the camera
+  photo, detects four corners when smart crop is on, warps to the selected
+  proportions and saves the same geometry sidecar used by calibration. Known
+  A sizes follow the upright page orientation; custom dimensions also support
+  square, landscape and narrow formats. The shared warp no longer ignores
+  aspects outside the old 1.05–2.0 portrait-only interval.
+- Single-page imports are tagged `single_page`, `page_rectified` when successful,
+  and `orientation_checked` when checked at import (including zero rotation).
+  Rectified pages skip another warp, Hough deskew and UVDoc. Failed detection
+  keeps the full frame with `low_edge_confidence`; disabling smart crop really
+  preserves the full single-photo frame. No cross-page crop template is guessed.
+- Old raw single-page sources can be fixed by processing without re-import.
+  Their runtime warp is tagged `page_warped`, not import provenance, and stale
+  preprocessing-only rotation flags are discarded. Reprocessing starts from
+  the original raw source and gives the same result; UVDoc is skipped when that
+  legacy source has already been squared by the runtime four-point warp.
+- `pipeline/page_geometry.py` holds shared single-page detection/corner ordering
+  and aspect selection. `build_pdf.py` supplies an img2pdf layout callback using
+  the intended physical long edge, eliminating rounding errors from JPEG DPI.
+- **31 tests passed**, including full spread OCR and an isolated photographic
+  single page from `DSCF3529.JPG` with 195×260 mm output and >1,500 characters.
+  `tests/test_single_page.py` also checks rotations/reference mapping, A4/A5,
+  auto proportions, square/landscape/narrow custom sizes, retained corner
+  markers, idempotency, crop-off behavior and uncertain-edge fallback.
+  A genuinely new standalone camera capture is still needed for visual QA.
+
+- **Separate white-sheet calibration (2026-11-20):** the book workspace now has
+  a file picker plus Add/Replace/Remove reference and a preview. No numbered
+  book page needs to be designated as the calibration sheet. References live
+  under `<book>/calibration/white-sheet.jpg` and survive media re-imports.
+- New DB columns: `flatfield_path`, `flatfield_name`, `flatfield_hash`. Legacy
+  `flatfield_page` settings remain readable until explicitly replaced/removed;
+  ordinary settings saves preserve them. Matching reference files in the camera
+  folder are excluded by their original SHA-256, even if renamed.
+- Spread imports write `source/page_XXXX.geometry.json` recording the camera
+  frame size, rotation and quad/aspect or fallback crop. The separate reference
+  follows exactly that geometry before light correction. **Old spreads without
+  sidecars require a one-time re-import**; both UI and processing explain it.
+- Flat-field correction now uses a neutral white point (so it corrects colour
+  cast), ignores the dark stand using a normalized masked blur, bounds gains,
+  and takes priority over page-content auto WB. It still blends 85% correction.
+- **19 automated tests passed**, including the opt-in complete fixture OCR
+  pipeline. Writable state is temporary, so tests do not add books to the real
+  database. No real calibration-sheet photo was available; light correction is
+  checked with synthetic casts/gradients and geometry mapping tests.
+- SQLite contexts now close their connections after commit/rollback (the old
+  behavior leaked Windows database handles), and single-page image-size reads
+  close their image file handles.
+
+- Canonical exe: `Textbook Scanner.exe` (single file, 237,959,025 bytes, built
+  2026-11-20, includes guarded automatic curl correction, phone MPO support, flexible reference WB and fixed single-page geometry). Shortcuts point at it. It embeds Python, OCRmyPDF,
   RapidOCR, OpenCV, Tesseract data and the UVDoc model.
+- Latest smart-curl build verified in the packaged exe on four actual phone
+  pages: accepted / flat / review / flat. Before/after preview and report API
+  passed; both preview images load at full dimensions, rejected pages have no
+  comparison, and the UI was checked at 1440 and 1000 px widths. Installed
+  canonical exe matches tested build by SHA-256. Prior exe backup:
+  `C:\Users\panag\AppData\Local\Temp\opencode\Textbook Scanner-before-smart-curl-20261120-161202.exe`.
+- Final smart-curl phone PDF and comparison images are under
+  `data/smart-curl-review-2026-11-20/`; the 13 selected prose search terms remain
+  present. Native word/character retention uses the stricter 98% threshold.
+- Latest phone-reference build was tested from `dist/` on the user's actual
+  multi-picture `IMG_6583.JPG` plus portrait `IMG_6576.JPG`: uploaded successfully,
+  sheet excluded, 2 pages, 5,144 text characters, `reference_wb_only` on both,
+  selected introductory search terms recovered with Tesseract. Installed exe
+  matches the tested build by SHA-256. Previous exe backup:
+  `C:\Users\panag\AppData\Local\Temp\opencode\Textbook Scanner-before-phone-test-20261120-143755.exe`.
+- Complete phone review and result PDFs saved under
+  `data/phone-test-review-2026-11-20/`. `book.pdf` is the 400 dpi Tesseract
+  result (10 pages, 29,258 text characters, 32,873,133 bytes). The 300 dpi
+  Tesseract and RapidOCR comparisons are also retained. See `REVIEW.md` there.
+- On 13 selected search terms from two visible introductions, Tesseract
+  300/400 dpi retained all 13; default RapidOCR retained 4. This is **not** an
+  overall OCR accuracy percentage. Some Tesseract sidebar/line ordering and
+  recognition errors remain. OCR labels/docs no longer claim one engine is
+  universally best. The default engine selection was not changed blindly.
+- **36 regression tests passed**, including the opt-in original spread and
+  single-page OCR tests. No vendor/dependency files were changed; the edge trim
+  and higher-RapidOCR-resolution probes were not adopted.
+- Latest packaged single-page check: separate reference → import → Process book
+  produced 1 searchable page at **194.979 × 260.0 mm**, 2,433 text characters,
+  1,446,589 bytes, flags `single_page,page_rectified,flatfield,reference_wb`.
+  The test used one page isolated from the camera fixture and a synthetic
+  neutral reference. It ran in `dist/`, leaving the real book/database untouched.
+  Tested build was copied to the canonical exe and SHA-256 equality checked.
+  Previous calibration-only exe preserved at
+  `C:\Users\panag\AppData\Local\Temp\opencode\Textbook Scanner-before-single-page-20261120-134415.exe`.
+- New one-file build verified with separate-reference upload → spread import →
+  one-click Process book: 2 pages, A4-like geometry, 5,262 text characters,
+  flags `flatfield,reference_wb` with no page-content `auto_wb`. This check used
+  a synthetic neutral reference, not an actual lighting calibration. The build
+  was tested in `dist/` to keep the real database and existing book untouched,
+  then copied to the canonical exe. Prior exe backup:
+  `C:\Users\panag\AppData\Local\Temp\opencode\Textbook Scanner-before-calibration-20261120-132259.exe`.
+- The new controls were visually checked at 1440×1000 and the 1000×700 minimum
+  window size; upload/preview were also exercised in the browser. The packaged
+  app was confirmed to open a native window without a terminal.
 - UI: rebuilt on 2026-11-20 — two columns, one primary **Process book** action,
   one primary `book.pdf` output, consistent form grid, neutral/amber page
   flags. A screenshot of the final UI was verified from the packaged exe.
@@ -48,7 +208,7 @@ dark theme, no terminal, no browser tab.
      warps each page to a rectangle. This is the `page_rectified` path.
    - If that fails it falls back to the old bright-box crop + centre split.
 2. **Preprocess** (`pipeline/preprocess.py`)
-   - auto WB, optional flat-field, optional UVDoc, page quad fallback, deskew,
+    - reference-based light/WB correction or auto WB, optional UVDoc, page quad fallback, deskew,
      downscale to the target DPI.
    - `page_rectified` pages skip UVDoc, the Hough deskew and the outer trim:
      the four-point warp already squared them.
@@ -72,9 +232,11 @@ import; preprocess only rescales). The UI hint says so.
 
 ### Flat-field reference — what it is, what it is not
 
-`apply_flatfield()` in `preprocess.py` uses the reference photo as an
-**illumination map**: it blurs the reference heavily, computes a per-pixel gain
-that makes the reference uniform, and applies 85% of that gain to each page.
+`apply_flatfield()` in `preprocess.py` uses the separately uploaded reference
+photo as an **illumination map**: it blurs the reference heavily, excludes dark
+surroundings, computes bounded per-pixel gains with a shared neutral target,
+and blends 85% correction into each page. The separate reference is mapped
+through the import's camera-to-page geometry first.
 It corrects low-frequency light falloff (vignetting), shadows from the
 cradle/stand, and a colour cast.
 
@@ -93,8 +255,9 @@ How to shoot it:
 
 Because the map is blurred, small position differences are harmless. A shadow
 that falls on the book but not on the sheet is not. If the light is already
-even, auto WB is enough. The reference page is marked `reference` and excluded
-from the PDF.
+even, auto WB is enough. The separate reference never appears in the page list
+or PDF. For backwards compatibility only, an older selected book page is still
+marked `reference` and excluded until that setting is replaced or removed.
 
 ## Files that matter
 
@@ -111,6 +274,8 @@ src/textbook_scanner/
   static/app.js                job polling, preview modal, keyboard support
   pipeline/spread.py           bright mask, gutter, white edge, quads, warp
   pipeline/import_images.py    import/rotate/split/rectify
+  pipeline/calibration.py      reference validation/storage and geometry mapping
+  pipeline/page_geometry.py    single-page detection/corner order/aspect selection
   pipeline/preprocess.py       WB, UVDoc, quad fallback, deskew, DPI
   pipeline/orientation.py      OSD + four-rotation OCR scoring
   pipeline/dewarp.py           UVDoc ONNX
@@ -151,10 +316,12 @@ Copy-Item 'dist\Textbook Scanner.exe' 'Textbook Scanner.exe' -Force
 Remove-Item build,dist -Recurse -Force
 ```
 
-Test the quad detection on the fixture (writes `data/cradle_page*.jpg`):
+Current regression tests (isolated writable state):
 
 ```powershell
-uv run python scripts\debug_cradle.py
+uv run python -m unittest discover -s tests -v
+$env:TEXTBOOK_SCANNER_REGRESSION='1'
+uv run python -m unittest discover -s tests -v
 ```
 
 Full pipeline on the fixture (creates a new project each run):
@@ -208,23 +375,25 @@ out of git; they contain the book photos.
 
 ## Known issues / open work
 
-1. **Single-page imports are not rectified.** When `split_spreads` is off,
-   `preprocess.py` uses `find_page_quad` + `warp_page` (max width/height) and
-   the page shape is not enforced. The spread path is the mature one. This
-   should be brought in line, then tested with a real single-page photo.
-2. **`auto` page shape on a single image has nothing to average.** It only
-   affects the DPI scale there. Fine for spreads; a gap for single pages.
-3. **Residual curl at the gutter.** The four-point warp removes the plane, not
-   the paper bend. UVDoc is skipped for rectified pages; a glass platen is the
-   practical fix. Do not just re-enable UVDoc — it shifts/crops the page.
+1. **Single-page geometry is fixed** and covered by the new pipeline tests.
+   Next validate the actual paper boundary/margins on a new standalone photo.
+2. **`auto` on one tilted page remains an estimate.** It now uses the detected
+   quad proportions, but there is no second page to average out perspective
+   bias. Known/custom dimensions are the reliable choice for exact shape.
+3. **Residual curl at the gutter:** the new automatic text-line mesh can improve
+   some pages safely; it does not guarantee a fully flat surface. Strong/graphic
+   curls may be retained for review. UVDoc still stays off on rectified pages.
+   A glass platen helps physically but is not mandatory for the pipeline.
 4. **Outer-edge detection assumes the paper margin is the brightest part** of
    the outer 8%. A full-bleed page falls back to the bright-mask edge (safe).
 5. **Flat (no-cradle) books:** the gutter is the midpoint between the two paper
    outer edges. Good for a centred book; a badly off-centre one could still
    split slightly wrong. The V-cradle path is more precise.
-6. **No automated tests.** The fixture is the only regression data. A small
-   test that runs the pipeline on it and asserts 2 pages / A4-ish / >4k chars
-   would be valuable.
+6. **Regression coverage now exists:** `tests/test_calibration.py` and
+   `tests/test_spread_regression.py`. The full OCR fixture test is opt-in with
+   `TEXTBOOK_SCANNER_REGRESSION=1`; the fixture remains gitignored. The old
+   `scripts/debug_cradle.py` still passes the string `"a4"` to a function that
+   expects a numeric aspect and crashes; use the new fixture test instead.
 7. **OCR quality on maps/sidebars** is text-layer only; the images are kept
    untouched by design. Do not binarize or redraw.
 8. **Page shape changes need a re-import** — easy to forget. The UI hint says
@@ -233,21 +402,22 @@ out of git; they contain the book photos.
 10. `TextbookScanner.spec` (one-folder) may lag the one-file spec.
 11. Performance: ~20 s for 2 pages; a 300-page book is roughly 1–1.5 h
     including OCR. The user is fine with that.
-12. The UI label **“Flat-field reference”** is photography jargon and confused
-    the user. Consider renaming it to “White-sheet light reference” (keep the
-    DB column `flatfield_page`), with the hint “corrects uneven light, not page
-    shape”.
+12. **White-sheet calibration now has its own upload UI**, named “White-sheet
+    light reference”. Next validate with a real separately photographed sheet,
+    under the user's actual light/cradle setup. Match framing and orientation,
+    cover both page areas for spreads, and do not clip the whites.
 
 ## Next recommended checks
 
 1. Start the rebuilt exe, open the fixture project, confirm the UI and
    `Process book` (already verified once on 2026-11-20; re-verify after any
    change).
-2. Implement/test the single-page path (item 1 above).
+2. Test the fixed single-page path on a new standalone camera capture (item 1 above).
 3. Test a genuinely non-A4 book with `auto` and with `custom` dimensions
    (e.g. 195×260) — the custom path is verified to produce 195×260 mm.
 4. Test a flat/no-cradle spread if a photo becomes available.
-5. Add the fixture regression test.
+5. Run `uv run python -m unittest discover -s tests -v`; set
+   `TEXTBOOK_SCANNER_REGRESSION=1` to include the full OCR fixture test.
 6. Only if boundary detection still fails on real books: consider a small
    learned page-boundary model (free ONNX) or a manual crop/split override.
    Do not hardcode colours or a specific book.

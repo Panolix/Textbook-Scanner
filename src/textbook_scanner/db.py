@@ -74,9 +74,19 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class _Connection(sqlite3.Connection):
+    """SQLite's default context commits/rolls back but does not close the file."""
+
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
 def connect() -> sqlite3.Connection:
     settings.ensure_dirs()
-    conn = sqlite3.connect(settings.DB_PATH, timeout=30)
+    conn = sqlite3.connect(settings.DB_PATH, timeout=30, factory=_Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -110,6 +120,22 @@ def init_db() -> None:
             conn.execute("ALTER TABLE projects ADD COLUMN page_width_mm REAL")
         if "page_height_mm" not in columns:
             conn.execute("ALTER TABLE projects ADD COLUMN page_height_mm REAL")
+        if "flatfield_path" not in columns:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN flatfield_path TEXT NOT NULL DEFAULT ''"
+            )
+        if "flatfield_name" not in columns:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN flatfield_name TEXT NOT NULL DEFAULT ''"
+            )
+        if "flatfield_hash" not in columns:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN flatfield_hash TEXT NOT NULL DEFAULT ''"
+            )
+        if "smart_dewarp" not in columns:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN smart_dewarp INTEGER NOT NULL DEFAULT 1"
+            )
 
 
 def slugify(text: str) -> str:
@@ -174,6 +200,9 @@ def update_project(project_id: int, **fields: Any) -> None:
         "source_dir",
         "status",
         "flatfield_page",
+        "flatfield_path",
+        "flatfield_name",
+        "flatfield_hash",
         "split_spreads",
         "page_size",
         "page_width_mm",
@@ -185,6 +214,7 @@ def update_project(project_id: int, **fields: Any) -> None:
         "auto_rotate",
         "smart_crop",
         "dewarp",
+        "smart_dewarp",
         "output_pdf",
         "output_txt",
     }
@@ -344,4 +374,15 @@ def fail_running_jobs() -> None:
         conn.execute(
             "UPDATE jobs SET status = 'error', message = 'Interrupted by app restart' "
             "WHERE status IN ('queued', 'running')"
+        )
+
+
+def has_active_job(project_id: int) -> bool:
+    with connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM jobs WHERE project_id = ? AND status IN ('queued', 'running') LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            is not None
         )

@@ -35,7 +35,14 @@
     <div class="modal-body">
       <button class="modal-close" data-close-modal aria-label="Close">×</button>
       <h3 id="preview-title">Preview</h3>
-      <img id="preview-image" alt="Page preview">
+      <div id="preview-tools" class="preview-tools hidden">
+        <div class="preview-buttons">
+          <button type="button" class="btn btn-primary" data-preview-kind="processed" aria-pressed="true">Processed</button>
+          <button type="button" class="btn" data-preview-kind="before" aria-pressed="false">Before curl correction</button>
+        </div>
+        <p class="hint">Compare the accepted curl correction. Page geometry and lighting are the same in both views.</p>
+      </div>
+      <div id="preview-image-host"></div>
     </div>
   </div>
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import traceback
 from pathlib import Path
 
@@ -11,10 +12,18 @@ from PIL import Image, ImageOps
 
 from .. import db, settings
 from ..jobs import JobContext
+from .calibration import (
+    geometry_path,
+    page_reference,
+    reference_covers_page,
+    reference_wb_gains,
+)
 from .dewarp import dewarp_page
 from .import_images import make_thumb
 from .orientation import apply_rotation, detect_rotation
-from .spread import bright_page_box, crop_box
+from .page_geometry import find_page_quad, order_points, single_page_aspect
+from .spread import bright_page_box, crop_box, warp_spread_page
+from .smart_dewarp import smart_dewarp_page
 
 
 def read_bgr(path: Path) -> np.ndarray:
@@ -27,14 +36,27 @@ def read_bgr(path: Path) -> np.ndarray:
 def apply_flatfield(
     page: np.ndarray, reference: np.ndarray, strength: float = 0.85
 ) -> np.ndarray:
-    """Divide out uneven light using a blank white reference frame."""
+    """Correct uneven light and colour cast using a blank white reference frame."""
     h, w = page.shape[:2]
     ref = cv2.resize(reference, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
-    # A large blur keeps page content from influencing the illumination map.
+    # Ignore the dark stand around the sheet. A normalized blur prevents that
+    # surround from bleeding into the paper's illumination map at its edges.
+    gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+    paper = gray >= max(5.0, float(np.percentile(gray, 90)) * 0.5)
+    if int(paper.sum()) < 100:
+        raise ValueError("White-sheet reference is too dark to measure the light")
+    weights = paper.astype(np.float32)
     sigma = max(30.0, min(h, w) / 18.0)
-    ref_blur = cv2.GaussianBlur(ref, (0, 0), sigmaX=sigma, sigmaY=sigma)
-    ref_mean = ref_blur.mean(axis=(0, 1), keepdims=True)
-    ratio = ref_mean / np.maximum(ref_blur, 1.0)
+    weight_blur = cv2.GaussianBlur(weights, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    ref_blur = cv2.GaussianBlur(
+        ref * weights[..., None], (0, 0), sigmaX=sigma, sigmaY=sigma
+    )
+    ref_blur /= np.maximum(weight_blur[..., None], 0.001)
+    # A shared neutral target corrects the sheet's colour cast as well as
+    # vignetting. Per-channel targets would preserve the original colour cast.
+    target = float(ref[paper].mean())
+    ratio = np.clip(target / np.maximum(ref_blur, 1.0), 0.5, 2.0)
+    ratio[weight_blur < 0.1] = 1.0
     corrected = page.astype(np.float32) * ratio
     blended = page.astype(np.float32) * (1.0 - strength) + corrected * strength
     return np.clip(blended, 0, 255).astype(np.uint8)
@@ -60,37 +82,6 @@ def auto_white_balance(image: np.ndarray) -> np.ndarray:
     gains = target / np.maximum(means, 1.0)
     corrected = image.astype(np.float32) * gains.reshape(1, 1, 3)
     return np.clip(corrected, 0, 255).astype(np.uint8)
-
-
-def order_points(points: np.ndarray) -> np.ndarray:
-    rect = np.zeros((4, 2), dtype="float32")
-    s = points.sum(axis=1)
-    d = np.diff(points, axis=1)
-    rect[0] = points[np.argmin(s)]
-    rect[2] = points[np.argmax(s)]
-    rect[1] = points[np.argmin(d)]
-    rect[3] = points[np.argmax(d)]
-    return rect
-
-
-def find_page_quad(image: np.ndarray) -> np.ndarray | None:
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (7, 7), 0)
-    _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    kernel = np.ones((11, 11), np.uint8)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=2)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=1)
-    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    image_area = image.shape[0] * image.shape[1]
-    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:12]:
-        area = cv2.contourArea(contour)
-        if area < image_area * 0.30:
-            continue
-        perimeter = cv2.arcLength(contour, True)
-        approx = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            return approx.reshape(4, 2).astype("float32")
-    return None
 
 
 def warp_page(image: np.ndarray, points: np.ndarray, margin: int = 12) -> np.ndarray:
@@ -202,8 +193,24 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
         raise RuntimeError("No pages imported yet")
 
     reference: np.ndarray | None = None
-    reference_page = project["flatfield_page"]
-    if reference_page:
+    external_reference = bool(project["flatfield_path"])
+    wb_gains: np.ndarray | None = None
+    reference_page = None if external_reference else project["flatfield_page"]
+    if external_reference:
+        reference_path = Path(project["flatfield_path"])
+        if not reference_path.is_file():
+            raise RuntimeError(
+                "White-sheet reference is missing. Add it again or remove it"
+            )
+        reference = read_bgr(reference_path)
+        try:
+            wb_gains = reference_wb_gains(reference)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        ctx.log(
+            "Using white-sheet white balance; broad light correction only where reference framing and coverage are suitable"
+        )
+    elif reference_page:
         ref_row = db.get_page(project_id, int(reference_page))
         if ref_row is not None:
             ctx.log(f"Using page {reference_page} as flat-field reference")
@@ -240,12 +247,69 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 flag
                 for flag in (page["flags"] or "").split(",")
                 if flag.startswith(
-                    ("split_spread", "spread_crop", "rotated:", "page_rectified")
+                    (
+                        "split_spread",
+                        "spread_crop",
+                        "rotated:",
+                        "page_rectified",
+                        "single_page",
+                        "orientation_checked",
+                    )
                 )
             ]
+            # A legacy single-page rotation happened in preprocessing, not in
+            # its raw source. Do not mistake that stale flag for an import warp.
+            if (
+                "split_spread" not in flags
+                and "single_page" not in flags
+                and not geometry_path(source).exists()
+            ):
+                flags = [
+                    flag
+                    for flag in flags
+                    if not flag.startswith(("rotated:", "page_rectified"))
+                ]
+            if "single_page" in flags and "low_edge_confidence" in (
+                page["flags"] or ""
+            ):
+                flags.append("low_edge_confidence")
 
-            already_rotated = any(
-                flag.startswith("rotated:") for flag in (page["flags"] or "").split(",")
+            # Correct in source coordinates before any additional rotation or
+            # UVDoc. Split-page references follow the import's exact geometry.
+            if reference is not None:
+                if external_reference:
+                    try:
+                        mapped_reference = page_reference(
+                            reference,
+                            source,
+                            "split_spread" in flags or "single_page" in flags,
+                        )
+                        if not reference_covers_page(mapped_reference):
+                            raise ValueError(
+                                "Sheet does not cover this page's image area"
+                            )
+                    except ValueError as exc:
+                        # Handheld/casual reference shots still supply a useful
+                        # global white point. Do not stretch or extrapolate a
+                        # shading map, and do not block the book pipeline.
+                        image = np.clip(
+                            np.rint(
+                                image.astype(np.float32) * wb_gains.reshape(1, 1, 3)
+                            ),
+                            0,
+                            255,
+                        ).astype(np.uint8)
+                        flags.extend(["reference_wb", "reference_wb_only"])
+                        ctx.log(f"Page {page_no}: reference white balance only ({exc})")
+                    else:
+                        image = apply_flatfield(image, mapped_reference)
+                        flags.extend(["flatfield", "reference_wb"])
+                else:
+                    image = apply_flatfield(image, reference)
+                    flags.extend(["flatfield", "reference_wb"])
+
+            already_rotated = "orientation_checked" in flags or any(
+                flag.startswith("rotated:") for flag in flags
             )
             if project["auto_rotate"] and not already_rotated:
                 angle = detect_rotation(image)
@@ -254,9 +318,37 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     flags.append(f"rotated:{angle}")
                     ctx.log(f"Page {page_no}: rotated {angle}°")
             elif already_rotated:
-                ctx.log(f"Page {page_no}: using rotation applied at import")
+                ctx.log(f"Page {page_no}: using orientation checked at import")
 
-            if project["dewarp"] and "page_rectified" not in flags:
+            # Bring existing raw single-page imports through the same known-
+            # aspect warp before UVDoc can zoom or crop their margins. This is
+            # a processing flag, not import provenance: every rerun starts raw.
+            if (
+                project["smart_crop"]
+                and "split_spread" not in flags
+                and "single_page" not in flags
+            ):
+                quad = find_page_quad(image)
+                if quad is not None:
+                    aspect = single_page_aspect(
+                        quad,
+                        project["page_size"],
+                        project["page_width_mm"],
+                        project["page_height_mm"],
+                    )
+                    image = warp_spread_page(image, quad, aspect)
+                    flags.append("page_warped")
+                else:
+                    flags.append("low_edge_confidence")
+                    ctx.log(
+                        f"Page {page_no}: paper edge not found; keeping full frame for review"
+                    )
+
+            if (
+                project["dewarp"]
+                and "page_rectified" not in flags
+                and "page_warped" not in flags
+            ):
                 try:
                     image = dewarp_page(image)
                     flags.append("dewarped")
@@ -271,19 +363,15 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     "warp; skipping UVDoc"
                 )
 
-            if project["auto_wb"]:
+            if project["auto_wb"] and reference is None:
                 image = auto_white_balance(image)
                 flags.append("auto_wb")
 
-            if reference is not None:
-                image = apply_flatfield(image, reference)
-                flags.append("flatfield")
-
-            if "page_rectified" in flags:
+            if "page_rectified" in flags or "page_warped" in flags:
                 # The page was already warped to a straight paper rectangle at
                 # import; re-detecting edges here would only crop it again.
-                ctx.log(f"Page {page_no}: using cradle-rectified page")
-            else:
+                ctx.log(f"Page {page_no}: using import-rectified page")
+            elif "split_spread" in flags:
                 quad = find_page_quad(image)
                 h, w = image.shape[:2]
                 if quad is None and project["smart_crop"]:
@@ -311,11 +399,11 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     last_quad_rel = quad / np.array([w, h], dtype="float32")
                     image = warp_page(image, quad)
 
-            if "page_rectified" in flags:
+            if "page_rectified" in flags or "page_warped" in flags:
                 # The four-point warp already squared the page, and Hough
                 # deskew on an illustration-heavy page tends to over-rotate.
                 ctx.log(f"Page {page_no}: page already squared by the four-point warp")
-            else:
+            elif "split_spread" in flags:
                 image, angle = deskew(image)
                 if abs(angle) >= 0.25:
                     flags.append(f"deskewed:{angle:.2f}")
@@ -339,6 +427,56 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 project["page_width_mm"],
                 project["page_height_mm"],
             )
+            before_dewarp = work_dir / f"page_{page_no:04d}_before_dewarp.jpg"
+            report_path = work_dir / f"page_{page_no:04d}.dewarp.json"
+            report = {
+                "status": "disabled",
+                "reason": "disabled_in_settings",
+                "metrics": {},
+            }
+            if project["smart_dewarp"] and (
+                "page_rectified" in flags or "page_warped" in flags
+            ):
+                try:
+                    correction = smart_dewarp_page(
+                        image, project["ocr_language"] or "deu"
+                    )
+                    report = {
+                        "status": correction.status,
+                        "reason": correction.reason,
+                        "metrics": correction.metrics,
+                    }
+                    if correction.status == "accepted":
+                        save_jpeg(image, before_dewarp, dpi_meta)
+                        image = correction.image
+                        flags.append("smart_dewarped")
+                    elif correction.status == "review":
+                        flags.append("dewarp_review")
+                    ctx.log(
+                        f"Page {page_no}: automatic curl check {correction.status} — {correction.reason.replace('_', ' ')}"
+                    )
+                except Exception as exc:
+                    # A failed quality check must never drop a book page or
+                    # replace it with an unchecked experimental correction.
+                    report = {
+                        "status": "review",
+                        "reason": "check_failed",
+                        "error": str(exc),
+                        "metrics": {},
+                    }
+                    flags.append("dewarp_review")
+                    ctx.log(
+                        f"Page {page_no}: automatic curl check unavailable; keeping page ({exc})"
+                    )
+            elif project["smart_dewarp"]:
+                report = {
+                    "status": "skipped",
+                    "reason": "page_geometry_uncertain",
+                    "metrics": {},
+                }
+            if "smart_dewarped" not in flags:
+                before_dewarp.unlink(missing_ok=True)
+            report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
             if max(image.shape[:2]) < 1500:
                 flags.append("low_resolution")
             if image.shape[1] > image.shape[0]:

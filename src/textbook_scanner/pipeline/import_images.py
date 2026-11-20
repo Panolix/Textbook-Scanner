@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -12,7 +13,9 @@ from PIL import Image, ImageOps
 
 from .. import db, settings
 from ..jobs import JobContext
+from .calibration import save_geometry
 from .orientation import apply_rotation, detect_rotation
+from .page_geometry import find_page_quad, single_page_aspect
 from .spread import (
     bright_page_box,
     crop_box,
@@ -67,6 +70,21 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         key=natural_key,
     )
     raws = [p for p in all_files if p.suffix.lower() in settings.RAW_EXTS]
+    if project["flatfield_path"] and project["flatfield_hash"]:
+        book_images = []
+        for path in images:
+            with path.open("rb") as image_file:
+                is_reference = (
+                    hashlib.file_digest(image_file, "sha256").hexdigest()
+                    == project["flatfield_hash"]
+                )
+            if is_reference:
+                ctx.log(
+                    f"{path.name}: white-sheet reference, not imported as a book page"
+                )
+            else:
+                book_images.append(path)
+        images = book_images
     if not images:
         if raws:
             raise RuntimeError(
@@ -96,6 +114,8 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         ctx.progress(5 + int(70 * index / total), f"Importing {path.name}")
         if project["split_spreads"]:
             img = load_rgb(path)
+            frame_size = list(img.size)
+            rotation = 0
             flags = ["split_spread"]
             bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
             # Rotate the whole spread before splitting so the physical left
@@ -103,11 +123,14 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             if project["auto_rotate"]:
                 angle = detect_rotation(bgr)
                 if angle:
+                    rotation = angle
                     bgr = apply_rotation(bgr, angle)
                     img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
                     flags.append(f"rotated:{angle}")
                     ctx.log(f"{path.name}: spread rotated {angle}°")
             pages: list[Image.Image] | None = None
+            geometries: list[dict] = []
+            crop_origin = (0, 0)
             quads = spread_page_quads(bgr) if project["smart_crop"] else None
             if quads is not None:
                 aspect = page_aspect(
@@ -129,6 +152,15 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                     )
                     for quad in quads
                 ]
+                geometries = [
+                    {
+                        "frame_size": frame_size,
+                        "rotation": rotation,
+                        "quad": quad.tolist(),
+                        "aspect": aspect,
+                    }
+                    for quad in quads
+                ]
                 flags.extend(["spread_crop", "page_rectified"])
                 ctx.log(
                     f"{path.name}: page edges and fold detected; both pages rectified"
@@ -136,6 +168,8 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             elif project["smart_crop"]:
                 box = bright_page_box(bgr)
                 if box is not None:
+                    x, y, w, h = box
+                    crop_origin = (max(0, x - int(w * 0.01)), max(0, y - int(h * 0.01)))
                     bgr = crop_box(bgr, box)
                     flags.append("spread_crop")
             if pages is None:
@@ -149,12 +183,25 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                     img.crop((0, 0, min(width, half + overlap), height)),
                     img.crop((max(0, half - overlap), 0, width, height)),
                 ]
-            for part in pages:
+                x, y = crop_origin
+                geometries = [
+                    {
+                        "frame_size": frame_size,
+                        "rotation": rotation,
+                        "crop": [x + left, y, x + right, y + height],
+                    }
+                    for left, right in (
+                        (0, min(width, half + overlap)),
+                        (max(0, half - overlap), width),
+                    )
+                ]
+            for part, geometry in zip(pages, geometries, strict=True):
                 filename = f"page_{page_no:04d}.jpg"
                 destination = source_out / filename
                 part.save(
                     destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
                 )
+                save_geometry(destination, geometry)
                 thumb = thumbs / f"page_{page_no:04d}.jpg"
                 make_thumb(destination, thumb)
                 db.add_page(
@@ -169,19 +216,57 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 )
                 page_no += 1
         else:
-            extension = path.suffix.lower()
-            if extension in (".jpg", ".jpeg"):
-                filename = f"page_{page_no:04d}.jpg"
-                destination = source_out / filename
+            img = load_rgb(path)
+            frame_size = list(img.size)
+            bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+            rotation = 0
+            flags = ["single_page"]
+            if project["auto_rotate"]:
+                rotation = detect_rotation(bgr)
+                bgr = apply_rotation(bgr, rotation)
+                flags.append("orientation_checked")
+                if rotation:
+                    flags.append(f"rotated:{rotation}")
+                    ctx.log(f"{path.name}: page rotated {rotation}°")
+            geometry = {"frame_size": frame_size, "rotation": rotation}
+            quad = find_page_quad(bgr) if project["smart_crop"] else None
+            if quad is not None:
+                aspect = single_page_aspect(
+                    quad,
+                    project["page_size"],
+                    project["page_width_mm"],
+                    project["page_height_mm"],
+                )
+                bgr = warp_spread_page(bgr, quad, aspect)
+                geometry.update(quad=quad.tolist(), aspect=aspect)
+                flags.append("page_rectified")
+                ctx.log(
+                    f"{path.name}: single page rectified, height/width {aspect:.3f}"
+                )
+            else:
+                height, width = bgr.shape[:2]
+                geometry["crop"] = [0, 0, width, height]
+                if project["smart_crop"]:
+                    flags.append("low_edge_confidence")
+                    ctx.log(
+                        f"{path.name}: paper edge not found; keeping full frame for review"
+                    )
+            filename = f"page_{page_no:04d}.jpg"
+            destination = source_out / filename
+            if (
+                path.suffix.lower() in (".jpg", ".jpeg")
+                and quad is None
+                and rotation == 0
+            ):
                 shutil.copy2(path, destination)
             else:
-                filename = f"page_{page_no:04d}.jpg"
-                destination = source_out / filename
-                img = load_rgb(path)
+                img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
                 img.save(destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300))
+            save_geometry(destination, geometry)
             thumb = thumbs / f"page_{page_no:04d}.jpg"
             make_thumb(destination, thumb)
-            width, height = Image.open(destination).size
+            with Image.open(destination) as imported:
+                width, height = imported.size
             db.add_page(
                 project_id,
                 page_no,
@@ -190,6 +275,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 width,
                 height,
                 str(thumb),
+                flags=",".join(flags),
             )
             page_no += 1
 

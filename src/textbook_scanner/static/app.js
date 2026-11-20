@@ -1,11 +1,32 @@
 (() => {
   const modal = document.getElementById("preview-modal");
-  const modalImage = document.getElementById("preview-image");
+  const previewImageHost = document.getElementById("preview-image-host");
+  let modalImage = null;
   const modalTitle = document.getElementById("preview-title");
+  const previewTools = document.getElementById("preview-tools");
+  let previewSources = null;
 
-  function openPreview(src, title) {
-    if (!modal || !modalImage) return;
-    modalImage.src = src;
+  function setPreviewKind(kind) {
+    if (!previewSources || !modalImage) return;
+    modalImage.src = kind === "before" ? previewSources.before : previewSources.processed;
+    document.querySelectorAll("[data-preview-kind]").forEach((button) => {
+      const active = button.dataset.previewKind === kind;
+      button.classList.toggle("btn-primary", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function openPreview(src, title, before) {
+    if (!modal || !previewImageHost) return;
+    if (!modalImage) {
+      modalImage = document.createElement("img");
+      modalImage.id = "preview-image";
+      modalImage.alt = "Page preview";
+      previewImageHost.appendChild(modalImage);
+    }
+    previewSources = { processed: src, before: before || src };
+    setPreviewKind("processed");
+    if (previewTools) previewTools.classList.toggle("hidden", !before);
     modalTitle.textContent = title || "Preview";
     modal.classList.remove("hidden");
     modal.setAttribute("aria-hidden", "false");
@@ -15,13 +36,22 @@
     if (!modal) return;
     modal.classList.add("hidden");
     modal.setAttribute("aria-hidden", "true");
-    modalImage.removeAttribute("src");
+    if (modalImage) {
+      modalImage.remove();
+      modalImage = null;
+    }
+    previewSources = null;
   }
 
   document.addEventListener("click", (event) => {
     const card = event.target.closest(".page-card");
     if (card) {
-      openPreview(card.dataset.full, card.dataset.title);
+      openPreview(card.dataset.full, card.dataset.title, card.dataset.before);
+      return;
+    }
+    const previewButton = event.target.closest("[data-preview-kind]");
+    if (previewButton) {
+      setPreviewKind(previewButton.dataset.previewKind);
       return;
     }
     if (event.target.closest("[data-close-modal]")) closePreview();
@@ -35,7 +65,7 @@
     const card = event.target.closest && event.target.closest(".page-card");
     if (card && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
-      openPreview(card.dataset.full, card.dataset.title);
+      openPreview(card.dataset.full, card.dataset.title, card.dataset.before);
     }
   });
 

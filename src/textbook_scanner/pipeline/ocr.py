@@ -35,9 +35,9 @@ def _choose_engine(project) -> str:
     requested = (project["ocr_engine"] or "auto").lower()
     if requested in ("tesseract", "rapidocr"):
         return requested
-    # RapidOCR's text detector handles full-page schoolbook layouts (large
-    # margins, two columns, sidebars) more reliably than Tesseract's default
-    # page segmentation. Tesseract remains available as the fast option.
+    # Prefer the bundled engine for portable OCR, not as a claim that it wins
+    # on every layout. Tesseract can recover text that neural detection misses,
+    # while RapidOCR can give better sidebar ordering on other pages.
     try:
         import rapidocr  # noqa: F401
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -16,6 +18,7 @@ from . import db, settings
 from .doctor import doctor_status
 from .jobs import JobContext, manager, StageContext
 from .pipeline.build_pdf import build_pdf
+from .pipeline.calibration import MAX_UPLOAD_BYTES, geometry_path, store_reference
 from .pipeline.import_images import import_images
 from .pipeline.ocr import run_ocr
 from .pipeline.preprocess import preprocess_project
@@ -35,7 +38,7 @@ templates = Jinja2Templates(directory=settings.TEMPLATES_DIR)
 # Flags that deserve the user's attention get an amber chip; routine
 # provenance flags stay neutral.
 templates.env.tests["attention"] = lambda value: bool(
-    re.search(r"low_|error|failed|mismatch", str(value))
+    re.search(r"low_|error|failed|mismatch|review", str(value))
 )
 
 
@@ -154,6 +157,15 @@ def project_detail(request: Request, project_id: int):
             "pdf_exists": (out_dir / "book.pdf").exists(),
             "raw_exists": (out_dir / "book_raw.pdf").exists(),
             "txt_exists": (out_dir / "book.txt").exists(),
+            "reference_wb_only_count": sum(
+                "reference_wb_only" in page["flags"] for page in pages
+            ),
+            "calibration_needs_reimport": bool(project["flatfield_path"])
+            and any(
+                ("split_spread" in page["flags"] or "single_page" in page["flags"])
+                and not geometry_path(Path(page["source_path"])).exists()
+                for page in pages
+            ),
         },
     )
 
@@ -162,7 +174,7 @@ def project_detail(request: Request, project_id: int):
 def save_settings(
     project_id: int,
     source_dir: str = Form(""),
-    flatfield_page: str = Form(""),
+    flatfield_page: str | None = Form(None),
     split_spreads: str = Form(""),
     page_size: str = Form("auto"),
     page_width_mm: str = Form(""),
@@ -174,6 +186,7 @@ def save_settings(
     auto_rotate: str = Form(""),
     smart_crop: str = Form(""),
     dewarp: str = Form(""),
+    smart_dewarp: str = Form(""),
     start_import: str = Form(""),
 ):
     project = db.get_project(project_id)
@@ -191,7 +204,13 @@ def save_settings(
     db.update_project(
         project_id,
         source_dir=source_dir.strip(),
-        flatfield_page=int(flatfield_page) if flatfield_page.strip() else None,
+        flatfield_page=(
+            project["flatfield_page"]
+            if flatfield_page is None
+            else int(flatfield_page)
+            if flatfield_page.strip()
+            else None
+        ),
         split_spreads=1 if split_spreads == "on" else 0,
         page_size=page_size,
         page_width_mm=width_mm,
@@ -207,6 +226,7 @@ def save_settings(
         auto_rotate=1 if auto_rotate == "on" else 0,
         smart_crop=1 if smart_crop == "on" else 0,
         dewarp=1 if dewarp == "on" else 0,
+        smart_dewarp=1 if smart_dewarp == "on" else 0,
     )
     if start_import == "1":
         if not source_dir.strip():
@@ -214,6 +234,85 @@ def save_settings(
         manager.start(project_id, "import", import_images)
         return redirect_project(project_id, "Import started")
     return redirect_project(project_id, "Settings saved")
+
+
+@app.post("/projects/{project_id}/calibration")
+def upload_calibration(
+    project_id: int,
+    white_sheet: UploadFile | None = File(default=None),
+):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return redirect_project(
+            project_id,
+            "Wait for the current job to finish before changing the reference",
+            "error",
+        )
+    if white_sheet is None or not white_sheet.filename:
+        return redirect_project(project_id, "Choose a white-sheet photo first", "error")
+    try:
+        contents = white_sheet.file.read(MAX_UPLOAD_BYTES + 1)
+        if len(contents) > MAX_UPLOAD_BYTES:
+            raise ValueError("Choose a white-sheet photo smaller than 64 MB")
+        path = store_reference(Path(project["root_dir"]), contents)
+    except ValueError as exc:
+        return redirect_project(project_id, str(exc), "error")
+    finally:
+        white_sheet.file.close()
+    filename = Path(white_sheet.filename.replace("\\", "/")).name
+    db.update_project(
+        project_id,
+        flatfield_path=str(path),
+        flatfield_name=filename,
+        flatfield_hash=hashlib.sha256(contents).hexdigest(),
+        flatfield_page=None,
+        status="calibration_changed",
+    )
+    return redirect_project(
+        project_id,
+        "White-sheet reference saved separately. Process the book to apply it",
+    )
+
+
+@app.post("/projects/{project_id}/calibration/remove")
+def remove_calibration(project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return redirect_project(
+            project_id,
+            "Wait for the current job to finish before changing the reference",
+            "error",
+        )
+    db.update_project(
+        project_id,
+        flatfield_path="",
+        flatfield_name="",
+        flatfield_hash="",
+        flatfield_page=None,
+        status="calibration_changed",
+    )
+    # Only the app-owned calibration file is removed, never an external photo.
+    (Path(project["root_dir"]) / "calibration" / "white-sheet.jpg").unlink(
+        missing_ok=True
+    )
+    return redirect_project(
+        project_id, "Reference removed. Process the book to update the PDF"
+    )
+
+
+@app.get("/projects/{project_id}/calibration/preview")
+def calibration_preview(project_id: int):
+    project = db.get_project(project_id)
+    if project is None or not project["flatfield_path"]:
+        raise HTTPException(status_code=404, detail="No white-sheet reference")
+    path = Path(project["root_dir"]) / "calibration" / "white-sheet.jpg"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Reference image not found")
+    return FileResponse(path)
 
 
 @app.post("/projects/{project_id}/jobs/{kind}")
@@ -284,11 +383,26 @@ def page_image(project_id: int, page_no: int, kind: str):
             if page["thumb_path"]
             else Path(page["source_path"])
         )
+    elif kind == "before_dewarp":
+        path = (
+            Path(project["root_dir"]) / "work" / f"page_{page_no:04d}_before_dewarp.jpg"
+        )
     else:
         raise HTTPException(status_code=404, detail="Unknown image kind")
     if not path.exists():
         raise HTTPException(status_code=404, detail="Image not found")
     return FileResponse(path)
+
+
+@app.get("/api/projects/{project_id}/pages/{page_no}/dewarp")
+def dewarp_report(project_id: int, page_no: int):
+    project = db.get_project(project_id)
+    if project is None or db.get_page(project_id, page_no) is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    path = Path(project["root_dir"]) / "work" / f"page_{page_no:04d}.dewarp.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No curl correction report")
+    return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
 
 
 @app.get("/projects/{project_id}/output/{filename}")

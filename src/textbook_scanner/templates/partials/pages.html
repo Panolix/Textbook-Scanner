@@ -6,7 +6,7 @@
       {% set warn_flags = all_flags | select('attention') | list %}
       {% set info_flags = all_flags | reject('attention') | list %}
       {% set shown_flags = warn_flags + info_flags %}
-      <div class="page-card" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}">
+      <div class="page-card" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
         <div class="thumb-wrap">
           <img loading="lazy" src="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/thumb" alt="Page {{ page['page_no'] }}">
           <span class="page-no">{{ page['page_no'] }}</span>

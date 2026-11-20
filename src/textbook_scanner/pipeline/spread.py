@@ -357,10 +357,13 @@ def warp_spread_page(
         round(max(np.linalg.norm(quad[3] - quad[0]), np.linalg.norm(quad[2] - quad[1])))
     )
 
-    if aspect and 1.05 <= aspect <= 2.0:
+    if aspect is not None:
+        if not np.isfinite(aspect) or aspect <= 0:
+            raise ValueError("Page aspect must be a positive finite number")
         # One view cannot recover the true aspect of a tilted page. A known
         # paper size is better than the projection; "auto" uses the average
-        # of both pages, where the left/right bias cancels.
+        # for spreads, or the measured quad for a single page. Square and
+        # landscape custom formats must not be silently ignored.
         out_h = int(round(out_w * aspect))
     if out_w < 50 or out_h < 50:
         raise ValueError("Detected page is too small")
