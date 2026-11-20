@@ -243,6 +243,10 @@ See **`HANDOFF.md`** for the current state, known issues, the test fixture and
 the next recommended checks. The stable test image is
 `testdata/spread/DSCF3529.JPG`.
 
+The code lives in a private repository:
+<https://github.com/Panolix/Textbook-Scanner> (branch `main`). Book photos,
+`data/`, `projects/`, `testdata/` and the exe are gitignored.
+
 ## Dewarping references
 
 - UVDoc paper: <https://arxiv.org/abs/2302.02887>

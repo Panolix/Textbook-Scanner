@@ -196,9 +196,15 @@ clutter the project list.
 - A killed app marks its running job `Interrupted by app restart`; the UI
   shows that as an error. This is expected, not a pipeline failure.
 - `data/`, `projects/`, `testdata/`, `sample_pages/`, `test_pages/`, the exe,
-  `build/` and `dist/` are gitignored. The repo currently has no commits with
-  the app code (everything is untracked), so check `git status` before
-  assuming history.
+  `build/` and `dist/` are gitignored, so the repository contains code and docs
+  only — no book photos, models or binaries.
+
+## Repository
+
+Private: <https://github.com/Panolix/Textbook-Scanner>, branch `main`.
+The initial commit (2026-11-20) is the whole app: 49 files, 0.7 MB, no images.
+`gh` is authenticated and `git push` works. Keep `testdata/` and `projects/`
+out of git; they contain the book photos.
 
 ## Known issues / open work
 
