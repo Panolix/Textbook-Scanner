@@ -1,0 +1,37 @@
+{% if pages %}
+  <div class="page-grid">
+    {% for page in pages %}
+      {% set image_kind = 'work' if page['work_path'] else 'source' %}
+      {% set all_flags = page['flags'].split(',') if page['flags'] else [] %}
+      {% set warn_flags = all_flags | select('attention') | list %}
+      {% set info_flags = all_flags | reject('attention') | list %}
+      {% set shown_flags = warn_flags + info_flags %}
+      <div class="page-card" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}">
+        <div class="thumb-wrap">
+          <img loading="lazy" src="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/thumb" alt="Page {{ page['page_no'] }}">
+          <span class="page-no">{{ page['page_no'] }}</span>
+        </div>
+        <div class="page-meta">
+          {% if page['status'] != 'preprocessed' %}
+            <span class="badge badge-{{ page['status'] }}">{{ page['status']|replace('_', ' ') }}</span>
+          {% endif %}
+          {% if shown_flags %}
+            <div class="page-flags" title="{{ page['flags'] }}">
+              {% for flag in shown_flags[:3] %}
+                <span class="flag {% if flag in warn_flags %}flag-warn{% endif %}">{{ flag }}</span>
+              {% endfor %}
+              {% if shown_flags|length > 3 %}
+                <span class="flag">+{{ shown_flags|length - 3 }}</span>
+              {% endif %}
+            </div>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="empty-state">
+    <p>No pages imported yet.</p>
+    <p class="muted small">Save the source folder above, then press “Save &amp; import images”.</p>
+  </div>
+{% endif %}

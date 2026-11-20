@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Projects · Textbook Scanner{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Books</h1>
+    <p class="muted">Import camera images, correct the pages, build a PDF and add a German OCR text layer.</p>
+  </div>
+</div>
+
+<div class="home-layout">
+  <section class="card">
+    <div class="card-head">
+      <h2>Your projects</h2>
+      <span class="pill">{{ projects|length }}</span>
+    </div>
+    {% if projects %}
+      <div class="project-list">
+        {% for project in projects %}
+          <a class="project-row" href="/projects/{{ project['id'] }}">
+            <div>
+              <strong>{{ project['title'] }}</strong>
+              <div class="muted small">
+                {{ project['author'] or 'No author' }} ·
+                {% if project['page_size'] == 'custom' and project['page_width_mm'] and project['page_height_mm'] %}
+                  {{ project['page_width_mm']|int }}×{{ project['page_height_mm']|int }} mm
+                {% elif project['page_size'] == 'auto' %}
+                  auto size
+                {% else %}
+                  {{ project['page_size']|upper }}
+                {% endif %} · {{ project['dpi'] }} dpi
+              </div>
+            </div>
+            <div class="project-row-side">
+              <span class="badge badge-{{ project['status'] }}">{{ project['status']|replace('_', ' ') }}</span>
+              <span class="muted small">{{ project['updated_at'][:10] }}</span>
+            </div>
+          </a>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <p>No books yet. Create one on the right.</p>
+        <p class="muted small">The first step is a folder of camera JPEGs, one page per image.</p>
+      </div>
+    {% endif %}
+  </section>
+
+  <div class="stack">
+    <section class="card">
+      <div class="card-head">
+        <h2>New book</h2>
+      </div>
+      <form method="post" action="/projects" class="settings-form">
+        <label class="field">
+          <span class="field-label">Title</span>
+          <input name="title" required placeholder="e.g. Geschichte 9 – Weimarer Republik">
+        </label>
+        <label class="field">
+          <span class="field-label">Author / publisher</span>
+          <input name="author" placeholder="e.g. Klett">
+        </label>
+        <label class="field">
+          <span class="field-label">Source folder</span>
+          <input name="source_dir" placeholder="D:\Fotos\Weimarer-Republik">
+          <span class="hint">The folder with the camera JPEGs. Originals are copied, never changed.</span>
+        </label>
+        <div class="field-grid field-grid-2">
+          <label class="field">
+            <span class="field-label">Language</span>
+            <select name="language">
+              <option value="de-DE" selected>German (de-DE)</option>
+              <option value="de-DE+en-US">German + English</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Page shape</span>
+            <select name="page_size">
+              <option value="auto" selected>Match the book (auto)</option>
+              {% for key, size in page_sizes.items() %}
+                <option value="{{ key }}">{{ key|upper }} ({{ size[0]|int }}×{{ size[1]|int }} mm)</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Create book</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Environment</h2>
+      </div>
+      <div class="check-list">
+        {% for check in checks %}
+          <div class="check-row">
+            <span class="check-dot {{ 'ok' if check['ok'] else 'bad' }}"></span>
+            <span class="check-name">{{ check['name'] }}</span>
+            <span class="check-detail" title="{{ check['detail'] }}">{{ check['detail'] }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

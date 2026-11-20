@@ -1,0 +1,257 @@
+{% extends "base.html" %}
+{% block title %}{{ project['title'] }} · Textbook Scanner{% endblock %}
+{% block content %}
+{% set job_state = job['status'] if job else 'idle' %}
+{% set head_state = 'error' if job_state == 'error' else project['status'] %}
+<div class="page-head project-head">
+  <div>
+    <a class="back-link" href="/">← All books</a>
+    <h1>{{ project['title'] }}</h1>
+    <p class="muted">
+      {{ project['author'] or 'No author' }} · {{ project['language'] }} ·
+      {% if project['page_size'] == 'custom' and project['page_width_mm'] and project['page_height_mm'] %}
+        {{ project['page_width_mm']|int }}×{{ project['page_height_mm']|int }} mm
+      {% elif project['page_size'] == 'auto' %}
+        auto size
+      {% else %}
+        {{ project['page_size']|upper }}
+      {% endif %} · {{ project['dpi'] }} dpi
+    </p>
+  </div>
+  <span class="badge badge-{{ head_state }}">{{ head_state|replace('_', ' ') }}</span>
+</div>
+
+<div class="project-layout">
+  <div class="project-main">
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Import &amp; calibration</h2>
+          <p class="card-sub">Where the photos come from, and how each page is corrected.</p>
+        </div>
+      </div>
+      <form method="post" action="/projects/{{ project['id'] }}/settings" class="settings-form">
+        <label class="field">
+          <span class="field-label">Source folder</span>
+          <input name="source_dir" value="{{ project['source_dir'] }}" placeholder="D:\Fotos\Weimarer-Republik">
+          <span class="hint">JPEG/PNG/TIFF. RAW files are archived untouched; re-importing rebuilds the page list.</span>
+        </label>
+
+        <div class="field-grid field-grid-3">
+          <label class="field">
+            <span class="field-label">Page shape</span>
+            <select name="page_size" id="page-size">
+              <option value="auto" {% if project['page_size'] == 'auto' %}selected{% endif %}>Match the book (auto)</option>
+              {% for key, size in page_sizes.items() %}
+                <option value="{{ key }}" {% if project['page_size'] == key %}selected{% endif %}>{{ key|upper }} ({{ size[0]|int }}×{{ size[1]|int }} mm)</option>
+              {% endfor %}
+              <option value="custom" {% if project['page_size'] == 'custom' %}selected{% endif %}>Custom size…</option>
+            </select>
+            <span class="hint">Auto measures the shape; changing it needs a re-import.</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Resolution</span>
+            <input type="number" name="dpi" min="150" max="600" step="50" value="{{ project['dpi'] }}">
+            <span class="hint">300 dpi is the sweet spot; 400 for small print.</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Flat-field reference</span>
+            <select name="flatfield_page">
+              <option value="">None</option>
+              {% for page in pages %}
+                <option value="{{ page['page_no'] }}" {% if project['flatfield_page'] == page['page_no'] %}selected{% endif %}>
+                  Page {{ page['page_no'] }}{% if page['page_no'] == 1 %} (white sheet){% endif %}
+                </option>
+              {% endfor %}
+            </select>
+            <span class="hint">A blank white sheet, excluded from the PDF.</span>
+          </label>
+        </div>
+
+        <div id="custom-size" class="field-grid field-grid-2{% if project['page_size'] != 'custom' %} hidden{% endif %}">
+          <label class="field">
+            <span class="field-label">Page width (mm)</span>
+            <input type="number" name="page_width_mm" min="100" max="500" step="1" value="{{ project['page_width_mm']|int if project['page_width_mm'] else '' }}">
+          </label>
+          <label class="field">
+            <span class="field-label">Page height (mm)</span>
+            <input type="number" name="page_height_mm" min="100" max="500" step="1" value="{{ project['page_height_mm']|int if project['page_height_mm'] else '' }}">
+          </label>
+        </div>
+
+        <fieldset class="option-group">
+          <legend>Page processing</legend>
+          <div class="check-grid">
+            <label class="check">
+              <input type="checkbox" name="split_spreads" {% if project['split_spreads'] %}checked{% endif %}>
+              <span>Split double-page spreads</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="auto_rotate" {% if project['auto_rotate'] %}checked{% endif %}>
+              <span>Auto-rotate pages (OSD)</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="smart_crop" {% if project['smart_crop'] %}checked{% endif %}>
+              <span>Smart crop to page area</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="auto_wb" {% if project['auto_wb'] %}checked{% endif %}>
+              <span>Neutralize paper (auto WB)</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="dewarp" {% if project['dewarp'] %}checked{% endif %}>
+              <span>Dewarp curved pages (UVDoc)</span>
+            </label>
+          </div>
+          <p class="hint">
+            Split + smart crop find the paper edges and the fold, then straighten each page — with or without a book cradle.
+            Auto WB neutralises the paper; a white-sheet reference is more accurate.
+            Dewarp is skipped once the page is straightened.
+          </p>
+        </fieldset>
+
+        <div class="field-grid field-grid-2">
+          <label class="field">
+            <span class="field-label">OCR engine</span>
+            <select name="ocr_engine">
+              <option value="auto" {% if project['ocr_engine'] == 'auto' %}selected{% endif %}>Auto (RapidOCR, else Tesseract)</option>
+              <option value="rapidocr" {% if project['ocr_engine'] == 'rapidocr' %}selected{% endif %}>RapidOCR — best full-page layout</option>
+              <option value="tesseract" {% if project['ocr_engine'] == 'tesseract' %}selected{% endif %}>Tesseract — fast, simple pages</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">OCR language</span>
+            <select name="ocr_language">
+              <option value="deu" {% if project['ocr_language'] == 'deu' %}selected{% endif %}>German (deu)</option>
+              <option value="deu+eng" {% if project['ocr_language'] == 'deu+eng' %}selected{% endif %}>German + English (deu+eng)</option>
+              <option value="eng" {% if project['ocr_language'] == 'eng' %}selected{% endif %}>English (eng)</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">
+          RapidOCR handles full-page schoolbook layouts best; Tesseract is faster on plain prose.
+          Old Fraktur needs a separate model.
+        </p>
+
+        <div class="form-actions">
+          <button class="btn" type="submit">Save settings</button>
+          <button class="btn btn-primary" type="submit" name="start_import" value="1">Save &amp; import images</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Pages</h2>
+          <p class="card-sub">Click a thumbnail to inspect it. Amber flags need a look.</p>
+        </div>
+        <span class="pill">{{ pages|length }} pages</span>
+      </div>
+      <div id="pages">
+        {% include "partials/pages.html" %}
+      </div>
+    </section>
+  </div>
+
+  <aside class="project-side">
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Pipeline</h2>
+          <p class="card-sub">Three steps; each one can be re-run.</p>
+        </div>
+        <span id="job-status" class="badge badge-{{ job_state }}">{{ job_state }}</span>
+      </div>
+      <div class="job-actions">
+        <button class="btn btn-primary" type="button" data-job-kind="process" data-project-id="{{ project['id'] }}">Process book</button>
+      </div>
+      <p class="hint">
+        One run: preprocess → build PDF → German OCR. The result is a single searchable PDF.
+      </p>
+
+      <div id="job-panel" class="job-panel is-{{ job_state }}{% if not job %} hidden{% endif %}"
+           data-job-id="{{ job['id'] if job and job['status'] in ['queued', 'running'] else '' }}">
+        <div class="job-state">
+          <span class="job-dot"></span>
+          <div>
+            <div id="job-message" class="job-message">{{ job['message'] if job else '' }}</div>
+            <div id="job-sub" class="job-sub">{{ job_state|replace('_', ' ') if job else '' }}</div>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div id="job-progress" class="progress-fill" style="width: {{ job['progress'] if job else 0 }}%"></div>
+        </div>
+        <pre id="job-log" class="job-log"></pre>
+        {% if job and job['status'] in ['done', 'error'] and job['log_path'] %}
+          <a class="job-log-link" href="/projects/{{ project['id'] }}/logs/{{ job['id'] }}" target="_blank">Open full log</a>
+        {% endif %}
+      </div>
+
+      <details class="advanced">
+        <summary>Run a single step</summary>
+        <div class="job-actions">
+          <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Preprocess only</button>
+          <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Build PDF only</button>
+          <button class="btn" type="button" data-job-kind="ocr" data-project-id="{{ project['id'] }}">Run OCR only</button>
+        </div>
+      </details>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Output</h2>
+      </div>
+      {% if pdf_exists %}
+        <a class="output-primary" href="/projects/{{ project['id'] }}/output/book.pdf" target="_blank">
+          <span class="output-title">book.pdf</span>
+          <span class="output-sub">The searchable book — this is the file you keep.</span>
+        </a>
+        <details class="output-more">
+          <summary>More files</summary>
+          {% if txt_exists %}
+            <a class="output-link" href="/projects/{{ project['id'] }}/output/book.txt" target="_blank">
+              <strong>book.txt</strong><span>plain text</span>
+            </a>
+          {% endif %}
+          {% if raw_exists %}
+            <a class="output-link" href="/projects/{{ project['id'] }}/output/book_raw.pdf" target="_blank">
+              <strong>book_raw.pdf</strong><span>images only, before OCR</span>
+            </a>
+          {% endif %}
+        </details>
+      {% else %}
+        <p class="muted small">Press “Process book” and the finished PDF appears here.</p>
+      {% endif %}
+      <p class="hint">Point DocFetcher at the <code>out</code> folder after the book is done.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Environment</h2>
+      </div>
+      <div class="check-list compact">
+        {% for check in checks %}
+          <div class="check-row">
+            <span class="check-dot {{ 'ok' if check['ok'] else 'bad' }}"></span>
+            <span class="check-name">{{ check['name'] }}</span>
+            <span class="check-detail" title="{{ check['detail'] }}">{{ check['detail'] }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  (() => {
+    const shape = document.getElementById("page-size");
+    const custom = document.getElementById("custom-size");
+    if (!shape || !custom) return;
+    const sync = () => custom.classList.toggle("hidden", shape.value !== "custom");
+    shape.addEventListener("change", sync);
+    sync();
+  })();
+</script>
+{% endblock %}

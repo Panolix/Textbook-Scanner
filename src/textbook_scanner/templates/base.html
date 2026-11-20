@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Textbook Scanner{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">TS</span>
+        <span>
+          <strong>Textbook Scanner</strong>
+          <small>local pipeline</small>
+        </span>
+      </a>
+      <nav>
+        <a href="/">Projects</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    {% set message = request.query_params.get('msg') %}
+    {% if message %}
+      <div class="flash {{ request.query_params.get('level', 'ok') }}">{{ message }}</div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <div id="preview-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-body">
+      <button class="modal-close" data-close-modal aria-label="Close">×</button>
+      <h3 id="preview-title">Preview</h3>
+      <img id="preview-image" alt="Page preview">
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

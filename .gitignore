@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[oc]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local app data
+data/
+projects/
+sample_pages/
+testdata/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+test_pages/
+
+build/
+dist/
+
+/Textbook Scanner.exe
