@@ -46,6 +46,45 @@ def _choose_engine(project) -> str:
         return "tesseract"
 
 
+# OCRmyPDF parallelizes page OCR. Keep the cap conservative: RapidOCR keeps a
+# model set per worker (~1.2 GB), and Tesseract gains little beyond a few
+# workers on a local book. Parallel page OCR was verified to produce identical
+# text and page images; threads avoid reloading RapidOCR models per process.
+OCR_WORKER_CAPS = {"tesseract": 4, "rapidocr": 2}
+
+
+def ocr_worker_count(engine: str, cpu_count: int | None = None) -> int:
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    return max(1, min(OCR_WORKER_CAPS.get(engine, 1), cpus))
+
+
+def ocr_options(
+    engine: str,
+    languages: list[str],
+    sidecar: Path,
+    cpu_count: int | None = None,
+) -> dict:
+    """Options verified to leave the OCR text and visible page images unchanged.
+
+    `optimize=1` is OCRmyPDF's safe, lossless optimization. The phone-page A/B
+    produced identical extracted text and zero rendered-pixel differences with
+    `jobs=4`/`jobs=2` and `optimize=1` compared with the serial lossless path.
+    """
+    options: dict = {
+        "language": languages,
+        "output_type": "pdf",
+        "optimize": 1,
+        "jobs": ocr_worker_count(engine, cpu_count),
+        "use_threads": True,
+        "sidecar": str(sidecar),
+        "progress_bar": False,
+    }
+    if engine == "rapidocr":
+        options["ocr_engine"] = "rapidocr"
+        options["rapidocr_model_dir"] = str(settings.RAPIDOCR_DIR)
+    return options
+
+
 def run_ocr(project_id: int, ctx: JobContext) -> None:
     project = db.get_project(project_id)
     if project is None:
@@ -60,7 +99,6 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
     engine = _choose_engine(project)
     language_value = (project["ocr_language"] or "deu").strip()
     languages = [part for part in language_value.split("+") if part] or ["deu"]
-    jobs = 1
     if engine == "tesseract":
         _ensure_tessdata()
         if not settings.find_tesseract():
@@ -81,25 +119,14 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         tesseract_env = settings.tesseract_env()
         os.environ["PATH"] = tesseract_env["PATH"]
         os.environ["TESSDATA_PREFIX"] = tesseract_env["TESSDATA_PREFIX"]
-        jobs = 1
 
+    kwargs = ocr_options(engine, languages, sidecar)
     ctx.progress(10, f"OCR engine: {engine}, languages: {'+'.join(languages)}")
     output_pdf.parent.mkdir(parents=True, exist_ok=True)
     ctx.log(
-        f"OCRmyPDF: engine={engine}, languages={languages}, pages from {raw_pdf.name}"
+        f"OCRmyPDF: engine={engine}, languages={languages}, "
+        f"workers={kwargs['jobs']}, pages from {raw_pdf.name}"
     )
-
-    kwargs: dict = {
-        "language": languages,
-        "output_type": "pdf",
-        "optimize": 0,
-        "jobs": jobs,
-        "sidecar": str(sidecar),
-        "progress_bar": False,
-    }
-    if engine == "rapidocr":
-        kwargs["ocr_engine"] = "rapidocr"
-        kwargs["rapidocr_model_dir"] = str(settings.RAPIDOCR_DIR)
 
     import ocrmypdf
 

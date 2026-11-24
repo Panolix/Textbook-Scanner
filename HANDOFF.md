@@ -1,6 +1,6 @@
 # Handoff — Textbook Scanner
 
-Updated 2026-11-20. For the next agent working in
+Updated 2026-11-24. For the next agent working in
 `C:\Users\panag\Documents\GitHub\textbook-scanner`.
 
 ## What the app is
@@ -18,6 +18,24 @@ The UI must stay a native WinWebView2 window opened by a **single-file .exe**,
 dark theme, no terminal, no browser tab.
 
 ## Current state
+
+- **OCR parallel speedup, output-neutral (2026-11-24):**
+  `pipeline/ocr.py` now uses a conservative thread pool (up to 4 Tesseract
+  or 2 RapidOCR workers, `use_threads=True`) and OCRmyPDF `optimize=1`
+  (safe, lossless). On the real 10-page ownCloud phone book this changed the
+  OCR stage from 62.6 s to 18.8 s with identical extracted text on every page
+  and zero rendered-page pixel difference; PDF was 140 KB smaller. The
+  RapidOCR fixture also produced identical text/pixels. `tests/test_ocr_options.py`
+  covers the caps and options. No preprocessing, white balance, geometry,
+  smart-dewarp, UVDoc, DPI or JPEG settings were changed.
+- **54 unit tests pass** (2 opt-in fixture tests skipped by default); the
+  two opt-in full-OCR regressions pass with the new options in 49.3 s.
+- **Canonical exe rebuilt (2026-11-24):** `Textbook Scanner.exe`,
+  237,959,580 bytes, SHA-256
+  `3A4A6E9D2069920F68FAD99D79309174310645C016669B01F18EC14D565CB6C5`.
+  Packaged smoke test passed: 2-page fixture, RapidOCR log shows `workers=2`,
+  searchable PDF has 5,335 extracted characters. Previous exe backup:
+  `C:\Users\panag\AppData\Local\Temp\opencode\Textbook Scanner-before-ocr-parallel-20261124-145813.exe`.
 
 - **Guarded automatic curl correction implemented (2026-11-20):**
   `pipeline/smart_dewarp.py` uses OpenCV glyph components/printed baselines to
@@ -134,8 +152,10 @@ dark theme, no terminal, no browser tab.
   behavior leaked Windows database handles), and single-page image-size reads
   close their image file handles.
 
-- Canonical exe: `Textbook Scanner.exe` (single file, 237,959,025 bytes, built
-  2026-11-20, includes guarded automatic curl correction, phone MPO support, flexible reference WB and fixed single-page geometry). Shortcuts point at it. It embeds Python, OCRmyPDF,
+- Canonical exe: `Textbook Scanner.exe` (single file, 237,959,580 bytes, built
+  2026-11-24, includes output-neutral OCR thread pool + lossless optimizer,
+  guarded automatic curl correction, phone MPO support, flexible reference WB
+  and fixed single-page geometry). Shortcuts point at it. It embeds Python, OCRmyPDF,
   RapidOCR, OpenCV, Tesseract data and the UVDoc model.
 - Latest smart-curl build verified in the packaged exe on four actual phone
   pages: accepted / flat / review / flat. Before/after preview and report API

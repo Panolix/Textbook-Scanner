@@ -61,6 +61,10 @@ plain OCR text, and `book_raw.pdf` is the image-only PDF before OCR.
       It and Tesseract can miss different text; compare a few representative
       pages rather than assuming one engine is always best.
    - **Tesseract** available as the fast option for simple prose pages.
+   - Pages are OCR'd with a conservative thread pool (up to 4 Tesseract or
+     2 RapidOCR workers) and OCRmyPDF's safe lossless optimizer. The
+     phone-page regression produced identical text and page pixels while
+     running about 3.3× faster.
 6. Keep the original page image. Maps, photos, tables and graphics are not
    redrawn or binarized. OCR is only an invisible text layer; tables and maps
    still need manual copying/cropping for lesson plans.
