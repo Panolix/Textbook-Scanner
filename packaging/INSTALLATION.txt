@@ -1,0 +1,38 @@
+TEXTBOOK SCANNER - WINDOWS INSTALLATION
+
+This installer is per-user and does not request administrator rights for the app.
+The default location is your Local AppData Programs folder. You can select another
+writable location on any local Windows drive. Close the scanner before updating.
+
+The application accepts camera-image folders anywhere on your Windows machine.
+There is no ownCloud integration or requirement. Nothing from your image folders
+is included in this installer, and book photos are not uploaded.
+
+KEEPING EXISTING BOOKS
+If you already use the portable app, choose its existing folder in Setup to keep
+using its data/ and projects/ folders. Alternatively, export a backup from the old
+app and restore it in the new installation. A fresh installation in a different
+folder starts with a new empty project list; your old books remain in the old folder.
+
+Setup upgrades app files only. Uninstall does not remove data/ or projects/ and
+does not erase your books. Back up those folders and data/app.db independently.
+The portable ZIP needs no installer: extract it into a writable folder and run
+Textbook Scanner.exe. Do not merge its files with a different application.
+
+REQUIREMENTS
+Windows 10/11 x64-compatible, .NET Framework 4.8 or later, and Microsoft WebView2.
+Python, OpenCV, RapidOCR, OCRmyPDF and their model assets are embedded in the app.
+If WebView2 is missing, Setup invokes Microsoft's signed Evergreen bootstrapper;
+only that prerequisite needs an internet connection. WebView2 is shared with
+other apps and is not removed by this uninstaller.
+
+Tesseract is optional for fast German OCR but currently required for automatic
+page orientation. It is not installed by this setup. Without Tesseract, use the
+bundled RapidOCR engine and inspect/rotate orientation-flagged pages manually.
+
+This project does not currently use a paid Windows code-signing certificate.
+Windows SmartScreen may warn about an unknown publisher. Download only from the
+project's GitHub release and compare the file hash with SHA256SUMS.txt.
+
+Keep school scans private and respect copyright and school rules. OCR and curl
+correction are imperfect; retain original photos and review flagged pages.

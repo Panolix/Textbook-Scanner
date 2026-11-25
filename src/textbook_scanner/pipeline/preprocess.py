@@ -5,13 +5,22 @@ from __future__ import annotations
 import json
 import traceback
 from pathlib import Path
+import uuid
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
 from .. import db, settings
-from ..jobs import JobContext
+from ..jobs import JobContext, JobCancelled
+from ..provenance import (
+    project_for_job,
+    require_current_import,
+    checkpoint,
+    prep_key,
+    file_hash,
+    save_manifest,
+)
 from .calibration import (
     geometry_path,
     page_reference,
@@ -179,15 +188,21 @@ def fit_to_page(
 def save_jpeg(image: np.ndarray, path: Path, dpi: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    Image.fromarray(rgb).save(
-        path, "JPEG", quality=92, subsampling=0, dpi=(dpi, dpi), optimize=True
-    )
+    temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
+    try:
+        Image.fromarray(rgb).save(
+            temporary, "JPEG", quality=92, subsampling=0, dpi=(dpi, dpi), optimize=True
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def preprocess_project(project_id: int, ctx: JobContext) -> None:
-    project = db.get_project(project_id)
+    project = project_for_job(project_id, ctx)
     if project is None:
         raise RuntimeError("Project not found")
+    require_current_import(project)
     pages = db.list_pages(project_id)
     if not pages:
         raise RuntimeError("No pages imported yet")
@@ -226,10 +241,13 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
 
     errors = 0
     total = len(pages)
-    last_quad_rel: np.ndarray | None = None
     for index, page in enumerate(pages, start=1):
+        checkpoint(ctx)
         page_no = int(page["page_no"])
         ctx.progress(5 + int(90 * index / total), f"Page {page_no}/{total}")
+        if page["excluded"]:
+            ctx.log(f"Page {page_no}: explicitly excluded")
+            continue
         if reference_page and page_no == int(reference_page):
             db.update_page(
                 page["id"],
@@ -241,6 +259,23 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             continue
         try:
             source = Path(page["source_path"])
+            revision = prep_key(project, page)
+            work_path = (
+                work_dir
+                / f"page_{page_no:04d}_{revision[:12]}_{uuid.uuid4().hex[:8]}.jpg"
+            )
+            if (
+                getattr(ctx, "cache", False)
+                and page["status"] == "preprocessed"
+                and page["prep_revision"] == revision
+                and page["work_path"]
+                and Path(page["work_path"]).is_file()
+                and file_hash(Path(page["work_path"])) == page["work_hash"]
+            ):
+                ctx.log(f"Page {page_no}: reused validated preprocessing")
+                if hasattr(ctx, "metrics"):
+                    ctx.metrics["cache_hits"] += 1
+                continue
             image = read_bgr(source)
             # Keep import-stage provenance, but drop stale processing flags.
             flags = [
@@ -254,6 +289,9 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                         "page_rectified",
                         "single_page",
                         "orientation_checked",
+                        "orientation_attempted",
+                        "orientation_review",
+                        "orientation_unavailable",
                     )
                 )
             ]
@@ -308,8 +346,19 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     image = apply_flatfield(image, reference)
                     flags.extend(["flatfield", "reference_wb"])
 
-            already_rotated = "orientation_checked" in flags or any(
-                flag.startswith("rotated:") for flag in flags
+            if page["crop_override"]:
+                x0, y0, x1, y1 = json.loads(page["crop_override"])
+                h, w = image.shape[:2]
+                image = image[
+                    round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)
+                ]
+                if min(image.shape[:2]) < 10:
+                    raise ValueError("Manual crop is too small")
+                flags.append("manual_crop")
+            already_rotated = (
+                "orientation_attempted" in flags
+                or "orientation_checked" in flags
+                or any(flag.startswith("rotated:") for flag in flags)
             )
             if project["auto_rotate"] and not already_rotated:
                 angle = detect_rotation(image)
@@ -325,6 +374,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             # a processing flag, not import provenance: every rerun starts raw.
             if (
                 project["smart_crop"]
+                and not page["crop_override"]
                 and "split_spread" not in flags
                 and "single_page" not in flags
             ):
@@ -371,7 +421,11 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 # The page was already warped to a straight paper rectangle at
                 # import; re-detecting edges here would only crop it again.
                 ctx.log(f"Page {page_no}: using import-rectified page")
-            elif "split_spread" in flags:
+            elif (
+                "split_spread" in flags
+                and project["smart_crop"]
+                and not page["crop_override"]
+            ):
                 quad = find_page_quad(image)
                 h, w = image.shape[:2]
                 if quad is None and project["smart_crop"]:
@@ -382,13 +436,6 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                         ctx.log(f"Page {page_no}: smart-cropped to page area")
                         quad = find_page_quad(image)
                         h, w = image.shape[:2]
-                if quad is None and last_quad_rel is not None:
-                    # On a fixed rig the page outline is reusable when a
-                    # full-bleed map or a dark edge confuses the contour
-                    # detector.
-                    quad = last_quad_rel * np.array([w, h], dtype="float32")
-                    flags.append("fixed_template")
-                    ctx.log(f"Page {page_no}: edge not found; using fixed template")
                 if quad is None:
                     # Do not crop blindly: keeping the frame is safer than
                     # cutting a map or a poster. The flag tells the user to
@@ -396,30 +443,25 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     flags.append("low_edge_confidence")
                     ctx.log(f"Page {page_no}: page edge not found; keeping full frame")
                 else:
-                    last_quad_rel = quad / np.array([w, h], dtype="float32")
                     image = warp_page(image, quad)
 
             if "page_rectified" in flags or "page_warped" in flags:
                 # The four-point warp already squared the page, and Hough
                 # deskew on an illustration-heavy page tends to over-rotate.
                 ctx.log(f"Page {page_no}: page already squared by the four-point warp")
-            elif "split_spread" in flags:
+            elif (
+                "split_spread" in flags
+                and project["smart_crop"]
+                and not page["crop_override"]
+            ):
                 image, angle = deskew(image)
                 if abs(angle) >= 0.25:
                     flags.append(f"deskewed:{angle:.2f}")
 
-            # On a split spread the outer edge often keeps a strip of the
-            # book cover. Trim it, but never the gutter side. A cradle-warped
-            # rectified page already ends exactly at its own edge.
-            if "split_spread" in flags and "page_rectified" not in flags:
-                h, w = image.shape[:2]
-                trim_x = int(w * 0.05)
-                trim_y = int(h * 0.008)
-                left = trim_x if page_no % 2 == 1 else 0
-                right = trim_x if page_no % 2 == 0 else 0
-                image = image[trim_y : h - trim_y, left : w - right]
-                flags.append("outer_trim")
-
+            # Uncertain pages keep their outer margins; manual crops are explicit.
+            if page["rotation_override"]:
+                image = apply_rotation(image, page["rotation_override"])
+                flags.append(f"manual_rotation:{page['rotation_override']}")
             image, dpi_meta = fit_to_page(
                 image,
                 project["page_size"],
@@ -427,8 +469,8 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 project["page_width_mm"],
                 project["page_height_mm"],
             )
-            before_dewarp = work_dir / f"page_{page_no:04d}_before_dewarp.jpg"
-            report_path = work_dir / f"page_{page_no:04d}.dewarp.json"
+            before_dewarp = work_path.with_name(work_path.stem + "_before_dewarp.jpg")
+            report_path = work_path.with_suffix(".dewarp.json")
             report = {
                 "status": "disabled",
                 "reason": "disabled_in_settings",
@@ -482,9 +524,9 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             if image.shape[1] > image.shape[0]:
                 flags.append("landscape")
 
-            work_path = work_dir / f"page_{page_no:04d}.jpg"
+            checkpoint(ctx)
             save_jpeg(image, work_path, dpi_meta)
-            thumb_path = thumb_dir / f"page_{page_no:04d}.jpg"
+            thumb_path = thumb_dir / work_path.name
             make_thumb(work_path, thumb_path)
             db.update_page(
                 page["id"],
@@ -494,16 +536,26 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 height=int(image.shape[0]),
                 status="preprocessed",
                 flags=",".join(flags),
+                prep_revision=revision,
+                work_hash=file_hash(work_path),
             )
+        except JobCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - one bad page must not stop the book
             errors += 1
             ctx.log(f"Page {page_no}: ERROR {exc}")
             ctx.log(traceback.format_exc())
-            db.update_page(page["id"], status="error", flags="error")
+            db.update_page(page["id"], status="error", flags="error", prep_revision="")
 
     status = "preprocessed_with_errors" if errors else "preprocessed"
     db.update_project(project_id, status=status)
+    save_manifest(project_id)
     ctx.progress(
         100,
         f"Preprocessed {total - (1 if reference_page else 0)} page(s), {errors} error(s)",
     )
+    if errors:
+        raise RuntimeError(
+            f"{errors} page(s) failed preprocessing. Fix or explicitly exclude them; "
+            "the previous searchable PDF has been kept."
+        )

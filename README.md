@@ -1,343 +1,177 @@
 # Textbook Scanner
 
-A small local Windows app for turning camera images of textbook pages into
-searchable German PDFs. It is deliberately **not** a library: the output is one
-PDF per book, and DocFetcher can index the `out` folder afterwards.
+A local Windows desktop app: camera photos → corrected pages → one searchable
+PDF per book. **Choose any ordinary image folder on your Windows machine.**
+There is no ownCloud integration, cloud upload, library manager or subscription.
 
-## Start on Windows
+## Start
 
-Double-click the **Textbook Scanner** shortcut on the Desktop or Start Menu.
-It launches the packaged app:
+Download the **Windows installer** or **portable ZIP** from the
+[GitHub releases](https://github.com/Panolix/Textbook-Scanner/releases).
+The installer is per-user, supports a custom install folder, and preserves
+`data/` and `projects/` on upgrade and uninstall. If moving from the portable app,
+install into its existing folder or export/restore your book backups; choosing
+a new folder does not automatically migrate books from the old one.
 
-`C:\Users\panag\Documents\GitHub\textbook-scanner\Textbook Scanner.exe`
+If WebView2 is missing, the installer runs Microsoft's signed Evergreen
+bootstrapper (internet required for that prerequisite). Tesseract remains an
+optional separate installation. The installer is not code-signed; compare its
+SHA-256 with the release's `SHA256SUMS.txt`. See [installer details](docs/INSTALLER.md).
 
-That is a **single-file Windows `.exe`** (~227 MB). Python, OCRmyPDF,
-RapidOCR, OpenCV and the OCR/dewarp models are embedded; there is no separate
-`_internal` folder and no Python installation needed. It opens a **native
-WebView2 window** — no terminal and no browser tab. The UI is dark by default.
-Closing the window stops the app. Nothing is uploaded.
+Double-click **Textbook Scanner.exe** or its Desktop/Start Menu shortcut.
+The single-file release embeds Python, OpenCV, OCRmyPDF, RapidOCR and the pinned
+OCR/dewarp models. It opens a native dark WebView2 window, not a terminal or
+browser tab. Windows 10/11 with Microsoft Edge WebView2 is required.
 
-On first start it creates `data/` and `projects/` next to the exe for the
-database, logs and your books. The current location
-`C:\Users\panag\Documents\GitHub\textbook-scanner` is fine.
+Books live in `projects/`, and state/logs in `data/`, next to the exe. Keep the
+app in a writable folder. Only one app instance may use a data folder at a time.
+Closing during a job asks before safely cancelling; completed pages and the
+last successful PDF are retained.
 
-If the shortcuts are missing, run:
+## Scan a book
 
-```powershell
-.\scripts\install-shortcuts.ps1
-```
+1. Create a book. Use **Choose folder…** to select its camera-image folder,
+   or enter a path such as `D:\Scans\MyBook`. The picker works in the desktop
+   app; the browser/debug UI keeps the manual-path fallback.
+2. Set **Split double-page spreads** if each photo contains two facing pages.
+   Select the real page dimensions when known; **auto** estimates proportions
+   and uses 297 mm only as a scale reference, not a measurement of the book.
+3. Optionally upload a separate blank white-sheet photo as a **White-sheet
+   light reference**. It is stored separately and excluded from the PDF,
+   including an identical renamed file in the image folder.
+4. **Save & import images**, then **Process book**. Imports are staged before
+   switching the page list; a corrupt new photo cannot erase your previous book.
+5. Open **Review pages**. Use **Flagged**, arrow keys, **Next flagged**, zoom,
+   and the processed / rectified / camera / before-curl views.
+6. Approve images or save non-destructive rotation, crop and spread-split
+   overrides. Exclude unwanted pages explicitly, or move them earlier/later.
+   Run **Process book** again to apply edits. Unchanged pages are reused.
+7. Keep `out/book.pdf`. OCR is an invisible text layer; illustrations, colours,
+   maps and tables remain images. DocFetcher can index the output afterwards.
 
-For development/debugging from source, run **`Textbook Scanner (debug).bat`**.
+### Important safeguards
 
-## Rebuild the single-file exe
+- Unresolved processing errors block PDF publication rather than silently
+  omitting pages or reusing a failed page's stale processed image.
+- A job snapshots its settings. Concurrent settings/reference/review changes
+  are blocked on the server; duplicate submissions do not duplicate the job.
+- Changed geometry is rebuilt from archived originals when needed. Changed
+  settings/software mark previous output stale until it is processed again.
+- Per-page cache identities include inputs, settings, software/model identities
+  and manual edits. Valid completed pages survive cancellation and restarts.
+- Published PDFs are replaced only after page-count and text/phrase checks.
+  Previous PDFs are kept under `history/pdf/`.
+- New imports archive **all original camera files**, not only RAW. The original
+  white-sheet upload is also retained. Legacy imports need a one-time re-import
+  to obtain original-camera archives; old derived pages remain usable.
 
-```powershell
-uv run pyinstaller --noconfirm --clean TextbookScannerOneFile.spec
-```
+## Review and OCR quality
 
-The result is `dist\Textbook Scanner.exe`. The OCR models under
-`data\tessdata`, `data\rapidocr` and `data\uvdoc` are embedded by the spec.
-The one-folder `TextbookScanner.spec` is kept for faster development builds.
+**A** approves a processed image, **R** rotates it, **F** moves to the next
+flagged page, arrows navigate, and Escape closes the native focus-trapped review
+dialog. Crop percentages refer to the rectified source before manual rotation.
+A split override refers to the full upright camera frame and resets old crops
+on both halves. All edits leave the original capture unchanged.
 
-## What it does
+For an OCR check, add known visible phrases in the page inspector, one per line.
+Missing expected phrases prevent replacing the last good PDF. **Compare OCR**
+runs RapidOCR and Tesseract on selected pages without replacing the book. Inspect
+both sample PDFs; phrase recall is meaningful only for the supplied phrases,
+and text length is **not an accuracy score**. Reading order still needs review.
 
-Set the source folder, press **Save & import images**, then **Process book**.
-One job runs preprocess → PDF → OCR and leaves a single searchable `book.pdf`.
-The other files in `out/` are by-products you can ignore: `book.txt` is the
-plain OCR text, and `book_raw.pdf` is the image-only PDF before OCR.
+RapidOCR is bundled. Tesseract 5 is optional for OCR but currently required for
+automatic orientation; without it the app flags orientation for manual review
+instead of claiming it checked the photo. OCR languages: German, English, or
+both. Complex tables, captions, maps and historical fonts remain difficult.
 
-1. **Import** JPEG/PNG/TIFF files from an SD-card folder, rename them to
-   `page_0001`, create thumbnails and optionally split double-page spreads.
-2. **White balance and flat-field** correction from a separately added blank
-   white-sheet photo (not a book page).
-3. **Edge detection / perspective / crop / deskew** with OpenCV.
-   **Automatic curl correction** then tries a restrained text-line-guided mesh
-   on rectified pages and keeps it only after geometric and readability checks.
-   Optional **UVDoc** dewarping for visibly curved pages. The ONNX model is
-   downloaded into `data/uvdoc/` on first use (~32 MB, CPU).
-4. **PDF assembly** with `img2pdf` (lossless JPEG embedding).
-5. **German OCR** with OCRmyPDF:
-    - **RapidOCR** by default — bundled neural text detection and recognition.
-      It and Tesseract can miss different text; compare a few representative
-      pages rather than assuming one engine is always best.
-   - **Tesseract** available as the fast option for simple prose pages.
-   - Pages are OCR'd with a conservative thread pool (up to 4 Tesseract or
-     2 RapidOCR workers) and OCRmyPDF's safe lossless optimizer. The
-     phone-page regression produced identical text and page pixels while
-     running about 3.3× faster.
-6. Keep the original page image. Maps, photos, tables and graphics are not
-   redrawn or binarized. OCR is only an invisible text layer; tables and maps
-   still need manual copying/cropping for lesson plans.
+### White-sheet reference and capture
 
-## Requirements
+Use a matte blank sheet under the same lighting; avoid clipped whites. Exact
+placement is not required for global white balance. Broad shading correction
+requires compatible framing and sufficient sheet coverage; otherwise WB-only
+is the safe fallback, normal for handheld photographs. A white sheet corrects
+illumination and colour cast, not perspective or curl.
 
-- Windows 10/11
-- Python 3.12 via [`uv`](https://docs.astral.sh/uv/)
-- Tesseract 5 **optional** (RapidOCR is bundled through `ocrmypdf[rapidocr]`)
-- No Ghostscript needed for normal PDF output
+Keep the camera steady, lighting even and page edges visible. A glass platen
+helps curl and glare. For the X-T5, consistent manual focus/WB, low ISO and a
+moderate focal length help more than aggressive software corrections. See the
+[historical capture notes](docs/PRE_0.2_README.md) for the detailed setup.
 
-The app creates `data/`, `projects/`, and `data/tessdata/` automatically.
-Keep `data/` and `projects/` out of git.
+Automatic curl correction remains conservative: anchored edges, regular mesh,
+straightness improvement, word retention and native-resolution checks. Uncertain
+corrections keep the existing image and are flagged. Experimental UVDoc is not
+blindly applied after successful perspective correction.
 
-## Install
+## Backup and portability
 
-```powershell
-# from this folder
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-uv sync
-```
+**Export backup** creates a ZIP containing the current pages, original captures,
+calibration, output and a portable `project.json` manifest. **Restore a book**
+verifies paths, checksums and settings and creates a new project; it never
+overwrites an existing one. Rebuild from archived originals if the SD-card or
+camera folder is no longer available.
 
-If you want Tesseract:
+Keep external backups of `projects/` and `data/app.db` as well. A local backup
+next to the original files is not protection against drive failure.
 
-```powershell
-winget install --id tesseract-ocr.tesseract -e
-```
+## Source development
 
-Then put `deu.traineddata` in `data/tessdata/`. The app also copies the
-Tesseract `configs`, `tessconfigs`, `eng` and `osd` files there on the first
-Tesseract OCR run. RapidOCR downloads its models into `data/rapidocr/` on first
-use.
-
-## Run
-
-```powershell
-.\start.ps1
-```
-
-or:
-
-```powershell
-uv run uvicorn textbook_scanner.main:app --host 127.0.0.1 --port 8000
-```
-
-Open <http://127.0.0.1:8000>.
-
-## Workflow
-
-1. Shoot the pages: one page or a double-page spread per photo, glass platen,
-   X-T5 at f/8, ISO 125, 1/125 s, EFCS, IBIS off, custom WB. Shoot a blank
-   white sheet first if you want flat-field correction.
-2. Create a book and point it at the photo folder. Optionally use
-   **White-sheet light reference → Choose a white-sheet photo → Add reference**.
-   Then press **Save & import images**. The reference is stored separately;
-   it does not take a page number or appear in the PDF.
-3. Check the thumbnails (amber flags need a look), then press **Process book**.
-   It runs preprocess → PDF → OCR as one job.
-4. Open `out/book.pdf`; the page images are unchanged and the invisible text
-   layer is searchable. Point DocFetcher at the `out` folder.
-
-### Settings that matter
-
-- **Page shape:** “Match the book” estimates the page proportions from the
-  photos, which is right for the many non-A4 schoolbook formats (19.5×26,
-  17×24, 21×26 cm…). Pick A4/A5 or enter the exact width × height when you
-  know it; a known size removes the last few percent of perspective error.
-  Auto is a geometric estimate, especially for a single tilted page; use the
-  measured book dimensions for reliable proportions. Changing the shape needs
-  a re-import. Known A sizes follow the upright page's portrait/landscape
-  orientation; custom width × height is used exactly as entered.
-- **White-sheet light reference:** separately add a blank matte white sheet shot under the same
-  light, camera position and cradle as the pages. It records the *lighting*
-  (vignetting, lamp/cradle shadows, colour cast), not the page shape; the app
-  uses it as an illumination map and divides it out, while neutralizing the
-  reference's colour cast. Dark surroundings are excluded from the white-point
-  measurement. Exact sheet/page placement is not required: the sheet supplies
-  global white balance even if framing or orientation differ. It does **not** flatten
-  the page — the four-point warp does that. Shoot it slightly underexposed (not
-  clipped), fill the same frame area, and reshoot if the light moves. The
-  reference is stored in the book's `calibration/` folder, survives re-imports,
-  and can be previewed, replaced or removed in the UI. An identical reference
-  file in the source folder is skipped during import, even if renamed.
-  When framing is roughly compatible and the sheet covers the page area, the
-  app also applies broad light correction, mapping the reference through the
-  same rotation/crop/warp as each book photo. Small movements are allowed.
-  Otherwise it uses white balance only, rather than stretching or extrapolating
-  an unsuitable shading map. This is normal for handheld reference shots.
-  Older imports without camera geometry can still use reference white balance;
-  re-import is only needed to enable optional spatial light correction.
-  iPhone HDR/multi-picture JPEGs are supported: only the primary visible photo,
-  not the extra gain-map frames, is used for calibration.
-  After adding, replacing or removing a reference, run **Process book** to
-  update the output; an existing PDF is still the previous result until then.
-- **Neutralize paper (auto WB):** optional fallback when you did not shoot a
-  white sheet. It neutralizes the paper colour but can shift strong colour
-  pages slightly. When a reference is present, its white balance takes priority
-  so the app does not also guess white balance from the printed book page.
-- **Auto-rotate pages:** corrects 90°/180°/270° photos. Tesseract OSD is tried
-  first; if it is unsure (common on double-page spreads), the app OCRs all four
-  rotations and keeps the one with the most confident German text.
-- **Smart crop to page area:** single pages use a four-corner paper detector;
-  spreads also fit the paper edges and fold inside the bright page region.
-  With smart crop off, a single photo keeps its full frame. If the single-page
-  detector is unsure, it keeps the frame and flags `low_edge_confidence`, rather
-  than reusing another page's crop or guessing a rectangle.
-- **Split double-page spreads:** rotates the whole spread first, then splits at
-  the gutter, so the left page stays first in reading order.
-- **Detected pages are warped flat, not just cropped:** the app finds each
-  single page's four corners, or each spread page's top, bottom, fold and outer
-  edge, then warps to the chosen proportions. On a V-cradle each page is a tilted plane and photographs as a
-  trapezoid; the warp removes that keystone exactly. Without a cradle the pages
-  are flat and the same warp only applies the (small) perspective correction.
-  Page numbers, margins and headers stay in the picture.
-- **Automatic curl correction (checked):** on by default. Detects bend from
-  multiple printed text baselines, fits a smooth nonlinear warp and tries
-  several strengths. It rejects frame movement, foldovers, excessive local
-  stretching, worse word coverage or insufficient straightness improvement.
-  Accepted corrections preserve page dimensions and margins; click a thumbnail
-  to compare **Processed / Before curl correction**. Uncertain corrections keep
-  the existing page and get an amber `dewarp_review` flag. Picture-only pages
-  without enough text evidence are left unchanged. Re-run **Process book** after
-  changing this option. The checks are useful evidence, not a guarantee of
-  perfect flattening or OCR accuracy.
-- **UVDoc for unrectified pages (experimental):** the existing learned dewarper
-  remains optional. It is skipped on rectified pages because it can zoom/shift
-  content and eat margins. The guarded automatic stage does not blindly enable it.
-- **OCR language:** `deu` for German, `deu+eng` for mixed German/English.
-  Old Fraktur needs a separate Tesseract model.
-- **Low-resolution flag:** pages below ~1500 px on the long edge are flagged
-  `low_resolution`; the PDF will be searchable but not print-quality.
-
-## Project layout
-
-```text
-src/textbook_scanner/
-  main.py             FastAPI routes and UI
-  db.py               SQLite project/page/job state
-  jobs.py             one-worker background runner
-  settings.py         paths and tool discovery
-  doctor.py           environment checks
-  pipeline/
-    import_images.py  copy, rename, rotate, split, rectify, thumbnails
-    calibration.py    separate reference upload and camera-to-page alignment
-    page_geometry.py  single-page corners and chosen/measured proportions
-    spread.py         paper edge, gutter, four-point page warp
-    preprocess.py     flat-field, edge detection, warp, deskew
-    orientation.py    OSD + four-rotation OCR scoring
-    dewarp.py         UVDoc ONNX
-    smart_dewarp.py   text-line curl mesh, geometry/readability acceptance checks
-    build_pdf.py      img2pdf assembly
-    ocr.py            OCRmyPDF (RapidOCR/Tesseract)
-  templates/          Jinja pages
-  static/             CSS + small JS
-scripts/
-  make_sample.py      synthetic German pages for testing
-  smoke_test.py       direct pipeline test
-  ui_smoke.py         HTTP UI/job test
-```
-
-## Testing
-
-Fast calibration/UI and single-page regressions run in temporary projects, not the real database:
+The project pins **Python 3.14.10**, the newest stable Windows interpreter with
+the required ONNX Runtime wheel. `uv.lock` pins the package environment. The
+source package retains Python 3.12+ support; the shipped release is tested on
+the pinned interpreter. Tesseract's available Windows installer remains 5.5.3;
+upstream 5.5.4 has no release assets.
 
 ```powershell
-uv run python -m unittest discover -s tests -v
+uv sync --locked
+uv run --locked python scripts\models.py --download
+uv run --locked python desktop.py
 ```
 
-To also run the complete real-fixture pipeline (including OCR):
+`Textbook Scanner (debug).bat` also opens the native source app. For browser-only
+debugging: `uv run --locked uvicorn textbook_scanner.main:app --host 127.0.0.1 --port 8000`.
+Use `TEXTBOOK_SCANNER_HOME` for isolated source state and
+`TEXTBOOK_SCANNER_MODELS` to share an existing verified model folder.
+
+Model URLs/revisions and SHA-256 checksums are in
+`src/textbook_scanner/models.json`. Downloads are verified and atomic. Both
+PyInstaller specs use the same verified asset collector, including the models
+and a generated release manifest. Do not update dependencies/models mid-book.
 
 ```powershell
+# Basic regressions
+uv run --locked python -m unittest discover -s tests -v
+
+# Include private camera fixtures and redistributable synthetic OCR layouts
 $env:TEXTBOOK_SCANNER_REGRESSION = '1'
-uv run python -m unittest discover -s tests -v
+$env:TEXTBOOK_SCANNER_CORPUS = '1'
+uv run --locked python -m unittest discover -s tests -v
+
+# Full real-folder regression, in isolated state; folder location is arbitrary
+uv run --locked python scripts\photo_folder_regression.py --source 'D:\Scans\TestBook' --reference 'white-sheet.jpg'
+
+# Build and verify the Windows release before replacing the working exe
+uv run --locked pyinstaller --noconfirm --clean TextbookScannerOneFile.spec
+uv run --locked python scripts\packaged_regression.py --exe 'dist\Textbook Scanner.exe'
 ```
 
-The full regression checks two spread pages, A4-like dimensions, page order
-18/19 and more than 4,000 text characters. It also isolates one photographed
-page from the fixture and checks 195×260 mm output with more than 1,500 text
-characters. It needs the local fixture and installed OCR
-models. Calibration tests cover separate storage, re-import persistence,
-upload validation, legacy settings, source-folder exclusion, coordinate mapping,
-colour casts and vignetting. A real white-sheet photo is still needed to judge
-your lighting setup visually.
+Installer and portable-asset builds use `scripts/build_installer.py`, Inno Setup
+6.7.3, the verified app checksum in `packaging/release-manifest.json`, and a
+Microsoft-signed WebView2 bootstrapper. See [docs/INSTALLER.md](docs/INSTALLER.md)
+for build and isolated install/upgrade/uninstall testing.
 
-Single-page tests cover A4/A5, auto, portrait/landscape/square/narrow custom
-formats, camera rotations, reference alignment, margin markers, repeated
-processing, old raw imports and safe full-frame fallback. PDF assembly sets
-the physical long edge directly instead of depending on JPEG's rounded DPI.
+The GitHub workflow tests synthetic OCR, pipeline safety, UI/API and restore
+behavior without redistributing private textbook photos. `testdata/`, `data/`,
+`projects/`, models and binaries remain gitignored. No commit/push is automatic.
 
-Smart-dewarp tests cover flat/blank no-ops, curved text, retained borders,
-foldovers, unavailable/worse OCR evidence, full-resolution rejection, settings,
-before/after preview endpoints and fail-closed processing. The guard uses
-Tesseract when available, or the already-bundled RapidOCR models otherwise;
-it does not initiate model downloads. Diagnostics are stored in
-`work/page_XXXX.dewarp.json` and are available at
-`/api/projects/<id>/pages/<page>/dewarp`.
+## Scope and limitations
 
-The stable test image is `testdata/spread/DSCF3529.JPG` — the upside-down
-double-page spread from the SD card, copied into the repo so no card is needed.
+This is a book-PDF builder, not a library, full image editor, AI table extractor,
+or camera controller. Lossless PDF embedding does not mean perspective/WB/JPEG
+processing is lossless. Keep originals and inspect flagged pages. The app cannot
+recover hidden, blurred or glare-obscured text. Keep school scans private and
+respect copyright and school rules; do not share entire copyrighted textbooks.
 
-```powershell
-# run the full pipeline on the fixture (creates a new project)
-uv run python scripts/run_spread_better.py 0 300 fixture-run
-```
-
-`scripts/debug_cradle.py` is an older helper with a stale aspect argument;
-use the automated regression above until that helper is updated. The other
-older synthetic/UI scripts are still there:
-
-```powershell
-uv run python scripts/make_sample.py
-uv run python scripts/smoke_test.py
-```
-
-For the UI test, start the server and run:
-
-```powershell
-$env:UI_BASE = "http://127.0.0.1:8000"
-uv run python scripts/ui_smoke.py
-```
-
-## Limitations
-
-- UVDoc helps with typical page curvature, but it is not magic on heavily
-  crumpled pages. A glass platen is still the best input. It is skipped on
-  pages that the four-point warp already straightened, because it zooms and
-  shifts those and eats the margins.
-- Full-bleed pages and fold-outs can get a `low_edge_confidence` flag; keep
-  the full frame or fix them manually.
-- Changing the page shape needs a re-import; the page warp happens at import.
-- Auto proportions of a single tilted page are only an estimate: there is no
-  second page to average out perspective bias. A known/custom format is best.
-- Single-page processing has synthetic and isolated-camera-page regression
-  coverage, but still needs testing on a genuinely new standalone capture.
-- Automatic curl correction is intentionally conservative. It needs enough
-  consistent text evidence; strong curls, unusual layouts and picture-heavy
-  pages may be skipped or flagged. It cannot recover hidden or blurred text.
-  Geometry and OCR-confidence checks do not prove every illustration or word
-  is correct. Inspect flagged pages and retain the original photos.
-- OCR of maps, posters and complex tables is unreliable by nature. The PDF
-  keeps the image; copy/crop those elements in your PDF viewer or a layout tool.
-- RapidOCR is CPU-only and slower than Tesseract. On a 7800X3D it is fine for a
-  few hundred pages.
-- Keep school material separate and respect § 60a / school rules; do not share
-  whole copyrighted books.
-
-## Tested on real German pages
-
-- The SD-card spread `DSCF3529.JPG` (pages 18/19 of a history book, shot
-  upside down on a 20° cradle): two upright pages, exact margins, page order
-  18 then 19, ~5.2k characters.
-- The other two shots of the same spread (different rotations/framings): all
-  six pages upright and correctly split.
-- CC BY-SA 4.0 worksheets from [segu Geschichte](https://segu-geschichte.de/)
-  (Ägypten, Heimatfront, Zeittafel) plus photo-like composites. The processed
-  pages kept the full layout, colours and graphics; RapidOCR produced German
-  text on all pages. Those test files are local only and are not redistributed.
-
-## Status and handoff
-
-See **`HANDOFF.md`** for the current state, known issues, the test fixture and
-the next recommended checks. The stable test image is
-`testdata/spread/DSCF3529.JPG`.
-
-The code lives in a private repository:
-<https://github.com/Panolix/Textbook-Scanner> (branch `main`). Book photos,
-`data/`, `projects/`, `testdata/` and the exe are gitignored.
-
-## Dewarping references
-
-- UVDoc paper: <https://arxiv.org/abs/2302.02887>
-- Grid-output ONNX model: <https://huggingface.co/fredcallagan/uvdoc-grid-onnx>
-- Original code: <https://github.com/tanguymagne/UVDoc>
-- ScanTailor Advanced (interactive dewarp fallback): <https://github.com/ScanTailor-Advanced/scantailor-advanced>
-- DocRes / DocTr++ / BookNet are research models for harder cases; they are
-  not bundled here.
+Current implementation/test details: [HANDOFF.md](HANDOFF.md).
+Release notes and review follow-up: [docs/RELEASE_0.2.0.md](docs/RELEASE_0.2.0.md).
+Original assessment: [REVIEW.md](REVIEW.md). Earlier build history is preserved
+in [docs/HISTORY.md](docs/HISTORY.md).

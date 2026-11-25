@@ -3,28 +3,62 @@
 from __future__ import annotations
 
 from pathlib import Path
+import uuid
 
 import img2pdf
+from pypdf import PdfReader
 
 from .. import db, settings
 from ..jobs import JobContext
+from ..provenance import (
+    project_for_job,
+    require_current_import,
+    checkpoint,
+    output_pages,
+    prep_key,
+    pdf_key,
+    file_hash,
+    save_manifest,
+)
 
 
 def build_pdf(project_id: int, ctx: JobContext) -> None:
-    project = db.get_project(project_id)
+    project = project_for_job(project_id, ctx)
     if project is None:
         raise RuntimeError("Project not found")
-    pages = [
-        page
-        for page in db.list_pages(project_id)
-        if page["work_path"] and Path(page["work_path"]).exists()
-    ]
+    require_current_import(project)
+    checkpoint(ctx)
+    pages = output_pages(project)
     if not pages:
         raise RuntimeError("No preprocessed pages yet. Run preprocessing first.")
+    failed = [
+        str(page["page_no"])
+        for page in pages
+        if page["status"] != "preprocessed"
+        or not page["work_path"]
+        or not Path(page["work_path"]).is_file()
+        or not Path(page["source_path"]).is_file()
+        or page["prep_revision"] != prep_key(project, page)
+        or page["work_hash"] != file_hash(Path(page["work_path"]))
+    ]
+    if failed:
+        raise RuntimeError(
+            "Cannot build an incomplete book. Reprocess page(s): " + ", ".join(failed)
+        )
 
     root = Path(project["root_dir"])
     output = root / "out" / "book_raw.pdf"
     output.parent.mkdir(parents=True, exist_ok=True)
+    revision = pdf_key(project, pages)
+    if (
+        getattr(ctx, "cache", False)
+        and project["pdf_revision"] == revision
+        and output.is_file()
+        and file_hash(output) == project["raw_hash"]
+    ):
+        if len(PdfReader(output).pages) == len(pages):
+            ctx.progress(100, "Reused validated image-only PDF")
+            return
     ctx.progress(10, f"Assembling {len(pages)} page(s)")
     long_mm = settings.page_long_edge_mm(
         project["page_size"], project["page_width_mm"], project["page_height_mm"]
@@ -37,17 +71,31 @@ def build_pdf(project_id: int, ctx: JobContext) -> None:
         width_pt, height_pt = width_px * scale, height_px * scale
         return width_pt, height_pt, width_pt, height_pt
 
-    with output.open("wb") as fh:
-        img2pdf.convert(
-            [str(path["work_path"]) for path in pages],
-            outputstream=fh,
-            title=project["title"],
-            author=project["author"],
-            subject="Digitized textbook",
-            keywords="textbook, scan, OCR",
-            creator="Textbook Scanner",
-            producer="Textbook Scanner",
-            layout_fun=page_layout,
-        )
-    db.update_project(project_id, output_pdf=str(output), status="pdf_built")
+    temporary = output.with_name(f".book_raw-{uuid.uuid4().hex}.pdf")
+    try:
+        with temporary.open("wb") as fh:
+            img2pdf.convert(
+                [str(path["work_path"]) for path in pages],
+                outputstream=fh,
+                title=project["title"],
+                author=project["author"],
+                subject="Digitized textbook",
+                keywords="textbook, scan, OCR",
+                creator="Textbook Scanner",
+                producer="Textbook Scanner",
+                layout_fun=page_layout,
+            )
+        if len(PdfReader(temporary).pages) != len(pages):
+            raise RuntimeError("PDF page count does not match the complete book")
+        checkpoint(ctx)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    db.update_project(
+        project_id,
+        pdf_revision=revision,
+        raw_hash=file_hash(output),
+        status="pdf_built",
+    )
+    save_manifest(project_id)
     ctx.progress(100, f"PDF written: {output}")

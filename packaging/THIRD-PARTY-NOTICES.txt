@@ -1,0 +1,28 @@
+TEXTBOOK SCANNER - THIRD-PARTY COMPONENTS
+
+Embedded packages and models retain their upstream licences and notices.
+Package licence/metadata files are collected by the Python release build.
+This notice is not a replacement licence grant for those components.
+
+Key components:
+Python: https://www.python.org/
+OpenCV: https://opencv.org/
+OCRmyPDF: https://github.com/ocrmypdf/OCRmyPDF
+RapidOCR and PP-OCR models: https://github.com/RapidAI/RapidOCR
+ONNX Runtime: https://github.com/microsoft/onnxruntime
+Pillow: https://python-pillow.org/
+img2pdf: https://gitlab.mister-muffin.de/josch/img2pdf
+pypdf: https://github.com/py-pdf/pypdf
+pypdfium2/PDFium: https://github.com/pypdfium2-team/pypdfium2
+pikepdf: https://github.com/pikepdf/pikepdf
+pywebview: https://github.com/r0x0r/pywebview
+UVDoc: https://github.com/tanguymagne/UVDoc
+UVDoc ONNX export: https://huggingface.co/fredcallagan/uvdoc-grid-onnx
+Tesseract language data: https://github.com/tesseract-ocr/tessdata_best
+English fast language data: https://github.com/tesseract-ocr/tessdata_fast
+
+The installer includes Microsoft's signed WebView2 Evergreen bootstrapper.
+The Runtime is distributed and serviced by Microsoft under its own terms:
+https://developer.microsoft.com/microsoft-edge/webview2/
+
+No user's textbook images, project database or scans are bundled in the release.

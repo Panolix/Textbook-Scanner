@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
+import uuid
 from pathlib import Path
 
 import cv2
@@ -13,6 +15,13 @@ from PIL import Image, ImageOps
 
 from .. import db, settings
 from ..jobs import JobContext
+from ..provenance import (
+    checkpoint,
+    file_hash,
+    import_config,
+    project_for_job,
+    save_manifest,
+)
 from .calibration import save_geometry
 from .orientation import apply_rotation, detect_rotation
 from .page_geometry import find_page_quad, single_page_aspect
@@ -35,6 +44,10 @@ def natural_key(path: Path) -> list[object]:
 
 def load_rgb(path: Path) -> Image.Image:
     with Image.open(path) as img:
+        if img.width * img.height > 80_000_000:
+            raise ValueError(
+                "Images above 80 megapixels exceed the safe processing budget"
+            )
         return ImageOps.exif_transpose(img).convert("RGB")
 
 
@@ -47,27 +60,152 @@ def make_thumb(
     img.save(destination, "JPEG", quality=85, optimize=True)
 
 
-def reset_project_media(project_root: Path) -> None:
-    for name in ("source", "work", "thumbs", "out"):
-        path = project_root / name
-        if path.exists():
-            shutil.rmtree(path)
-        path.mkdir(parents=True, exist_ok=True)
-    (project_root / "source" / "raw").mkdir(parents=True, exist_ok=True)
-
-
 def import_images(project_id: int, ctx: JobContext) -> None:
-    project = db.get_project(project_id)
+    project = project_for_job(project_id, ctx)
     if project is None:
         raise RuntimeError("Project not found")
-    source_dir = Path(project["source_dir"])
-    if not source_dir.exists() or not source_dir.is_dir():
-        raise RuntimeError(f"Source folder does not exist: {source_dir}")
+    book = Path(project["root_dir"]).resolve()
+    source = Path(project["source_dir"]).resolve()
+    if source == book or book in source.parents:
+        raise RuntimeError(
+            "Choose the camera folder, not a folder inside this book project"
+        )
+    available = (
+        bool(project["source_dir"].strip())
+        and source.is_dir()
+        and not getattr(ctx, "use_archived", False)
+    )
+    if available:
+        required = (
+            sum(p.stat().st_size for p in source.iterdir() if p.is_file()) * 3
+            + 128 * 1024**2
+        )
+        if shutil.disk_usage(book).free < required:
+            raise RuntimeError("Not enough free disk space to safely stage this import")
+    if available:
+        candidates = [
+            p
+            for p in source.iterdir()
+            if p.is_file()
+            and p.suffix.lower() in settings.IMAGE_EXTS | settings.RAW_EXTS
+        ]
+        names = {str(p): p.name for p in candidates}
+    else:
+        catalog = json.loads(project["original_catalog"])
+        candidates = [book / item["path"] for item in catalog]
+        names = {str(book / item["path"]): item["name"] for item in catalog}
+        if not candidates:
+            raise RuntimeError(f"Source folder does not exist: {source}")
+        ctx.log("Camera folder unavailable; rebuilding from archived originals")
+        for item in catalog:
+            if file_hash(book / item["path"]) != item["sha256"]:
+                raise RuntimeError(
+                    "An archived camera original has changed; restore it from backup"
+                )
+    catalog, archives, archive_names = [], [], {}
+    for path in candidates:
+        checkpoint(ctx)
+        sha = file_hash(path)
+        if sha == project["flatfield_hash"]:
+            continue
+        archived = book / "originals" / sha / Path(names[str(path)]).name
+        archived.parent.mkdir(parents=True, exist_ok=True)
+        if archived.exists():
+            if file_hash(archived) != sha:
+                raise RuntimeError(f"Archived original is damaged: {names[str(path)]}")
+        else:
+            temporary = archived.with_suffix(".tmp")
+            try:
+                shutil.copy2(path, temporary)
+                if file_hash(temporary) != sha:
+                    raise RuntimeError("Camera file changed while it was being copied")
+                temporary.replace(archived)
+            finally:
+                temporary.unlink(missing_ok=True)
+        archives.append(archived)
+        archive_names[str(archived)] = names[str(path)]
+        catalog.append(
+            dict(
+                name=names[str(path)],
+                path=archived.relative_to(book).as_posix(),
+                sha256=sha,
+            )
+        )
+    generation = book / "generations" / uuid.uuid4().hex
+    for name in ("source/raw", "thumbs"):
+        (generation / name).mkdir(parents=True, exist_ok=True)
+    records = []
+    try:
+        _generate_images(project_id, ctx, generation, records, archives, archive_names)
+        previous = {
+            (p["original_hash"], p["source_name"], p["side"]): p
+            for p in db.list_pages(project_id)
+        }
+        for record in records:
+            old = previous.get(
+                (
+                    record["original_hash"],
+                    record["source_name"],
+                    record.get("side", "single"),
+                )
+            )
+            if old is not None:
+                for key in (
+                    "rotation_override",
+                    "crop_override",
+                    "excluded",
+                    "sort_order",
+                    "expected_phrases",
+                ):
+                    record[key] = old[key]
+                if (
+                    old["page_no"] == record["page_no"]
+                    and Path(old["source_path"]).is_file()
+                    and file_hash(Path(old["source_path"]))
+                    == file_hash(Path(record["source_path"]))
+                ):
+                    for key in (
+                        "work_path",
+                        "work_hash",
+                        "prep_revision",
+                        "status",
+                        "approved",
+                        "flags",
+                        "width",
+                        "height",
+                        "thumb_path",
+                    ):
+                        record[key] = old[key]
+        checkpoint(ctx)
+        db.replace_pages(
+            project_id,
+            records,
+            original_catalog=json.dumps(catalog),
+            import_config=import_config(project),
+            import_source_dir=project["source_dir"],
+        )
+    except BaseException:
+        # This directory was created by this invocation and is not the active book.
+        shutil.rmtree(generation)
+        raise
+    save_manifest(project_id)
+    ctx.progress(100, f"Imported {len(records)} page(s); previous output preserved")
 
-    all_files = [p for p in source_dir.iterdir() if p.is_file()]
+
+def _generate_images(
+    project_id: int,
+    ctx: JobContext,
+    root: Path,
+    records: list,
+    all_files: list[Path],
+    names: dict[str, str],
+) -> None:
+    project = project_for_job(project_id, ctx)
+    if project is None:
+        raise RuntimeError("Project not found")
     images = sorted(
         [p for p in all_files if p.suffix.lower() in settings.IMAGE_EXTS],
-        key=natural_key,
+        key=lambda p: natural_key(Path(names[str(p)])),
     )
     raws = [p for p in all_files if p.suffix.lower() in settings.RAW_EXTS]
     if project["flatfield_path"] and project["flatfield_hash"]:
@@ -91,12 +229,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 "Found RAW files but no JPEG/PNG files. Shoot RAW+JPEG and "
                 "import the JPEGs, or convert the RAWs first."
             )
-        raise RuntimeError(f"No supported images found in {source_dir}")
-
-    root = Path(project["root_dir"])
-    reset_project_media(root)
-    db.clear_pages(project_id)
-    db.update_project(project_id, status="importing")
+        raise RuntimeError("No supported book images found")
 
     source_out = root / "source"
     raw_out = source_out / "raw"
@@ -111,7 +244,10 @@ def import_images(project_id: int, ctx: JobContext) -> None:
     page_no = 1
     total = len(images)
     for index, path in enumerate(images, start=1):
-        ctx.progress(5 + int(70 * index / total), f"Importing {path.name}")
+        checkpoint(ctx)
+        source_name = names[str(path)]
+        original_hash = file_hash(path)
+        ctx.progress(5 + int(70 * index / total), f"Importing {source_name}")
         if project["split_spreads"]:
             img = load_rgb(path)
             frame_size = list(img.size)
@@ -121,7 +257,10 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             # Rotate the whole spread before splitting so the physical left
             # page stays first in reading order.
             if project["auto_rotate"]:
-                angle = detect_rotation(bgr)
+                decision = detect_rotation(bgr, detailed=True)
+                angle = decision["angle"] if isinstance(decision, dict) else decision
+                status = decision["status"] if isinstance(decision, dict) else "checked"
+                flags.extend(["orientation_attempted", f"orientation_{status}"])
                 if angle:
                     rotation = angle
                     bgr = apply_rotation(bgr, angle)
@@ -131,7 +270,14 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             pages: list[Image.Image] | None = None
             geometries: list[dict] = []
             crop_origin = (0, 0)
-            quads = spread_page_quads(bgr) if project["smart_crop"] else None
+            split = json.loads(project["split_overrides"]).get(original_hash)
+            if split is not None:
+                flags.append("manual_split")
+            quads = (
+                spread_page_quads(bgr)
+                if project["smart_crop"] and split is None
+                else None
+            )
             if quads is not None:
                 aspect = page_aspect(
                     project["page_size"],
@@ -165,7 +311,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 ctx.log(
                     f"{path.name}: page edges and fold detected; both pages rectified"
                 )
-            elif project["smart_crop"]:
+            elif project["smart_crop"] and split is None:
                 box = bright_page_box(bgr)
                 if box is not None:
                     x, y, w, h = box
@@ -175,7 +321,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             if pages is None:
                 img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
                 width, height = img.size
-                half = width // 2
+                half = round(width * split) if split is not None else width // 2
                 # Keep a small gutter overlap so the split cannot cut off the
                 # first or last letters of either page.
                 overlap = max(8, int(width * 0.012))
@@ -195,7 +341,9 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                         (max(0, half - overlap), width),
                     )
                 ]
-            for part, geometry in zip(pages, geometries, strict=True):
+            for side, (part, geometry) in enumerate(
+                zip(pages, geometries, strict=True)
+            ):
                 filename = f"page_{page_no:04d}.jpg"
                 destination = source_out / filename
                 part.save(
@@ -204,15 +352,20 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 save_geometry(destination, geometry)
                 thumb = thumbs / f"page_{page_no:04d}.jpg"
                 make_thumb(destination, thumb)
-                db.add_page(
-                    project_id,
-                    page_no,
-                    path.name,
-                    str(destination),
-                    part.width,
-                    part.height,
-                    str(thumb),
-                    flags=",".join(flags),
+                records.append(
+                    dict(
+                        page_no=page_no,
+                        source_name=source_name,
+                        source_path=str(destination),
+                        width=part.width,
+                        height=part.height,
+                        thumb_path=str(thumb),
+                        flags=",".join(flags),
+                        original_path=str(path),
+                        original_hash=original_hash,
+                        side="left" if side == 0 else "right",
+                        sort_order=page_no,
+                    )
                 )
                 page_no += 1
         else:
@@ -222,9 +375,11 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             rotation = 0
             flags = ["single_page"]
             if project["auto_rotate"]:
-                rotation = detect_rotation(bgr)
+                decision = detect_rotation(bgr, detailed=True)
+                rotation = decision["angle"] if isinstance(decision, dict) else decision
+                status = decision["status"] if isinstance(decision, dict) else "checked"
                 bgr = apply_rotation(bgr, rotation)
-                flags.append("orientation_checked")
+                flags.extend(["orientation_attempted", f"orientation_{status}"])
                 if rotation:
                     flags.append(f"rotated:{rotation}")
                     ctx.log(f"{path.name}: page rotated {rotation}°")
@@ -267,17 +422,18 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             make_thumb(destination, thumb)
             with Image.open(destination) as imported:
                 width, height = imported.size
-            db.add_page(
-                project_id,
-                page_no,
-                path.name,
-                str(destination),
-                width,
-                height,
-                str(thumb),
-                flags=",".join(flags),
+            records.append(
+                dict(
+                    page_no=page_no,
+                    source_name=source_name,
+                    source_path=str(destination),
+                    width=width,
+                    height=height,
+                    thumb_path=str(thumb),
+                    flags=",".join(flags),
+                    original_path=str(path),
+                    original_hash=original_hash,
+                    sort_order=page_no,
+                )
             )
             page_no += 1
-
-    db.update_project(project_id, status="imported")
-    ctx.progress(100, f"Imported {page_no - 1} page(s)")

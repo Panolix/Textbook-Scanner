@@ -1,0 +1,127 @@
+"""Compare OCR on selected real pages without replacing the book's text layer."""
+
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+from pypdf import PdfReader, PdfWriter
+
+from .. import db
+from ..jobs import StageContext, JobCancelled
+from ..provenance import (
+    checkpoint,
+    output_pages,
+    write_json,
+    project_for_job,
+)
+from ..qa import phrase_check
+from .preprocess import preprocess_project
+from .build_pdf import build_pdf
+from .ocr import ocr_document
+from .prepare import ensure_import
+
+
+def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None:
+    project = project_for_job(project_id, ctx)
+    old_status = project["status"]
+    old_raw_hash = project["raw_hash"]
+    ensure_import(project_id, ctx)
+    preprocess_project(project_id, StageContext(ctx, 10, 35))
+    build_pdf(project_id, StageContext(ctx, 35, 40))
+    project = project_for_job(project_id, ctx)
+    pages = output_pages(project)
+    if not selected:
+        selected = list(
+            dict.fromkeys(
+                [
+                    pages[0]["page_no"],
+                    pages[len(pages) // 2]["page_no"],
+                    pages[-1]["page_no"],
+                ]
+            )
+        )
+    samples = [
+        (index, page) for index, page in enumerate(pages) if page["page_no"] in selected
+    ]
+    if not samples or len(samples) > 10 or len(samples) != len(set(selected)):
+        raise ValueError("Choose 1–10 included page numbers for the comparison")
+    root = Path(project["root_dir"])
+    report = {
+        "sample_pages": [p["page_no"] for _, p in samples],
+        "engines": {},
+        "note": "Text length is not accuracy. Expected-phrase checks cover only supplied ground truth.",
+    }
+    with tempfile.TemporaryDirectory(prefix=".compare-", dir=root / "out") as directory:
+        temporary = Path(directory)
+        writer = PdfWriter()
+        raw = PdfReader(root / "out/book_raw.pdf")
+        for index, _ in samples:
+            writer.add_page(raw.pages[index])
+        source = temporary / "sample.pdf"
+        with source.open("wb") as stream:
+            writer.write(stream)
+        for engine, start, end in (("rapidocr", 40, 70), ("tesseract", 70, 99)):
+            checkpoint(ctx)
+            folder = temporary / engine
+            folder.mkdir()
+            candidate, sidecar = folder / "sample.pdf", folder / "sample.txt"
+            try:
+                ocr_document(
+                    source,
+                    candidate,
+                    sidecar,
+                    engine,
+                    project["ocr_language"].split("+"),
+                    StageContext(ctx, start, end),
+                )
+                reader = PdfReader(candidate)
+                if len(reader.pages) != len(samples):
+                    raise RuntimeError("Comparison engine returned an incomplete PDF")
+                texts = [p.extract_text() or "" for p in reader.pages]
+                checks = [
+                    dict(
+                        page_no=page["page_no"],
+                        characters=len(text),
+                        **phrase_check(text, json.loads(page["expected_phrases"])),
+                    )
+                    for (_, page), text in zip(samples, texts)
+                ]
+                expected = sum(p["expected_phrases"] for p in checks)
+                missing = sum(len(p["missing_phrases"]) for p in checks)
+                report["engines"][engine] = {
+                    "status": "done",
+                    "pages": checks,
+                    "characters": sum(map(len, texts)),
+                    "phrase_recall": (expected - missing) / expected
+                    if expected
+                    else None,
+                }
+                shutil.copy2(candidate, root / "out" / f"compare-{engine}.pdf")
+                (root / "out" / f"compare-{engine}.txt").write_text(
+                    "\n\f\n".join(texts), encoding="utf-8"
+                )
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                report["engines"][engine] = {"status": "unavailable", "error": str(exc)}
+    measured = {
+        name: result["phrase_recall"]
+        for name, result in report["engines"].items()
+        if result["status"] == "done" and result["phrase_recall"] is not None
+    }
+    report["recommended_engine"] = (
+        max(measured, key=measured.get)
+        if len(measured) == 2 and len(set(measured.values())) > 1
+        else None
+    )
+    checkpoint(ctx)
+    write_json(root / "out/ocr-comparison.json", report)
+    db.update_project(
+        project_id,
+        status="done"
+        if old_status == "done"
+        and old_raw_hash == db.get_project(project_id)["raw_hash"]
+        else "needs_ocr",
+    )
+    ctx.progress(100, "OCR comparison saved; the published book PDF was not replaced")

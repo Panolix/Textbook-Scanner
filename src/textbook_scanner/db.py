@@ -6,7 +6,6 @@ import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from . import settings
@@ -136,6 +135,44 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN smart_dewarp INTEGER NOT NULL DEFAULT 1"
             )
+        for name, declaration in {
+            "original_catalog": "TEXT NOT NULL DEFAULT '[]'",
+            "import_source_dir": "TEXT NOT NULL DEFAULT ''",
+            "import_config": "TEXT NOT NULL DEFAULT ''",
+            "pdf_revision": "TEXT NOT NULL DEFAULT ''",
+            "ocr_revision": "TEXT NOT NULL DEFAULT ''",
+            "split_overrides": "TEXT NOT NULL DEFAULT '{}'",
+            "raw_hash": "TEXT NOT NULL DEFAULT ''",
+            "output_hash": "TEXT NOT NULL DEFAULT ''",
+        }.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {declaration}")
+        page_columns = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
+        for name, declaration in {
+            "original_path": "TEXT NOT NULL DEFAULT ''",
+            "original_hash": "TEXT NOT NULL DEFAULT ''",
+            "side": "TEXT NOT NULL DEFAULT 'single'",
+            "sort_order": "REAL NOT NULL DEFAULT 0",
+            "excluded": "INTEGER NOT NULL DEFAULT 0",
+            "approved": "INTEGER NOT NULL DEFAULT 0",
+            "rotation_override": "INTEGER NOT NULL DEFAULT 0",
+            "crop_override": "TEXT NOT NULL DEFAULT ''",
+            "prep_revision": "TEXT NOT NULL DEFAULT ''",
+            "work_hash": "TEXT NOT NULL DEFAULT ''",
+            "expected_phrases": "TEXT NOT NULL DEFAULT '[]'",
+        }.items():
+            if name not in page_columns:
+                conn.execute(f"ALTER TABLE pages ADD COLUMN {name} {declaration}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS jobs_project_status ON jobs(project_id, status)"
+        )
+        job_columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in {
+            "cancel_requested": "INTEGER NOT NULL DEFAULT 0",
+            "config_snapshot": "TEXT NOT NULL DEFAULT '{}'",
+        }.items():
+            if name not in job_columns:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
 
 
 def slugify(text: str) -> str:
@@ -217,6 +254,14 @@ def update_project(project_id: int, **fields: Any) -> None:
         "smart_dewarp",
         "output_pdf",
         "output_txt",
+        "original_catalog",
+        "import_source_dir",
+        "import_config",
+        "pdf_revision",
+        "ocr_revision",
+        "split_overrides",
+        "raw_hash",
+        "output_hash",
     }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
@@ -233,7 +278,7 @@ def update_project(project_id: int, **fields: Any) -> None:
 def list_pages(project_id: int) -> list[sqlite3.Row]:
     with connect() as conn:
         return conn.execute(
-            "SELECT * FROM pages WHERE project_id = ? ORDER BY page_no",
+            "SELECT * FROM pages WHERE project_id = ? ORDER BY sort_order, page_no",
             (project_id,),
         ).fetchall()
 
@@ -254,6 +299,30 @@ def get_page_by_id(page_id: int) -> sqlite3.Row | None:
 def clear_pages(project_id: int) -> None:
     with connect() as conn:
         conn.execute("DELETE FROM pages WHERE project_id = ?", (project_id,))
+
+
+def replace_pages(project_id: int, pages: list[dict], **project_fields) -> None:
+    """Commit a validated import in one transaction; readers never see half a book."""
+    with connect() as conn:
+        conn.execute("DELETE FROM pages WHERE project_id = ?", (project_id,))
+        for page in pages:
+            values = {"project_id": project_id, "created_at": now(), **page}
+            columns = ", ".join(values)
+            placeholders = ", ".join("?" for _ in values)
+            conn.execute(
+                f"INSERT INTO pages ({columns}) VALUES ({placeholders})",
+                tuple(values.values()),
+            )
+        conn.execute(
+            "UPDATE projects SET status = 'imported', updated_at = ? WHERE id = ?",
+            (now(), project_id),
+        )
+        for name in ("original_catalog", "import_config", "import_source_dir"):
+            if name in project_fields:
+                conn.execute(
+                    f"UPDATE projects SET {name} = ? WHERE id = ?",
+                    (project_fields[name], project_id),
+                )
 
 
 def add_page(
@@ -300,6 +369,17 @@ def update_page(page_id: int, **fields: Any) -> None:
         "source_path",
         "source_name",
         "page_no",
+        "original_path",
+        "original_hash",
+        "side",
+        "sort_order",
+        "excluded",
+        "approved",
+        "rotation_override",
+        "crop_override",
+        "prep_revision",
+        "work_hash",
+        "expected_phrases",
     }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
@@ -310,6 +390,23 @@ def update_page(page_id: int, **fields: Any) -> None:
             f"UPDATE pages SET {assignments} WHERE id = ?",
             (*values.values(), page_id),
         )
+
+
+def reorder_pages(project_id: int, order: list[int]) -> None:
+    with connect() as conn:
+        actual = {
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM pages WHERE project_id = ?", (project_id,)
+            )
+        }
+        if set(order) != actual or len(order) != len(actual):
+            raise ValueError("Page order must contain every page exactly once")
+        for index, page_id in enumerate(order, 1):
+            conn.execute(
+                "UPDATE pages SET sort_order = ? WHERE id = ? AND project_id = ?",
+                (index, page_id, project_id),
+            )
 
 
 def create_job(project_id: int, kind: str, log_path: str) -> str:
@@ -363,7 +460,7 @@ def get_job(job_id: str) -> sqlite3.Row | None:
 def latest_job(project_id: int) -> sqlite3.Row | None:
     with connect() as conn:
         return conn.execute(
-            "SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (project_id,),
         ).fetchone()
 

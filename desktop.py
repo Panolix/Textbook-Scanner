@@ -18,6 +18,10 @@ import uvicorn
 
 from textbook_scanner import settings
 from textbook_scanner.main import app
+from textbook_scanner.desktop_bridge import DesktopAPI
+from textbook_scanner.app_lock import AppLock
+from textbook_scanner import db
+from textbook_scanner.jobs import manager
 
 LOG_PATH = settings.DATA_DIR / "desktop.log"
 _STREAM = None
@@ -68,8 +72,16 @@ def _wait_for_server(url: str, timeout: float = 30.0) -> None:
 
 
 def main() -> None:
-    _ensure_streams()
-    settings.ensure_dirs()
+    try:
+        _ensure_streams()
+        settings.ensure_dirs()
+        with AppLock(settings.DATA_DIR):
+            pass  # Preflight; the server holds the lock for its full lifetime.
+    except (OSError, RuntimeError) as exc:
+        _message_box(
+            f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
+        )
+        return
     logging.basicConfig(
         filename=str(LOG_PATH),
         level=logging.INFO,
@@ -98,14 +110,36 @@ def main() -> None:
         _wait_for_server(url)
         import webview
 
-        webview.create_window(
+        api = DesktopAPI(url)
+        window = webview.create_window(
             "Textbook Scanner",
             url,
             width=1440,
             height=1000,
             min_size=(1000, 700),
             confirm_close=False,
+            js_api=api,
         )
+        api._window = window
+
+        def closing():
+            with db.connect() as connection:
+                active = connection.execute(
+                    "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+                ).fetchone()
+            if active:
+                answer = ctypes.windll.user32.MessageBoxW(
+                    0,
+                    "A book job is still running. Cancel it safely and close?\n\nCompleted pages and the previous PDF will be kept.",
+                    "Textbook Scanner",
+                    0x34,
+                )
+                if answer != 6:
+                    return False
+                manager.cancel_all()
+            return True
+
+        window.events.closing += closing
 
         autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
         if autoclose:
@@ -131,6 +165,10 @@ def main() -> None:
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    if len(sys.argv) > 1 and sys.argv[1] == "--ocr-worker":
+        from textbook_scanner.ocr_worker import main as ocr_worker
+
+        raise SystemExit(ocr_worker(sys.argv[2]))
     if len(sys.argv) > 1 and sys.argv[1] == "--ocrmypdf":
         from ocrmypdf.__main__ import run as ocrmypdf_cli
 

@@ -12,9 +12,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
-import requests
 
 from .. import settings
+from ..models import ensure_file
 
 MODEL_DIR = settings.UVDOC_DIR
 MODEL_FILES = {
@@ -25,15 +25,9 @@ _SESSION: ort.InferenceSession | None = None
 
 
 def ensure_model() -> Path:
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    for name, url in MODEL_FILES.items():
-        target = MODEL_DIR / name
-        if target.exists() and target.stat().st_size > 1000:
-            continue
-        response = requests.get(url, timeout=300)
-        response.raise_for_status()
-        target.write_bytes(response.content)
-    return MODEL_DIR / "UVDoc_grid.onnx"
+    for name in ("UVDoc_grid.onnx", "UVDoc_grid.onnx.data"):
+        ensure_file("uvdoc", name)
+    return settings.UVDOC_DIR / "UVDoc_grid.onnx"
 
 
 def _session() -> ort.InferenceSession:

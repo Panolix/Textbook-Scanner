@@ -1,0 +1,115 @@
+; Per-user installation. Never delete or recursively uninstall user book/state folders.
+#ifndef AppVersion
+  #define AppVersion "0.2.0"
+#endif
+#ifndef AppExe
+  #error Supply /DAppExe with the verified single-file release executable
+#endif
+#ifndef Bootstrapper
+  #error Supply /DBootstrapper with Microsoft's signed WebView2 bootstrapper
+#endif
+#ifndef OutputDirectory
+  #define OutputDirectory "..\dist\release"
+#endif
+
+[Setup]
+AppId={code:GetAppId}
+UsePreviousLanguage=no
+AppName=Textbook Scanner
+AppVersion={#AppVersion}
+AppPublisher=Panolix
+AppPublisherURL=https://github.com/Panolix/Textbook-Scanner
+AppSupportURL=https://github.com/Panolix/Textbook-Scanner/issues
+DefaultDirName={autopf}\Textbook Scanner
+DefaultGroupName=Textbook Scanner
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+DisableDirPage=no
+DisableProgramGroupPage=yes
+AllowNoIcons=yes
+WizardStyle=modern
+InfoBeforeFile=INSTALLATION.txt
+UninstallDisplayIcon={app}\Textbook Scanner.exe
+SetupIconFile=..\assets\TextbookScanner.ico
+OutputDir={#OutputDirectory}
+OutputBaseFilename=TextbookScanner-{#AppVersion}-Setup
+VersionInfoVersion={#AppVersion}.0
+Compression=lzma2
+SolidCompression=yes
+CloseApplications=no
+RestartApplications=no
+Uninstallable=yes
+
+[Tasks]
+Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked; Check: not IsTestMode
+
+[Dirs]
+Name: "{app}\data"; Flags: uninsneveruninstall
+Name: "{app}\projects"; Flags: uninsneveruninstall
+
+[Files]
+Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Textbook Scanner.exe"; Flags: ignoreversion
+Source: "INSTALLATION.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\RELEASE_0.2.0.md"; DestDir: "{app}\docs"; DestName: "RELEASE_NOTES.md"; Flags: ignoreversion
+Source: "{#Bootstrapper}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
+
+[Icons]
+Name: "{group}\Textbook Scanner"; Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; AppUserModelID: "Panolix.TextbookScanner"; Check: not IsTestMode
+Name: "{autodesktop}\Textbook Scanner"; Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; AppUserModelID: "Panolix.TextbookScanner"; Tasks: desktopicon; Check: not IsTestMode
+
+[Run]
+Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; Description: "Launch Textbook Scanner"; Flags: nowait postinstall skipifsilent unchecked; Check: not IsTestMode
+
+[Code]
+function IsTestMode: Boolean;
+begin
+  Result := ExpandConstant('{param:TESTMODE|0}') = '1';
+end;
+
+function GetAppId(Param: String): String;
+begin
+  if IsTestMode then
+    Result := 'Panolix.TextbookScanner.Test.' + ExpandConstant('{param:TESTID|manual}')
+  else
+    Result := 'Panolix.TextbookScanner';
+end;
+
+function RuntimeAt(RootKey: Integer): Boolean;
+var
+  Version: String;
+begin
+  Result := RegQueryStringValue(RootKey,
+    'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'pv', Version) and (Version <> '') and (Version <> '0.0.0.0');
+end;
+
+function WebView2Installed: Boolean;
+begin
+  Result := RuntimeAt(HKLM32) or RuntimeAt(HKCU32);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Release: Cardinal;
+  ExitCode: Integer;
+begin
+  Result := '';
+  if not RegQueryDWordValue(HKLM32, 'Software\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Release)
+     or (Release < 528040) then begin
+    Result := 'Microsoft .NET Framework 4.8 or later is required. Install it using Windows Update, then run Setup again.';
+    Exit;
+  end;
+  if not WebView2Installed then begin
+    ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
+    if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install',
+       '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
+      Result := 'Microsoft WebView2 Runtime setup could not start. Install the Evergreen Runtime from Microsoft and retry.';
+      Exit;
+    end;
+    if not WebView2Installed then
+      Result := 'Microsoft WebView2 Runtime was not installed successfully. An internet connection is needed when the Runtime is missing. Install it from Microsoft, then retry.';
+  end;
+end;

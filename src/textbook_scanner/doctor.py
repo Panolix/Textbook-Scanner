@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib
 import sys
+import tempfile
 
 from . import settings
+from .models import status as model_status
 
 
 def doctor_status() -> list[dict[str, object]]:
@@ -47,5 +49,21 @@ def doctor_status() -> list[dict[str, object]]:
         add("OpenCV", True, cv2.__version__)
     except Exception:
         add("OpenCV", False, "Not importable")
-    add("Disk free", True, f"{settings.disk_free_gb()} GB")
+    models = model_status()
+    failed = [item["name"] for item in models if not item["ok"]]
+    add(
+        "Model integrity",
+        not failed,
+        "All pinned models verified"
+        if not failed
+        else "Missing/damaged: " + ", ".join(failed),
+    )
+    try:
+        with tempfile.TemporaryFile(dir=settings.DATA_DIR) as stream:
+            stream.write(b"write-check")
+        add("Writable data", True, str(settings.DATA_DIR))
+    except OSError as exc:
+        add("Writable data", False, str(exc))
+    free = settings.disk_free_gb()
+    add("Disk free", free >= 1, f"{free} GB")
     return checks

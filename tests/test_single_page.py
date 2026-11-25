@@ -253,7 +253,9 @@ class SinglePageTests(unittest.TestCase):
         )
         geometry_path(Path(page["source_path"])).unlink()
         db.update_page(page["id"], flags="rotated:180", width=1200, height=1100)
-        db.update_project(pid, auto_rotate=1, dewarp=1)
+        # Legacy imports also predate the import-settings snapshot. Do not leave
+        # a modern revision attached to a deliberately emulated old source.
+        db.update_project(pid, auto_rotate=1, dewarp=1, import_config="")
         with (
             patch(
                 "textbook_scanner.pipeline.preprocess.detect_rotation", return_value=0

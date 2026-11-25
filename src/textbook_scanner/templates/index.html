@@ -60,11 +60,14 @@
           <span class="field-label">Author / publisher</span>
           <input name="author" placeholder="e.g. Klett">
         </label>
-        <label class="field">
-          <span class="field-label">Source folder</span>
-          <input name="source_dir" placeholder="D:\Fotos\Weimarer-Republik">
-          <span class="hint">The folder with the camera JPEGs. Originals are copied, never changed.</span>
-        </label>
+        <div class="field">
+          <label class="field-label" for="new-source-dir">Source folder</label>
+          <div class="folder-field">
+            <input id="new-source-dir" name="source_dir" placeholder="D:\Fotos\Weimarer-Republik">
+            <button type="button" class="btn hidden" data-folder-picker="new-source-dir">Choose folder…</button>
+          </div>
+          <span class="hint">The folder with camera JPEGs. Originals are archived untouched.</span>
+        </div>
         <div class="field-grid field-grid-2">
           <label class="field">
             <span class="field-label">Language</span>
@@ -87,6 +90,14 @@
       </form>
     </section>
 
+    <section class="card">
+      <div class="card-head"><h2>Restore a book</h2></div>
+      <form method="post" action="/projects/restore" enctype="multipart/form-data" class="settings-form">
+        <label class="field">Textbook Scanner ZIP backup<input type="file" name="backup" accept=".zip" required></label>
+        <button class="btn" type="submit">Verify &amp; restore backup</button>
+        <p class="hint">Checks every file and restores a new book; existing projects are never overwritten.</p>
+      </form>
+    </section>
     <section class="card">
       <div class="card-head">
         <h2>Environment</h2>

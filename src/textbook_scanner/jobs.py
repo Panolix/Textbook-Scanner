@@ -4,17 +4,37 @@ from __future__ import annotations
 
 import threading
 import traceback
+import json
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
-from . import db, settings
+from . import db
+
+
+class JobCancelled(RuntimeError):
+    pass
+
+
+class ProjectBusy(RuntimeError):
+    pass
 
 
 class JobContext:
-    def __init__(self, job_id: str, log_path: Path):
+    def __init__(self, job_id: str, log_path: Path, project=None):
         self.job_id = job_id
         self.log_path = log_path
+        self.project = dict(project) if project is not None else None
+        self.cache = True
+        self.metrics = {"cache_hits": 0, "timings": {}}
+
+    def check_cancelled(self) -> None:
+        job = db.get_job(self.job_id)
+        if job is not None and job["cancel_requested"]:
+            raise JobCancelled(
+                "Cancelled. Completed pages and the previous PDF have been kept"
+            )
 
     def log(self, message: str) -> None:
         line = str(message).rstrip()
@@ -38,9 +58,15 @@ class StageContext(JobContext):
     """Map a stage's own 0-100 progress into a slice of a longer job."""
 
     def __init__(self, base: JobContext, start: int, end: int):
-        super().__init__(base.job_id, base.log_path)
+        super().__init__(base.job_id, base.log_path, base.project)
+        self.base = base
+        self.cache = base.cache
+        self.metrics = base.metrics
         self._start = start
         self._end = end
+
+    def check_cancelled(self) -> None:
+        self.base.check_cancelled()
 
     def progress(self, percent: int, message: str | None = None) -> None:
         bounded = max(0, min(100, int(percent)))
@@ -51,7 +77,27 @@ class StageContext(JobContext):
 class JobManager:
     def __init__(self) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scan")
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+
+    @contextmanager
+    def edit(self, project_id: int):
+        with self._lock:
+            if db.has_active_job(project_id):
+                raise ProjectBusy("Wait for the current job before changing this book")
+            yield
+
+    def cancel(self, job_id: str) -> None:
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET cancel_requested = 1 WHERE id = ? AND status IN ('queued', 'running')",
+                (job_id,),
+            )
+
+    def cancel_all(self) -> None:
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET cancel_requested = 1 WHERE status IN ('queued', 'running')"
+            )
 
     def start(
         self,
@@ -59,6 +105,19 @@ class JobManager:
         kind: str,
         func: Callable[[int, JobContext], None],
     ) -> str:
+        with self._lock:
+            with db.connect() as conn:
+                active = conn.execute(
+                    "SELECT id, kind FROM jobs WHERE project_id = ? AND status IN ('queued', 'running')",
+                    (project_id,),
+                ).fetchone()
+            if active:
+                if active["kind"] == kind:
+                    return active["id"]
+                raise ProjectBusy("This book already has an active job")
+            return self._start(project_id, kind, func)
+
+    def _start(self, project_id, kind, func):
         project = db.get_project(project_id)
         if project is None:
             raise ValueError("Project not found")
@@ -72,7 +131,11 @@ class JobManager:
             conn.execute(
                 "UPDATE jobs SET log_path = ? WHERE id = ?", (str(log_path), job_id)
             )
-        ctx = JobContext(job_id, log_path)
+            conn.execute(
+                "UPDATE jobs SET config_snapshot = ? WHERE id = ?",
+                (json.dumps(dict(project)), job_id),
+            )
+        ctx = JobContext(job_id, log_path, project)
 
         def run() -> None:
             db.update_job(
@@ -84,6 +147,7 @@ class JobManager:
             )
             ctx.log(f"=== {kind} started ===")
             try:
+                ctx.check_cancelled()
                 func(project_id, ctx)
                 ctx.log("=== done ===")
                 db.update_job(
@@ -92,6 +156,11 @@ class JobManager:
                     progress=100,
                     message="Done",
                     finished_at=db.now(),
+                )
+            except JobCancelled as exc:
+                ctx.log(str(exc))
+                db.update_job(
+                    job_id, status="cancelled", message=str(exc), finished_at=db.now()
                 )
             except Exception as exc:  # noqa: BLE001 - show the user the real error
                 ctx.log(f"ERROR: {exc}")
@@ -102,6 +171,13 @@ class JobManager:
                     message=str(exc)[:500],
                     finished_at=db.now(),
                 )
+            finally:
+                from .provenance import save_manifest
+
+                try:
+                    save_manifest(project_id)
+                except Exception as exc:
+                    ctx.log(f"Manifest update failed: {exc}")
 
         with self._lock:
             self._executor.submit(run)

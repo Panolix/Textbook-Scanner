@@ -5,9 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
+import uuid
+from functools import wraps
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, StrictBool
+from urllib.parse import urlsplit
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -15,44 +22,91 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import db, settings
+from .backups import export_project, restore_project
+from .app_lock import AppLock
 from .doctor import doctor_status
-from .jobs import JobContext, manager, StageContext
+from .jobs import JobContext, manager, StageContext, ProjectBusy
+from .provenance import (
+    import_config,
+    checkpoint,
+    save_manifest,
+    write_json,
+    dewarp_paths,
+)
 from .pipeline.build_pdf import build_pdf
 from .pipeline.calibration import MAX_UPLOAD_BYTES, geometry_path, store_reference
 from .pipeline.import_images import import_images
+from .pipeline.import_images import load_rgb
 from .pipeline.ocr import run_ocr
 from .pipeline.preprocess import preprocess_project
+from .versions import runtime_versions, model_identity
+from .pipeline.compare import compare_ocr
+from .pipeline.prepare import ensure_import
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.ensure_dirs()
-    db.init_db()
-    db.fail_running_jobs()
-    yield
+    with AppLock(settings.DATA_DIR):
+        db.init_db()
+        db.fail_running_jobs()
+        try:
+            yield
+        finally:
+            manager.cancel_all()
 
 
 app = FastAPI(title="Textbook Scanner", lifespan=lifespan)
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+)
+
+
+@app.middleware("http")
+async def same_origin_edits(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and origin:
+        parsed = urlsplit(origin)
+        if (parsed.scheme, parsed.netloc) != (request.url.scheme, request.url.netloc):
+            return JSONResponse(
+                {"detail": "Cross-origin changes to the local scanner are not allowed"},
+                status_code=403,
+            )
+    return await call_next(request)
+
+
 app.mount("/static", StaticFiles(directory=settings.STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=settings.TEMPLATES_DIR)
+templates.env.globals["app_version"] = runtime_versions()["textbook-scanner"]
 # Flags that deserve the user's attention get an amber chip; routine
 # provenance flags stay neutral.
 templates.env.tests["attention"] = lambda value: bool(
-    re.search(r"low_|error|failed|mismatch|review", str(value))
+    re.search(r"low_|error|failed|mismatch|review|unavailable|pending", str(value))
 )
 
 
 def run_full_pipeline(project_id: int, ctx: JobContext) -> None:
     """Preprocess, assemble and OCR in one job, with one progress bar."""
+    project = db.get_project(project_id)
+    ensure_import(project_id, ctx)
     stages = (
-        ("Preprocess", 2, 55, preprocess_project),
+        ("Preprocess", 15, 55, preprocess_project),
         ("Build PDF", 55, 68, build_pdf),
         ("OCR", 68, 100, run_ocr),
     )
     for name, start, end, func in stages:
+        checkpoint(ctx)
         ctx.log(f"--- {name} ---")
+        started = time.monotonic()
         func(project_id, StageContext(ctx, start, end))
+        ctx.metrics["timings"][name] = round(time.monotonic() - started, 3)
         ctx.progress(end, f"{name} done")
+    report = Path(project["root_dir"]) / "out" / "report.json"
+    data = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
+    data["pipeline"] = ctx.metrics
+    data["runtime"] = runtime_versions()
+    data["model_identity"] = model_identity()
+    write_json(report, data)
 
 
 JOBS = {
@@ -61,6 +115,7 @@ JOBS = {
     "preprocess": preprocess_project,
     "pdf": build_pdf,
     "ocr": run_ocr,
+    "compare": compare_ocr,
 }
 
 
@@ -71,6 +126,22 @@ def redirect_project(
     if message:
         url += f"?msg={quote(message)}&level={quote(level)}"
     return RedirectResponse(url, status_code=303)
+
+
+def guarded_edit(func):
+    @wraps(func)
+    def guarded(*args, **kwargs):
+        project_id = kwargs.get("project_id", args[0] if args else None)
+        try:
+            with manager.edit(project_id):
+                result = func(*args, **kwargs)
+                if db.get_project(project_id) is not None:
+                    save_manifest(project_id)
+                return result
+        except ProjectBusy as exc:
+            return redirect_project(project_id, str(exc), "error")
+
+    return guarded
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -136,6 +207,30 @@ def create_project_route(
     return redirect_project(project_id, "Project created")
 
 
+@app.post("/projects/restore")
+def restore_book(backup: UploadFile = File(...)):
+    try:
+        with manager._lock:
+            pid = restore_project(backup.file)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        backup.file.close()
+    return redirect_project(pid, "Backup verified and restored as a new book")
+
+
+@app.get("/projects/{project_id}/backup")
+@guarded_edit
+def backup_book(project_id: int):
+    if db.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return FileResponse(
+        export_project(project_id),
+        media_type="application/zip",
+        filename="textbook-backup.zip",
+    )
+
+
 @app.get("/projects/{project_id}", response_class=HTMLResponse)
 def project_detail(request: Request, project_id: int):
     project = db.get_project(project_id)
@@ -144,6 +239,15 @@ def project_detail(request: Request, project_id: int):
     pages = db.list_pages(project_id)
     job = db.latest_job(project_id)
     out_dir = Path(project["root_dir"]) / "out"
+    report_file = out_dir / "report.json"
+    try:
+        report_runtime = (
+            json.loads(report_file.read_text(encoding="utf-8")).get("runtime")
+            if report_file.is_file()
+            else None
+        )
+    except (OSError, ValueError):
+        report_runtime = None
     return templates.TemplateResponse(
         request,
         "project.html",
@@ -157,6 +261,29 @@ def project_detail(request: Request, project_id: int):
             "pdf_exists": (out_dir / "book.pdf").exists(),
             "raw_exists": (out_dir / "book_raw.pdf").exists(),
             "txt_exists": (out_dir / "book.txt").exists(),
+            "stale_output": project["status"] != "done"
+            or not project["ocr_revision"]
+            or report_runtime != runtime_versions(),
+            "comparison": json.loads(
+                (out_dir / "ocr-comparison.json").read_text(encoding="utf-8")
+            )
+            if (out_dir / "ocr-comparison.json").is_file()
+            else None,
+            "included_count": sum(not p["excluded"] for p in pages),
+            "flagged_count": sum(
+                not p["approved"]
+                and not p["excluded"]
+                and (
+                    p["status"] == "error"
+                    or bool(
+                        re.search(
+                            r"low_|error|failed|mismatch|review|unavailable|pending",
+                            p["flags"],
+                        )
+                    )
+                )
+                for p in pages
+            ),
             "reference_wb_only_count": sum(
                 "reference_wb_only" in page["flags"] for page in pages
             ),
@@ -171,6 +298,7 @@ def project_detail(request: Request, project_id: int):
 
 
 @app.post("/projects/{project_id}/settings")
+@guarded_edit
 def save_settings(
     project_id: int,
     source_dir: str = Form(""),
@@ -192,6 +320,10 @@ def save_settings(
     project = db.get_project(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return redirect_project(
+            project_id, "Wait for the current job before changing settings", "error"
+        )
     page_size, width_mm, height_mm = page_shape(
         page_size, page_width_mm, page_height_mm
     )
@@ -228,6 +360,29 @@ def save_settings(
         dewarp=1 if dewarp == "on" else 0,
         smart_dewarp=1 if smart_dewarp == "on" else 0,
     )
+    updated = db.get_project(project_id)
+    if db.list_pages(project_id):
+        if (
+            import_config(project) != import_config(updated)
+            or project["source_dir"] != updated["source_dir"]
+        ):
+            db.update_project(
+                project_id,
+                status="needs_import",
+                import_config=project["import_config"] or import_config(project),
+            )
+        elif any(
+            project[key] != updated[key]
+            for key in ("dpi", "auto_wb", "dewarp", "smart_dewarp", "flatfield_page")
+        ) or (
+            project["smart_dewarp"]
+            and project["ocr_language"] != updated["ocr_language"]
+        ):
+            db.update_project(project_id, status="needs_preprocess")
+        elif any(
+            project[key] != updated[key] for key in ("ocr_engine", "ocr_language")
+        ):
+            db.update_project(project_id, status="needs_ocr")
     if start_import == "1":
         if not source_dir.strip():
             return redirect_project(project_id, "Set a source folder first", "error")
@@ -237,6 +392,7 @@ def save_settings(
 
 
 @app.post("/projects/{project_id}/calibration")
+@guarded_edit
 def upload_calibration(
     project_id: int,
     white_sheet: UploadFile | None = File(default=None),
@@ -277,6 +433,7 @@ def upload_calibration(
 
 
 @app.post("/projects/{project_id}/calibration/remove")
+@guarded_edit
 def remove_calibration(project_id: int):
     project = db.get_project(project_id)
     if project is None:
@@ -316,7 +473,7 @@ def calibration_preview(project_id: int):
 
 
 @app.post("/projects/{project_id}/jobs/{kind}")
-def start_job(project_id: int, kind: str):
+def start_job(project_id: int, kind: str, force: bool = False):
     if kind not in JOBS:
         raise HTTPException(status_code=404, detail="Unknown job")
     project = db.get_project(project_id)
@@ -324,8 +481,33 @@ def start_job(project_id: int, kind: str):
         raise HTTPException(status_code=404, detail="Project not found")
     if kind == "import" and not project["source_dir"]:
         raise HTTPException(status_code=400, detail="Set a source folder first")
-    job_id = manager.start(project_id, kind, JOBS[kind])
+    try:
+
+        def run(pid, ctx):
+            ctx.cache = not force
+            JOBS[kind](pid, ctx)
+
+        job_id = manager.start(project_id, kind, run)
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return JSONResponse({"job_id": job_id})
+
+
+@app.get("/api/projects/{project_id}/status")
+def project_status(project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    job = db.latest_job(project_id)
+    return {
+        "status": project["status"],
+        "pages": len(db.list_pages(project_id)),
+        "job": {
+            key: job[key] for key in ("id", "status", "kind", "progress", "message")
+        }
+        if job
+        else None,
+    }
 
 
 @app.get("/api/jobs/{job_id}")
@@ -337,7 +519,9 @@ def job_status(job_id: str):
     log_path = Path(job["log_path"]) if job["log_path"] else None
     if log_path and log_path.exists():
         try:
-            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            with log_path.open("rb") as stream:
+                stream.seek(max(0, log_path.stat().st_size - 65536))
+                lines = stream.read().decode("utf-8", errors="replace").splitlines()
             log_tail = "\n".join(lines[-120:])
         except Exception:
             log_tail = ""
@@ -348,7 +532,67 @@ def job_status(job_id: str):
         "message": job["message"],
         "log": log_tail,
         "kind": job["kind"],
+        "cancel_requested": bool(job["cancel_requested"]),
+        "started_at": job["started_at"],
+        "finished_at": job["finished_at"],
     }
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    if db.get_job(job_id) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    manager.cancel(job_id)
+    return {"cancel_requested": True}
+
+
+class ComparisonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pages: list[int] = []
+
+
+class EngineSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    engine: Literal["auto", "rapidocr", "tesseract"]
+
+
+@app.post("/api/projects/{project_id}/engine")
+def choose_engine(project_id: int, choice: EngineSelection):
+    try:
+        with manager.edit(project_id):
+            if db.get_project(project_id) is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            db.update_project(project_id, ocr_engine=choice.engine, status="needs_ocr")
+            save_manifest(project_id)
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"engine": choice.engine}
+
+
+@app.post("/api/projects/{project_id}/compare")
+def start_comparison(project_id: int, options: ComparisonRequest):
+    if db.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if len(options.pages) > 10:
+        raise HTTPException(status_code=400, detail="Compare at most 10 pages")
+    try:
+        job = manager.start(
+            project_id, "compare", lambda pid, ctx: compare_ocr(pid, ctx, options.pages)
+        )
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"job_id": job}
+
+
+@app.get("/api/projects/{project_id}/comparison")
+def comparison_report(project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    path = Path(project["root_dir"]) / "out/ocr-comparison.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No OCR comparison yet")
+    return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
 
 
 @app.get("/projects/{project_id}/pages", response_class=HTMLResponse)
@@ -363,6 +607,153 @@ def pages_partial(request: Request, project_id: int):
     )
 
 
+class PageEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    rotation: Literal[0, 90, 180, 270] | None = None
+    crop: list[float] | None = None
+    excluded: StrictBool | None = None
+    approved: StrictBool | None = None
+    move: Literal["up", "down"] | None = None
+    split: float | None = None
+    expected_phrases: list[str] | None = None
+    reset: StrictBool = False
+
+
+@app.get("/api/projects/{project_id}/pages/{page_no}")
+def page_metadata(project_id: int, page_no: int):
+    page = db.get_page(project_id, page_no)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    base = f"/projects/{project_id}/page/{page_no}"
+    root = Path(db.get_project(project_id)["root_dir"])
+    before, report_file = dewarp_paths(root, page)
+    report = (
+        json.loads(report_file.read_text(encoding="utf-8"))
+        if report_file.is_file()
+        else None
+    )
+    return {
+        "page_no": page_no,
+        "name": page["source_name"],
+        "status": page["status"],
+        "flags": page["flags"].split(","),
+        "excluded": bool(page["excluded"]),
+        "approved": bool(page["approved"]),
+        "rotation": page["rotation_override"],
+        "crop": json.loads(page["crop_override"])
+        if page["crop_override"]
+        else [0, 0, 1, 1],
+        "expected_phrases": json.loads(page["expected_phrases"]),
+        "side": page["side"],
+        "dewarp": report,
+        "images": {
+            "original": base + "/original",
+            "source": base + "/source",
+            "work": base + "/work",
+            "camera": base + "/camera" if page["original_path"] else None,
+            "before": base + "/before_dewarp"
+            if before.is_file() and "smart_dewarped" in page["flags"]
+            else None,
+        },
+    }
+
+
+@app.post("/api/projects/{project_id}/pages/{page_no}")
+def edit_page(project_id: int, page_no: int, edit: PageEdit):
+    try:
+        with manager.edit(project_id):
+            page = db.get_page(project_id, page_no)
+            if page is None:
+                raise HTTPException(status_code=404, detail="Page not found")
+            updates = {}
+            status = None
+            if edit.rotation is not None or edit.reset:
+                updates["rotation_override"] = edit.rotation or 0
+                status = "needs_preprocess"
+            if "crop" in edit.model_fields_set or edit.reset:
+                crop = edit.crop
+                if crop is not None and (
+                    len(crop) != 4
+                    or not 0 <= crop[0] < crop[2] <= 1
+                    or not 0 <= crop[1] < crop[3] <= 1
+                    or min(crop[2] - crop[0], crop[3] - crop[1]) < 0.02
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Crop needs left/top/right/bottom fractions between 0 and 1, with at least 2% width and height",
+                    )
+                updates["crop_override"] = json.dumps(crop) if crop is not None else ""
+                status = "needs_preprocess"
+            if edit.excluded is not None:
+                updates["excluded"] = int(edit.excluded)
+                status = status or "needs_pdf"
+            if edit.approved is not None:
+                if edit.approved and page["status"] != "preprocessed":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Fix or exclude this failed page instead of approving it",
+                    )
+                updates["approved"] = int(edit.approved)
+            if edit.expected_phrases is not None:
+                phrases = [
+                    text.strip() for text in edit.expected_phrases if text.strip()
+                ]
+                if len(phrases) > 32 or any(len(text) > 500 for text in phrases):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Use up to 32 expected phrases, at most 500 characters each",
+                    )
+                updates["expected_phrases"] = json.dumps(phrases, ensure_ascii=False)
+                status = status or "needs_ocr"
+            if edit.split is not None:
+                if (
+                    not 0.05 <= edit.split <= 0.95
+                    or not page["original_hash"]
+                    or page["side"] == "single"
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Split override needs an imported spread and a fold position between 5% and 95%",
+                    )
+                project = db.get_project(project_id)
+                splits = json.loads(project["split_overrides"])
+                splits[page["original_hash"]] = edit.split
+                db.update_project(project_id, split_overrides=json.dumps(splits))
+                for sibling in db.list_pages(project_id):
+                    if sibling["original_hash"] == page["original_hash"]:
+                        db.update_page(
+                            sibling["id"],
+                            crop_override="",
+                            approved=0,
+                            prep_revision="",
+                        )
+                status = "needs_import"
+            if edit.move:
+                pages = db.list_pages(project_id)
+                order = [p["id"] for p in pages]
+                index = order.index(page["id"])
+                other = index + (-1 if edit.move == "up" else 1)
+                if 0 <= other < len(order):
+                    order[index], order[other] = order[other], order[index]
+                    db.reorder_pages(project_id, order)
+                status = status or "needs_pdf"
+            if status == "needs_preprocess":
+                updates.update(
+                    prep_revision="",
+                    approved=0,
+                    status="imported",
+                    flags=page["flags"] + ",manual_pending",
+                )
+            if updates:
+                db.update_page(page["id"], **updates)
+            if status:
+                db.update_project(project_id, status=status)
+            save_manifest(project_id)
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return page_metadata(project_id, page_no)
+
+
 @app.get("/projects/{project_id}/page/{page_no}/{kind}")
 def page_image(project_id: int, page_no: int, kind: str):
     project = db.get_project(project_id)
@@ -371,7 +762,45 @@ def page_image(project_id: int, page_no: int, kind: str):
     page = db.get_page(project_id, page_no)
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found")
-    if kind == "source":
+    if kind == "camera":
+        if not page["original_path"]:
+            raise HTTPException(
+                status_code=404,
+                detail="Re-import camera photos to archive the original capture",
+            )
+        original = (
+            Path(page["original_path"])
+            if page["original_path"]
+            else Path(page["source_path"])
+        )
+        rotation = 0
+        metadata = geometry_path(Path(page["source_path"]))
+        if page["original_path"] and metadata.is_file():
+            rotation = json.loads(metadata.read_text(encoding="utf-8"))["rotation"]
+        path = (
+            Path(project["root_dir"])
+            / "thumbs"
+            / f"camera_{page['original_hash']}_{rotation}.jpg"
+        )
+        if not path.is_file():
+            image = load_rgb(original)
+            if rotation:
+                image = image.rotate(-rotation, expand=True)
+            image.thumbnail((1800, 1800))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
+            try:
+                image.save(temporary, "JPEG", quality=90)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    elif kind == "original":
+        path = (
+            Path(page["original_path"])
+            if page["original_path"]
+            else Path(page["source_path"])
+        )
+    elif kind == "source":
         path = Path(page["source_path"])
     elif kind == "work":
         path = (
@@ -384,9 +813,7 @@ def page_image(project_id: int, page_no: int, kind: str):
             else Path(page["source_path"])
         )
     elif kind == "before_dewarp":
-        path = (
-            Path(project["root_dir"]) / "work" / f"page_{page_no:04d}_before_dewarp.jpg"
-        )
+        path = dewarp_paths(Path(project["root_dir"]), page)[0]
     else:
         raise HTTPException(status_code=404, detail="Unknown image kind")
     if not path.exists():
@@ -399,7 +826,7 @@ def dewarp_report(project_id: int, page_no: int):
     project = db.get_project(project_id)
     if project is None or db.get_page(project_id, page_no) is None:
         raise HTTPException(status_code=404, detail="Page not found")
-    path = Path(project["root_dir"]) / "work" / f"page_{page_no:04d}.dewarp.json"
+    path = dewarp_paths(Path(project["root_dir"]), db.get_page(project_id, page_no))[1]
     if not path.is_file():
         raise HTTPException(status_code=404, detail="No curl correction report")
     return JSONResponse(json.loads(path.read_text(encoding="utf-8")))

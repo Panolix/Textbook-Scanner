@@ -9,7 +9,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host "Installing Python dependencies..."
-uv sync
+uv sync --locked
 
 $tessdata = Join-Path $root "data\tessdata"
 New-Item -ItemType Directory -Force $tessdata | Out-Null
@@ -43,11 +43,8 @@ if ($tesseractPath) {
     Write-Host "  winget install --id tesseract-ocr.tesseract -e"
 }
 
-$deu = Join-Path $tessdata "deu.traineddata"
-if (-not (Test-Path $deu)) {
-    Write-Host "Downloading German Tesseract data..."
-    Invoke-WebRequest -Uri "https://github.com/tesseract-ocr/tessdata_best/raw/main/deu.traineddata" -OutFile $deu
-}
+Write-Host "Verifying/downloading the pinned model set..."
+uv run --locked python scripts\models.py --download
 
 Write-Host ""
 Write-Host "Checking imports..."

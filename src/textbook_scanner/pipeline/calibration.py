@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import hashlib
 import json
 from pathlib import Path
 
@@ -45,6 +46,9 @@ def store_reference(root: Path, contents: bytes) -> Path:
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
+    original = directory / f"{hashlib.sha256(contents).hexdigest()}.original"
+    if not original.exists():
+        original.write_bytes(contents)
     return destination
 
 

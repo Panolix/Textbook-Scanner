@@ -10,6 +10,8 @@ from __future__ import annotations
 import csv
 import re
 import subprocess
+import tempfile
+import sys
 from pathlib import Path
 
 import cv2
@@ -55,6 +57,7 @@ def _score_rotation(image: np.ndarray, angle: int, temp_dir: Path) -> float:
             timeout=90,
             env=settings.tesseract_env(),
             check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
     except Exception:
         return 0.0
@@ -88,14 +91,22 @@ def _downscaled(image: np.ndarray, longest: int = 1800) -> np.ndarray:
     )
 
 
-def detect_rotation(image: np.ndarray) -> int:
+def detect_rotation(image: np.ndarray, *, detailed: bool = False):
     """Return the clockwise correction angle (0, 90, 180 or 270)."""
+    if not settings.find_tesseract():
+        return {"angle": 0, "status": "unavailable"} if detailed else 0
+    directory = settings.DATA_DIR / "tmp"
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="orientation-", dir=directory) as temporary:
+        angle, status = _detect_rotation(image, Path(temporary))
+    return {"angle": angle, "status": status} if detailed else angle
+
+
+def _detect_rotation(image: np.ndarray, temp_dir: Path) -> tuple[int, str]:
     tesseract = settings.find_tesseract()
     if not tesseract:
-        return 0
+        return 0, "unavailable"
     sample = _downscaled(image)
-    temp_dir = settings.DATA_DIR / "tmp"
-    temp_dir.mkdir(parents=True, exist_ok=True)
     sample_path = temp_dir / "orientation.jpg"
     cv2.imwrite(str(sample_path), sample, [cv2.IMWRITE_JPEG_QUALITY, 90])
     try:
@@ -108,6 +119,7 @@ def detect_rotation(image: np.ndarray) -> int:
             timeout=45,
             env=settings.tesseract_env(),
             check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
         output = (result.stdout or "") + (result.stderr or "")
         rotate_match = re.search(r"Rotate:\s*(\d+)", output)
@@ -116,9 +128,9 @@ def detect_rotation(image: np.ndarray) -> int:
             angle = int(rotate_match.group(1))
             confidence = float(confidence_match.group(1)) if confidence_match else 1.0
             if angle == 0 and confidence >= 2.0:
-                return 0
+                return 0, "checked"
             if angle in (90, 180, 270) and confidence >= 2.0:
-                return angle
+                return angle, "checked"
         # OSD was unsure (or said 0 with low confidence): score OCR rotations.
         scores = {
             candidate: _score_rotation(sample, candidate, temp_dir)
@@ -126,10 +138,10 @@ def detect_rotation(image: np.ndarray) -> int:
         }
         best_angle, best_score = max(scores.items(), key=lambda item: item[1])
         if best_score >= 15.0 and best_angle in (0, 90, 180, 270):
-            return best_angle
+            return best_angle, "checked"
     except Exception:
-        return 0
-    return 0
+        return 0, "review"
+    return 0, "review"
 
 
 def apply_rotation(image: np.ndarray, angle: int) -> np.ndarray:

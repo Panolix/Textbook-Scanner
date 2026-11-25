@@ -6,19 +6,20 @@
       {% set warn_flags = all_flags | select('attention') | list %}
       {% set info_flags = all_flags | reject('attention') | list %}
       {% set shown_flags = warn_flags + info_flags %}
-      <div class="page-card" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
+      <div class="page-card{% if page['excluded'] %} is-excluded{% endif %}" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-project-id="{{ project['id'] }}" data-page-no="{{ page['page_no'] }}" data-excluded="{{ 'true' if page['excluded'] else 'false' }}" data-attention="{{ 'true' if warn_flags and not page['approved'] and not page['excluded'] else 'false' }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
         <div class="thumb-wrap">
           <img loading="lazy" src="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/thumb" alt="Page {{ page['page_no'] }}">
           <span class="page-no">{{ page['page_no'] }}</span>
         </div>
         <div class="page-meta">
+          {% if page['excluded'] %}<span class="badge">Excluded</span>{% elif page['approved'] %}<span class="badge badge-done">Approved</span>{% endif %}
           {% if page['status'] != 'preprocessed' %}
             <span class="badge badge-{{ page['status'] }}">{{ page['status']|replace('_', ' ') }}</span>
           {% endif %}
           {% if shown_flags %}
             <div class="page-flags" title="{{ page['flags'] }}">
               {% for flag in shown_flags[:3] %}
-                <span class="flag {% if flag in warn_flags %}flag-warn{% endif %}">{{ flag }}</span>
+                <span class="flag {% if flag in warn_flags and not page['approved'] %}flag-warn{% endif %}">{{ flag|replace('_', ' ') }}</span>
               {% endfor %}
               {% if shown_flags|length > 3 %}
                 <span class="flag">+{{ shown_flags|length - 3 }}</span>

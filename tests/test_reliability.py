@@ -1,0 +1,305 @@
+"""Behavioral safety tests at the pipeline and HTTP boundaries, using disposable books."""
+
+import tempfile
+import unittest
+import io
+import json
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from textbook_scanner import db, settings
+from textbook_scanner.main import app
+from textbook_scanner.pipeline.import_images import import_images
+from textbook_scanner.pipeline.preprocess import preprocess_project
+from textbook_scanner.pipeline.build_pdf import build_pdf
+from textbook_scanner.pipeline.ocr import run_ocr
+
+
+class Quiet:
+    def log(self, message):
+        pass
+
+    def progress(self, percent, message=None):
+        pass
+
+
+class ReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(
+            tempfile.TemporaryDirectory(prefix="scanner-safety-")
+        )
+        self.root = Path(self.temp)
+        self.enterContext(
+            patch.multiple(
+                settings,
+                APP_ROOT=self.root,
+                DATA_DIR=self.root / "data",
+                PROJECTS_DIR=self.root / "projects",
+                DB_PATH=self.root / "data/app.db",
+                LOG_DIR=self.root / "data/logs",
+            )
+        )
+        self.client = self.enterContext(TestClient(app))
+        self.camera = self.root / "camera"
+        self.camera.mkdir()
+        for n in (1, 2):
+            Image.new("RGB", (600, 800), "white").save(self.camera / f"{n}.jpg")
+        self.pid = db.create_project(
+            "Safety book", "Test", str(self.camera), page_size="a4"
+        )
+        db.update_project(self.pid, auto_rotate=0, smart_crop=0, smart_dewarp=0)
+        self.book = Path(db.get_project(self.pid)["root_dir"])
+        self.ctx = Quiet()
+
+    def test_failed_page_blocks_finalization_and_preserves_previous_pdf(self):
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        previous = self.book / "out/book.pdf"
+        previous.write_bytes(b"last successful PDF")
+        Path(db.list_pages(self.pid)[1]["source_path"]).unlink()
+        with self.assertRaisesRegex(RuntimeError, "page|Page"):
+            preprocess_project(self.pid, self.ctx)
+        with self.assertRaises(RuntimeError):
+            build_pdf(self.pid, self.ctx)
+        self.assertEqual(previous.read_bytes(), b"last successful PDF")
+
+    def test_camera_originals_and_project_manifest_survive_a_missing_camera_folder(
+        self,
+    ):
+        original = (self.camera / "1.jpg").read_bytes()
+        import_images(self.pid, self.ctx)
+        page = db.list_pages(self.pid)[0]
+        self.assertEqual(Path(page["original_path"]).read_bytes(), original)
+        self.assertTrue((self.book / "project.json").is_file())
+        self.camera.rename(self.root / "card_removed")
+        import_images(self.pid, self.ctx)
+        self.assertEqual(len(db.list_pages(self.pid)), 2)
+        self.assertEqual(
+            Path(db.list_pages(self.pid)[0]["original_path"]).read_bytes(), original
+        )
+
+    def test_failed_reimport_keeps_the_current_pages_and_output(self):
+        import_images(self.pid, self.ctx)
+        before = [Path(p["source_path"]) for p in db.list_pages(self.pid)]
+        previous = self.book / "out/book.pdf"
+        previous.write_bytes(b"last successful PDF")
+        (self.camera / "broken.jpg").write_bytes(b"not a JPEG")
+        with self.assertRaises(Exception):
+            import_images(self.pid, self.ctx)
+        self.assertEqual(
+            [Path(p["source_path"]) for p in db.list_pages(self.pid)], before
+        )
+        self.assertTrue(all(p.is_file() for p in before))
+        self.assertEqual(previous.read_bytes(), b"last successful PDF")
+
+    def test_settings_are_rejected_while_a_job_is_queued(self):
+        db.create_job(self.pid, "process", "")
+        response = self.client.post(
+            f"/projects/{self.pid}/settings",
+            data={"source_dir": str(self.camera), "dpi": 600},
+            follow_redirects=False,
+        )
+        self.assertIn("level=error", response.headers["location"])
+        self.assertEqual(db.get_project(self.pid)["dpi"], 300)
+
+    def test_changed_shape_cannot_silently_use_old_geometry(self):
+        import_images(self.pid, self.ctx)
+        db.update_project(
+            self.pid, page_size="custom", page_width_mm=195, page_height_mm=260
+        )
+        with self.assertRaisesRegex(RuntimeError, "import|Import"):
+            preprocess_project(self.pid, self.ctx)
+
+    def test_queued_job_can_be_cancelled_through_the_public_api(self):
+        job = db.create_job(self.pid, "process", "")
+        response = self.client.post(f"/api/jobs/{job}/cancel")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            self.client.get(f"/api/jobs/{job}").json()["status"],
+            ("cancelled", "queued"),
+        )
+        self.assertTrue(self.client.get(f"/api/jobs/{job}").json()["cancel_requested"])
+
+    def test_unchanged_pages_are_reused_but_resolution_changes_are_reprocessed(self):
+        self.ctx.cache = True
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        work = Path(db.list_pages(self.pid)[0]["work_path"])
+        stamp = work.stat().st_mtime_ns
+        preprocess_project(self.pid, self.ctx)
+        self.assertEqual(work.stat().st_mtime_ns, stamp)
+        db.update_project(self.pid, dpi=600)
+        preprocess_project(self.pid, self.ctx)
+        self.assertNotEqual(Path(db.list_pages(self.pid)[0]["work_path"]), work)
+        self.assertEqual(
+            work.stat().st_mtime_ns, stamp
+        )  # Earlier preview remains immutable.
+
+    def test_failed_ocr_does_not_replace_the_last_good_pdf(self):
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        build_pdf(self.pid, self.ctx)
+        previous = self.book / "out/book.pdf"
+        previous.write_bytes(b"last successful PDF")
+
+        def failing_engine(source, destination, **options):
+            Path(destination).write_bytes(b"partial new PDF")
+            raise RuntimeError("engine failed")
+
+        with patch("ocrmypdf.ocr", side_effect=failing_engine):
+            with self.assertRaises(RuntimeError):
+                run_ocr(self.pid, self.ctx)
+        self.assertEqual(previous.read_bytes(), b"last successful PDF")
+
+    def test_project_backup_restores_into_a_new_book_with_originals(self):
+        original = (self.camera / "1.jpg").read_bytes()
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        build_pdf(self.pid, self.ctx)
+        exported = self.client.get(f"/projects/{self.pid}/backup")
+        self.assertEqual(exported.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+            self.assertIn("project.json", archive.namelist())
+        restored = self.client.post(
+            "/projects/restore",
+            files={"backup": ("book.zip", exported.content, "application/zip")},
+            follow_redirects=False,
+        )
+        self.assertEqual(restored.status_code, 303)
+        new_id = int(restored.headers["location"].split("?")[0].split("/")[-1])
+        self.assertNotEqual(new_id, self.pid)
+        self.assertEqual(
+            self.client.get(f"/projects/{new_id}/page/1/original").content, original
+        )
+        self.assertEqual(len(db.list_pages(self.pid)), 2)
+
+    def test_portable_install_reports_unavailable_orientation_instead_of_checked(self):
+        db.update_project(self.pid, auto_rotate=1, split_spreads=1)
+        with patch("textbook_scanner.settings.find_tesseract", return_value=None):
+            import_images(self.pid, self.ctx)
+        self.assertTrue(
+            all(
+                "orientation_unavailable" in p["flags"] for p in db.list_pages(self.pid)
+            )
+        )
+
+    def test_manual_review_is_non_destructive_and_exclusions_are_explicit(self):
+        original = (self.camera / "1.jpg").read_bytes()
+        import_images(self.pid, self.ctx)
+        response = self.client.post(
+            f"/api/projects/{self.pid}/pages/1",
+            json={"rotation": 90, "crop": [0.05, 0.05, 0.95, 0.95]},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/projects/{self.pid}/page/1/original").content, original
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/projects/{self.pid}/pages/2", json={"excluded": True}
+            ).status_code,
+            200,
+        )
+        preprocess_project(self.pid, self.ctx)
+        build_pdf(self.pid, self.ctx)
+        from pypdf import PdfReader
+
+        self.assertEqual(len(PdfReader(self.book / "out/book_raw.pdf").pages), 1)
+        self.assertEqual(
+            self.client.post(
+                f"/api/projects/{self.pid}/pages/1", json={"crop": [0.9, 0, 0.1, 1]}
+            ).status_code,
+            400,
+        )
+
+    def test_review_and_backup_controls_are_visible_with_a_stale_pdf_warning(self):
+        import_images(self.pid, self.ctx)
+        (self.book / "out/book.pdf").write_bytes(b"previous output")
+        view = self.client.get(f"/projects/{self.pid}").text
+        for text in (
+            "Review pages",
+            "Next flagged",
+            "Export backup",
+            "previous run",
+            "Compare OCR",
+        ):
+            self.assertIn(text, view)
+
+    def test_doctor_reports_model_integrity_not_just_installed_packages(self):
+        view = self.client.get("/").text
+        self.assertIn("Model integrity", view)
+
+    @unittest.skipUnless(__import__("os").name == "nt", "Windows sharing rules")
+    def test_a_locked_sidecar_cannot_partially_publish_a_new_book(self):
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        build_pdf(self.pid, self.ctx)
+        previous = self.book / "out/book.pdf"
+        sidecar = self.book / "out/book.txt"
+        previous.write_bytes(b"last successful PDF")
+        sidecar.write_text("old text", encoding="utf-8")
+
+        def engine(source, destination, **options):
+            from fpdf import FPDF
+
+            pdf = FPDF()
+            pdf.set_font("Helvetica", size=12)
+            for _ in range(2):
+                pdf.add_page()
+                pdf.text(20, 20, "A readable test page")
+            pdf.output(destination)
+            Path(options["sidecar"]).write_text("new text", encoding="utf-8")
+            return 0
+
+        with sidecar.open("rb"), patch("ocrmypdf.ocr", side_effect=engine):
+            with self.assertRaises(OSError):
+                run_ocr(self.pid, self.ctx)
+        self.assertEqual(previous.read_bytes(), b"last successful PDF")
+        self.assertEqual(sidecar.read_text(encoding="utf-8"), "old text")
+
+    def test_another_server_cannot_interrupt_jobs_in_the_same_data_folder(self):
+        job = db.create_job(self.pid, "process", "")
+        with self.assertRaises(RuntimeError):
+            with TestClient(app):
+                pass
+        self.assertEqual(self.client.get(f"/api/jobs/{job}").json()["status"], "queued")
+
+    def test_cross_origin_forms_cannot_change_book_settings(self):
+        response = self.client.post(
+            f"/projects/{self.pid}/settings",
+            data={"dpi": 600},
+            headers={"Origin": "https://example.invalid"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(db.get_project(self.pid)["dpi"], 300)
+
+    def test_restore_rejects_unsafe_metadata_before_creating_a_book(self):
+        import_images(self.pid, self.ctx)
+        exported = self.client.get(f"/projects/{self.pid}/backup")
+        output = io.BytesIO()
+        with (
+            zipfile.ZipFile(io.BytesIO(exported.content)) as source,
+            zipfile.ZipFile(output, "w") as target,
+        ):
+            for entry in source.infolist():
+                contents = source.read(entry.filename)
+                if entry.filename == "project.json":
+                    manifest = json.loads(contents)
+                    manifest["pages"][0]["original_hash"] = "../../unsafe"
+                    contents = json.dumps(manifest).encode()
+                target.writestr(entry.filename, contents)
+        response = self.client.post(
+            "/projects/restore",
+            files={"backup": ("bad.zip", output.getvalue(), "application/zip")},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(len(db.list_projects()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,7 +23,8 @@
 
 <div class="project-layout">
   <div class="project-main">
-    <section class="card">
+    <details class="card settings-panel" {% if not pages %}open{% endif %}>
+      <summary>Book settings &amp; calibration</summary>
       <div class="card-head">
         <div>
           <h2>Import &amp; calibration</h2>
@@ -31,11 +32,14 @@
         </div>
       </div>
       <form method="post" action="/projects/{{ project['id'] }}/settings" class="settings-form">
-        <label class="field">
-          <span class="field-label">Source folder</span>
-          <input name="source_dir" value="{{ project['source_dir'] }}" placeholder="D:\Fotos\Weimarer-Republik">
-          <span class="hint">JPEG/PNG/TIFF. RAW files are archived untouched; re-importing rebuilds the page list.</span>
-        </label>
+        <div class="field">
+          <label class="field-label" for="book-source-dir">Source folder</label>
+          <div class="folder-field">
+            <input id="book-source-dir" name="source_dir" value="{{ project['source_dir'] }}" placeholder="D:\Fotos\Weimarer-Republik">
+            <button type="button" class="btn hidden" data-folder-picker="book-source-dir">Choose folder…</button>
+          </div>
+          <span class="hint">All camera originals are archived untouched. Re-import is staged safely; previous outputs are kept.</span>
+        </div>
 
         <div class="field-grid field-grid-2">
           <label class="field">
@@ -47,7 +51,7 @@
               {% endfor %}
               <option value="custom" {% if project['page_size'] == 'custom' %}selected{% endif %}>Custom size…</option>
             </select>
-            <span class="hint">Auto estimates the shape; exact sizes are more reliable. Changing it needs a re-import.</span>
+            <span class="hint">Auto estimates the shape; exact sizes are more reliable. Process book rebuilds geometry from originals when this changes.</span>
           </label>
           <label class="field">
             <span class="field-label">Resolution</span>
@@ -172,16 +176,21 @@
           <p class="hint calibration-hint">Reference used for white balance only on {{ reference_wb_only_count }} page{{ 's' if reference_wb_only_count != 1 else '' }}. Shading correction was skipped because framing or sheet coverage differed — normal for handheld reference shots.</p>
         {% endif %}
       </div>
-    </section>
+    </details>
 
     <section class="card">
       <div class="card-head">
         <div>
-          <h2>Pages</h2>
-          <p class="card-sub">Click a thumbnail to inspect it. Amber flags need a look.</p>
+          <h2>Review pages</h2>
+          <p class="card-sub">Inspect flagged images, make non-destructive corrections, then process again.</p>
         </div>
-        <span class="pill">{{ pages|length }} pages</span>
+        <span class="pill"><span data-count-included>{{ included_count }}</span> included / {{ pages|length }} pages</span>
       </div>
+      <div class="page-filter" role="group" aria-label="Page filter">
+        <button class="btn btn-primary" data-page-filter="all" aria-pressed="true" type="button">All pages</button>
+        <button class="btn" data-page-filter="flagged" aria-pressed="false" type="button">Flagged (<span data-count-flagged>{{ flagged_count }}</span>)</button>
+      </div>
+      <p id="filter-empty" class="hint hidden" role="status">No unresolved flagged pages.</p>
       <div id="pages">
         {% include "partials/pages.html" %}
       </div>
@@ -193,7 +202,7 @@
       <div class="card-head">
         <div>
           <h2>Pipeline</h2>
-          <p class="card-sub">Three steps; each one can be re-run.</p>
+          <p class="card-sub">Resume safely; reuse unchanged pages.</p>
         </div>
         <span id="job-status" class="badge badge-{{ job_state }}">{{ job_state }}</span>
       </div>
@@ -201,7 +210,7 @@
         <button class="btn btn-primary" type="button" data-job-kind="process" data-project-id="{{ project['id'] }}">Process book</button>
       </div>
       <p class="hint">
-        One run: preprocess → build PDF → German OCR. The result is a single searchable PDF.
+        Rebuild changed geometry, preprocess, assemble and OCR. Failed pages block publication; the previous PDF is kept.
       </p>
 
       <div id="job-panel" class="job-panel is-{{ job_state }}{% if not job %} hidden{% endif %}"
@@ -209,7 +218,7 @@
         <div class="job-state">
           <span class="job-dot"></span>
           <div>
-            <div id="job-message" class="job-message">{{ job['message'] if job else '' }}</div>
+            <div id="job-message" class="job-message" role="status" aria-live="polite">{{ job['message'] if job else '' }}</div>
             <div id="job-sub" class="job-sub">{{ job_state|replace('_', ' ') if job else '' }}</div>
           </div>
         </div>
@@ -217,6 +226,8 @@
           <div id="job-progress" class="progress-fill" style="width: {{ job['progress'] if job else 0 }}%"></div>
         </div>
         <pre id="job-log" class="job-log"></pre>
+        <p id="job-timing" class="hint"></p>
+        <button class="btn{% if job_state not in ['queued', 'running'] %} hidden{% endif %}" id="cancel-job" type="button">Cancel safely</button>
         {% if job and job['status'] in ['done', 'error'] and job['log_path'] %}
           <a class="job-log-link" href="/projects/{{ project['id'] }}/logs/{{ job['id'] }}" target="_blank">Open full log</a>
         {% endif %}
@@ -224,6 +235,7 @@
 
       <details class="advanced">
         <summary>Run a single step</summary>
+        <label class="check"><input id="force-process" type="checkbox"><span>Reprocess all pages (ignore cache)</span></label>
         <div class="job-actions">
           <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Preprocess only</button>
           <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Build PDF only</button>
@@ -237,8 +249,8 @@
         <h2>Output</h2>
       </div>
       {% if pdf_exists %}
-        {% if project['status'] == 'calibration_changed' %}
-          <p class="calibration-notice">This PDF is from the previous run. Process the book to update it.</p>
+        {% if stale_output %}
+          <p id="output-stale" class="calibration-notice">This PDF is from the previous run. Process the book to update it.</p>
         {% endif %}
         <a class="output-primary" href="/projects/{{ project['id'] }}/output/book.pdf" target="_blank">
           <span class="output-title">book.pdf</span>
@@ -261,9 +273,36 @@
         <p class="muted small">Press “Process book” and the finished PDF appears here.</p>
       {% endif %}
       <p class="hint">Point DocFetcher at the <code>out</code> folder after the book is done.</p>
+      <a class="btn backup-action" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+      <p class="hint">Portable ZIP: current pages, original captures, calibration, settings and outputs.</p>
     </section>
 
     <section class="card">
+      <div class="card-head"><h2>OCR check</h2></div>
+      <p class="hint">Compare representative pages before committing to an engine. Expected phrases make omissions measurable.</p>
+      <label class="field comparison-pages">Sample page numbers<input id="comparison-pages" placeholder="Auto: first, middle, last" aria-describedby="comparison-hint"></label>
+      <p id="comparison-hint" class="hint">Optional comma-separated list, up to 10 pages.</p>
+      <button class="btn" type="button" data-job-kind="compare" data-project-id="{{ project['id'] }}">Compare OCR</button>
+      {% if comparison %}
+        <table class="comparison-table">
+          <caption>Selected-page comparison; text counts are not accuracy scores.</caption>
+          <thead><tr><th scope="col">Engine</th><th scope="col">Characters</th><th scope="col">Phrase recall</th></tr></thead>
+          <tbody>{% for engine, result in comparison['engines'].items() %}
+            <tr><th scope="row">{{ engine }}</th><td>{{ result.get('characters', 'Unavailable') }}</td><td>{{ ((result['phrase_recall'] * 100)|round|int|string + '%') if result.get('phrase_recall') is not none else 'Not measured' }}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+        {% for engine, result in comparison['engines'].items() %}
+          {% if result['status'] == 'done' %}
+            <a class="output-link" href="/projects/{{ project['id'] }}/output/compare-{{ engine }}.pdf" target="_blank">Inspect {{ engine }} sample</a>
+            <button class="btn" type="button" data-use-engine="{{ engine }}" data-project-id="{{ project['id'] }}">Use {{ engine }}</button>
+          {% else %}<p class="hint">{{ engine }}: {{ result.get('error', 'Unavailable') }}</p>{% endif %}
+        {% endfor %}
+        {% if comparison.get('recommended_engine') %}<p class="hint">{{ comparison['recommended_engine'] }} retained more of the supplied expected phrases on this sample; this is not an overall accuracy ranking.</p>{% endif %}
+      {% endif %}
+    </section>
+
+    <details class="card environment-panel">
+      <summary>Environment &amp; diagnostics</summary>
       <div class="card-head">
         <h2>Environment</h2>
       </div>
@@ -276,7 +315,7 @@
           </div>
         {% endfor %}
       </div>
-    </section>
+    </details>
   </aside>
 </div>
 {% endblock %}

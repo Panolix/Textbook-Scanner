@@ -27,20 +27,21 @@ _MEIPASS = Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "frozen", False) e
 BUNDLED_DATA_DIR = (
     _MEIPASS / "data" if _MEIPASS is not None and (_MEIPASS / "data").is_dir() else None
 )
+MODEL_ROOT = Path(os.environ.get("TEXTBOOK_SCANNER_MODELS", DATA_DIR))
 TESSDATA_DIR = (
     BUNDLED_DATA_DIR / "tessdata"
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "tessdata").is_dir()
-    else DATA_DIR / "tessdata"
+    else MODEL_ROOT / "tessdata"
 )
 RAPIDOCR_DIR = (
     BUNDLED_DATA_DIR / "rapidocr"
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "rapidocr").is_dir()
-    else DATA_DIR / "rapidocr"
+    else MODEL_ROOT / "rapidocr"
 )
 UVDOC_DIR = (
     BUNDLED_DATA_DIR / "uvdoc"
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "uvdoc").is_dir()
-    else DATA_DIR / "uvdoc"
+    else MODEL_ROOT / "uvdoc"
 )
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -90,6 +91,7 @@ def tesseract_version() -> str | None:
             text=True,
             timeout=15,
             check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
         return (out.stdout or out.stderr).splitlines()[0].strip() or None
     except Exception:
@@ -109,6 +111,7 @@ def tesseract_languages() -> list[str]:
             timeout=15,
             env=env,
             check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
         text = (out.stdout or "") + (out.stderr or "")
         return [

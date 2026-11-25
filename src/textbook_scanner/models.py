@@ -1,0 +1,90 @@
+"""Pinned model provenance and verified atomic downloads."""
+
+import hashlib
+import json
+import sys
+import uuid
+from functools import lru_cache
+from pathlib import Path
+
+import requests
+from . import settings
+
+_verified = set()
+
+
+@lru_cache(maxsize=1)
+def manifest() -> dict:
+    return json.loads(
+        (Path(__file__).parent / "models.json").read_text(encoding="utf-8")
+    )
+
+
+def model_path(folder: str, name: str) -> Path:
+    roots = {
+        "rapidocr": settings.RAPIDOCR_DIR,
+        "uvdoc": settings.UVDOC_DIR,
+        "tessdata": settings.TESSDATA_DIR,
+    }
+    return roots[folder] / name
+
+
+def verify(path: Path, expected: str) -> bool:
+    if not path.is_file():
+        return False
+    info = path.stat()
+    key = (str(path), info.st_size, info.st_mtime_ns, expected)
+    if key not in _verified:
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                return False
+        _verified.add(key)
+    return True
+
+
+def status() -> list[dict]:
+    return [
+        {
+            "name": entry["name"],
+            "ok": verify(model_path(entry["folder"], entry["name"]), entry["sha256"]),
+        }
+        for entry in manifest()["files"]
+    ]
+
+
+def ensure_file(folder: str, name: str, cancel_check=None) -> Path:
+    entry = next(
+        (
+            entry
+            for entry in manifest()["files"]
+            if entry["folder"] == folder and entry["name"] == name
+        ),
+        None,
+    )
+    if entry is None:
+        raise ValueError("Unknown model; downloads require a pinned checksum and URL")
+    target = model_path(folder, name)
+    if verify(target, entry["sha256"]):
+        return target
+    if getattr(sys, "frozen", False):
+        raise RuntimeError(
+            f"Bundled model is missing or damaged: {name}. Restore the app executable"
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{name}-{uuid.uuid4().hex}.part")
+    try:
+        with requests.get(entry["url"], stream=True, timeout=(15, 45)) as response:
+            response.raise_for_status()
+            with temporary.open("wb") as stream:
+                for chunk in response.iter_content(1024 * 1024):
+                    if cancel_check:
+                        cancel_check()
+                    stream.write(chunk)
+        if not verify(temporary, entry["sha256"]):
+            raise RuntimeError(
+                f"Model checksum mismatch: {name}; previous file was kept"
+            )
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target

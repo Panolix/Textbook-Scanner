@@ -10,11 +10,16 @@ from PIL import Image, ImageOps
 from textbook_scanner.pipeline.spread import (
     spread_page_quads,
     warp_spread_page,
+    page_aspect,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "testdata" / "spread" / "DSCF3529.JPG"
-OUT = Path(r"C:\Users\panag\Documents\GitHub\textbook-scanner\data")
+SRC = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else ROOT / "testdata" / "spread" / "DSCF3529.JPG"
+)
+OUT = ROOT / "data"
 OUT.mkdir(exist_ok=True)
 
 with Image.open(SRC) as im:
@@ -32,7 +37,7 @@ for page_no, quad in enumerate(quads, start=1):
     cv2.polylines(overlay, [quad.astype(np.int32)], True, (0, 0, 255), 6)
     for point in quad.astype(int):
         cv2.circle(overlay, tuple(point), 18, (255, 0, 255), -1)
-    warped = warp_spread_page(bgr, quad, "a4")
+    warped = warp_spread_page(bgr, quad, page_aspect("a4"))
     print(
         f"page {page_no}: quad {quad.astype(int).tolist()} -> {warped.shape[1]}x{warped.shape[0]}"
     )

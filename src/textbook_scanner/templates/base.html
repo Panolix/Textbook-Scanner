@@ -13,7 +13,7 @@
         <span class="brand-mark">TS</span>
         <span>
           <strong>Textbook Scanner</strong>
-          <small>local pipeline</small>
+          <small>local pipeline · {{ app_version }}</small>
         </span>
       </a>
       <nav>
@@ -30,21 +30,76 @@
     {% block content %}{% endblock %}
   </main>
 
-  <div id="preview-modal" class="modal hidden" aria-hidden="true">
-    <div class="modal-backdrop" data-close-modal></div>
-    <div class="modal-body">
-      <button class="modal-close" data-close-modal aria-label="Close">×</button>
-      <h3 id="preview-title">Preview</h3>
-      <div id="preview-tools" class="preview-tools hidden">
-        <div class="preview-buttons">
-          <button type="button" class="btn btn-primary" data-preview-kind="processed" aria-pressed="true">Processed</button>
-          <button type="button" class="btn" data-preview-kind="before" aria-pressed="false">Before curl correction</button>
-        </div>
-        <p class="hint">Compare the accepted curl correction. Page geometry and lighting are the same in both views.</p>
+  <dialog id="preview-modal" class="review-dialog" aria-labelledby="preview-title">
+    <div class="review-header">
+      <h2 id="preview-title">Page review</h2>
+      <div class="review-navigation">
+        <button class="btn" data-review-nav="previous" type="button">Previous</button>
+        <button class="btn" data-review-nav="next" type="button">Next</button>
+        <button class="btn" data-review-nav="flagged" type="button">Next flagged</button>
+        <button class="btn" data-close-modal type="button">Close</button>
       </div>
-      <div id="preview-image-host"></div>
     </div>
-  </div>
+    <div class="review-layout">
+      <div class="review-picture">
+        <div class="review-view-tools">
+          <label class="field">Preview version
+            <select id="preview-source">
+              <option value="work">Processed</option>
+              <option value="source">Rectified / before manual edits</option>
+              <option value="camera">Camera photo (upright)</option>
+              <option value="before">Before curl correction</option>
+            </select>
+          </label>
+          <label class="field">Zoom
+            <input id="preview-zoom" type="range" min="100" max="250" step="25" value="100">
+          </label>
+        </div>
+        <div id="preview-image-host" class="review-image-host"></div>
+        <p class="hint review-shortcuts">Arrow keys: previous/next · A: approve · R: rotate · F: next flagged · Escape: close</p>
+      </div>
+      <div class="review-inspector">
+        <p id="review-reason" class="review-reason"></p>
+        <p id="review-feedback" class="hint" role="status" aria-live="polite"></p>
+        <div class="review-actions">
+          <button class="btn btn-primary" type="button" data-review-edit="approve">Approve image</button>
+          <button class="btn" type="button" data-review-edit="rotate">Rotate 90°</button>
+          <button class="btn" type="button" data-review-edit="exclude">Exclude from PDF</button>
+          <button class="btn" type="button" data-review-edit="reset">Reset crop &amp; rotation</button>
+        </div>
+        <details class="advanced">
+          <summary>Adjust page crop</summary>
+          <p class="hint">Percentages refer to the rectified image before manual rotation. The original is never changed.</p>
+          <div class="field-grid field-grid-2 crop-fields">
+            <label class="field">Left (%)<input id="crop-left" type="number" min="0" max="98" step="0.1" value="0"></label>
+            <label class="field">Top (%)<input id="crop-top" type="number" min="0" max="98" step="0.1" value="0"></label>
+            <label class="field">Right (%)<input id="crop-right" type="number" min="2" max="100" step="0.1" value="100"></label>
+            <label class="field">Bottom (%)<input id="crop-bottom" type="number" min="2" max="100" step="0.1" value="100"></label>
+          </div>
+          <button class="btn" type="button" data-review-edit="crop">Save crop</button>
+        </details>
+        <details class="advanced" id="split-controls">
+          <summary>Override spread split</summary>
+          <label class="field">Fold position (%)<input id="split-position" type="number" min="5" max="95" step="0.5" value="50"></label>
+          <p class="hint">Measured across the whole upright camera photo. Rebuilds both pages from the original; old manual crops are reset.</p>
+          <button class="btn" type="button" data-review-edit="split">Save split position</button>
+        </details>
+        <details class="advanced">
+          <summary>Move page in the PDF</summary>
+          <div class="review-actions">
+            <button class="btn" type="button" data-review-edit="up">Move earlier</button>
+            <button class="btn" type="button" data-review-edit="down">Move later</button>
+          </div>
+        </details>
+        <details class="advanced">
+          <summary>Check expected OCR phrases</summary>
+          <label class="field">Known visible phrases, one per line<textarea id="expected-phrases" rows="4" maxlength="16000"></textarea></label>
+          <p class="hint">Optional ground truth. Missing phrases prevent replacing your last good PDF. Leave empty on picture-only pages.</p>
+          <button class="btn" type="button" data-review-edit="phrases">Save expected phrases</button>
+        </details>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/static/app.js"></script>
   {% block scripts %}{% endblock %}
