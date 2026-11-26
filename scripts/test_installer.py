@@ -29,6 +29,11 @@ def main():
     parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--previous-exe", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--skip-native",
+        action="store_true",
+        help="Verify install/upgrade/uninstall without launching the native window",
+    )
     args = parser.parse_args()
     root = (
         args.output.resolve()
@@ -83,38 +88,39 @@ def main():
             f"{phase} changed user data"
         )
     exe = install / "Textbook Scanner.exe"
-    with socket.socket() as connection:
-        connection.bind(("127.0.0.1", 0))
-        port = connection.getsockname()[1]
-    env = os.environ.copy()
-    env.update(TEXTBOOK_SCANNER_PORT=str(port), TEXTBOOK_SCANNER_AUTOCLOSE="120")
-    app = subprocess.Popen([str(exe)], cwd=install, env=env)
-    try:
-        deadline = time.monotonic() + 45
-        while time.monotonic() < deadline:
-            try:
-                response = requests.get(f"http://127.0.0.1:{port}/", timeout=2)
-                if response.status_code == 200 and owned_windows(exe):
-                    assert payload["version"] in response.text
-                    break
-            except requests.RequestException:
-                pass
-            if app.poll() is not None:
-                raise RuntimeError("Installed app exited before native startup")
-            time.sleep(0.3)
-        else:
-            raise RuntimeError("Installed app failed native/HTTP startup")
-    finally:
-        if app.poll() is None:
-            owned_windows(exe, close=True)
-            try:
-                app.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                subprocess.run(
-                    ["taskkill", "/PID", str(app.pid), "/T", "/F"],
-                    capture_output=True,
-                    check=False,
-                )
+    if not args.skip_native:
+        with socket.socket() as connection:
+            connection.bind(("127.0.0.1", 0))
+            port = connection.getsockname()[1]
+        env = os.environ.copy()
+        env.update(TEXTBOOK_SCANNER_PORT=str(port), TEXTBOOK_SCANNER_AUTOCLOSE="120")
+        app = subprocess.Popen([str(exe)], cwd=install, env=env)
+        try:
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                try:
+                    response = requests.get(f"http://127.0.0.1:{port}/", timeout=2)
+                    if response.status_code == 200 and owned_windows(exe):
+                        assert payload["version"] in response.text
+                        break
+                except requests.RequestException:
+                    pass
+                if app.poll() is not None:
+                    raise RuntimeError("Installed app exited before native startup")
+                time.sleep(0.3)
+            else:
+                raise RuntimeError("Installed app failed native/HTTP startup")
+        finally:
+            if app.poll() is None:
+                owned_windows(exe, close=True)
+                try:
+                    app.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(app.pid), "/T", "/F"],
+                        capture_output=True,
+                        check=False,
+                    )
     with sqlite3.connect(database) as connection:
         assert (
             connection.execute("SELECT value FROM installer_preservation").fetchone()[0]
@@ -143,7 +149,7 @@ def main():
         "installer_sha256": sha256(installer),
         "install_preserved_data": True,
         "upgrade_preserved_data": True,
-        "native_installed_app_started": True,
+        "native_installed_app_started": "skipped" if args.skip_native else True,
         "uninstall_preserved_data": True,
         "production_shortcuts_untouched": True,
         "isolated_profile": str(root),

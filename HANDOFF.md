@@ -63,6 +63,8 @@ The installed file matches the isolated, tested single-file build.
 `pipeline/import_images.py`, `preprocess.py`, `build_pdf.py`, `ocr.py`,
 `compare.py`: stages and quality checks.
 `scripts/bundle_inputs.py`: both release specs' shared verified assets.
+`scripts/refresh_release_manifest.py`: refresh the CI payload hash before packaging.
+`.github/workflows/release.yml`: tagged Windows build/installer/release workflow.
 
 ## Verification
 
@@ -129,6 +131,10 @@ payload version/hash are in `packaging/release-manifest.json`. Portable ZIP and
 installer hashes are emitted to `dist/release/SHA256SUMS.txt`. Installer testing
 uses `scripts/test_installer.py` with an isolated AppId/data folder; it never
 replaces production shortcuts. See `docs/INSTALLER.md`.
+Tagged `v*.*.*` pushes trigger `.github/workflows/release.yml`, which builds,
+runs the silent installer smoke and publishes the release assets. The CI build
+uses `scripts/refresh_release_manifest.py` because its payload hash differs from
+the locally verified build; the release's own `SHA256SUMS.txt` is authoritative.
 Installer validation passed install, upgrade, native startup and uninstall,
 with original/database markers retained. 0.2.1 setup SHA-256 is
 `bcc576bddb5db8a0146f689cc523f6e48cdc7ea325d9eec5d4bd73d44aacd38a`;

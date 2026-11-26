@@ -68,6 +68,33 @@ On a future app release, rebuild/regression-test the payload before changing
 that verified manifest. Both release archives contain only an explicit list of
 app/docs files; there is no recursive copy of `data/` or `projects/`.
 
+## GitHub Actions release workflow
+
+`.github/workflows/release.yml` publishes a release from an existing tag:
+
+```text
+git tag v0.2.1
+git push origin v0.2.1
+```
+
+The workflow:
+
+1. checks the tag against `pyproject.toml`;
+2. installs the locked environment and pinned model assets;
+3. runs the source regressions;
+4. builds the single-file payload with PyInstaller;
+5. refreshes `packaging/release-manifest.json` with the CI payload hash;
+6. installs pinned Inno Setup 6.7.3 and the Microsoft WebView2 bootstrapper;
+7. builds the installer and portable ZIP;
+8. runs the silent install/upgrade/uninstall smoke without the native window;
+9. uploads the installer, portable ZIP and `SHA256SUMS.txt` to the GitHub
+   release, appending the actual CI checksums to the release notes.
+
+`workflow_dispatch` can rebuild an existing tag, but the tag must exist. The
+hashes in this document describe the locally verified build; use the release's
+`SHA256SUMS.txt` for the exact CI-built assets. The native-window launch is
+verified locally rather than on the hosted runner.
+
 ## Isolated installer test
 
 The release installer was tested with the prior portable app payload present.

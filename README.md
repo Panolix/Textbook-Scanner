@@ -11,7 +11,8 @@ Download the **Windows installer** or **portable ZIP** from the
 The installer is per-user, supports a custom install folder, and preserves
 `data/` and `projects/` on upgrade and uninstall. If moving from the portable app,
 install into its existing folder or export/restore your book backups; choosing
-a new folder does not automatically migrate books from the old one.
+a new folder does not automatically migrate books from the old one. Tagged
+`v*.*.*` releases are built and published by `.github/workflows/release.yml`.
 
 If WebView2 is missing, the installer runs Microsoft's signed Evergreen
 bootstrapper (internet required for that prerequisite). Tesseract remains an

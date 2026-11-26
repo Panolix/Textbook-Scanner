@@ -46,12 +46,6 @@ directories on upgrade and uninstall, as before.
 
 ## Release assets
 
-- `TextbookScanner-0.2.1-Setup.exe` — 243,294,583 bytes; SHA-256
-  `bcc576bddb5db8a0146f689cc523f6e48cdc7ea325d9eec5d4bd73d44aacd38a`.
-- `TextbookScanner-0.2.1-Windows-x64.zip` — 253,611,298 bytes; SHA-256
-  `c8cb3dfa34f108d4d2a017013f64f3bb2644df4f592dd56c78a70861091a5936`.
-- App payload — 240,975,714 bytes; SHA-256
-  `ade670d008ddcfe0a9bc551df25983e3d8461e298e4bbe453de51ca64c9ea5b5`.
-- Bundled WebView2 bootstrapper — 1,826,528 bytes; SHA-256
-  `fc2972da71d43e0c57b8d85a5cb9b200ed221f723cf43052d08ca722eb0bb22e`.
+The GitHub release attaches the setup, portable ZIP and `SHA256SUMS.txt`.
+Use the checksums in that release asset for the exact CI-built files.
 
