@@ -7,41 +7,41 @@ import json
 import re
 import time
 import uuid
-from functools import wraps
 from contextlib import asynccontextmanager
+from functools import wraps
 from pathlib import Path
-from urllib.parse import quote
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, StrictBool
-from urllib.parse import urlsplit
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, StrictBool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import db, settings
-from .backups import export_project, restore_project
 from .app_lock import AppLock
+from .backups import export_project, restore_project
 from .doctor import doctor_status
-from .jobs import JobContext, manager, StageContext, ProjectBusy
-from .provenance import (
-    import_config,
-    checkpoint,
-    save_manifest,
-    write_json,
-    dewarp_paths,
-)
+from .jobs import JobContext, ProjectBusy, StageContext, manager
 from .pipeline.build_pdf import build_pdf
 from .pipeline.calibration import MAX_UPLOAD_BYTES, geometry_path, store_reference
-from .pipeline.import_images import import_images
-from .pipeline.import_images import load_rgb
-from .pipeline.ocr import run_ocr
-from .pipeline.preprocess import preprocess_project
-from .versions import runtime_versions, model_identity
 from .pipeline.compare import compare_ocr
+from .pipeline.import_images import import_images, load_rgb
+from .pipeline.ocr import run_ocr
 from .pipeline.prepare import ensure_import
+from .pipeline.preprocess import preprocess_project
+from .provenance import (
+    checkpoint,
+    dewarp_paths,
+    import_config,
+    parse_json,
+    read_json,
+    save_manifest,
+    write_json,
+)
+from .versions import model_identity, runtime_versions
 
 
 @asynccontextmanager
@@ -102,11 +102,16 @@ def run_full_pipeline(project_id: int, ctx: JobContext) -> None:
         ctx.metrics["timings"][name] = round(time.monotonic() - started, 3)
         ctx.progress(end, f"{name} done")
     report = Path(project["root_dir"]) / "out" / "report.json"
-    data = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
+    data = read_json(report, {})
+    if not isinstance(data, dict):
+        data = {}
     data["pipeline"] = ctx.metrics
     data["runtime"] = runtime_versions()
     data["model_identity"] = model_identity()
-    write_json(report, data)
+    try:
+        write_json(report, data)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not hide a good PDF
+        ctx.log(f"Report update failed: {exc}")
 
 
 JOBS = {
@@ -136,7 +141,15 @@ def guarded_edit(func):
             with manager.edit(project_id):
                 result = func(*args, **kwargs)
                 if db.get_project(project_id) is not None:
-                    save_manifest(project_id)
+                    try:
+                        save_manifest(project_id)
+                    except Exception as exc:  # noqa: BLE001 - edit already committed
+                        return redirect_project(
+                            project_id,
+                            "Saved, but project metadata could not be updated: "
+                            + str(exc)[:300],
+                            "error",
+                        )
                 return result
         except ProjectBusy as exc:
             return redirect_project(project_id, str(exc), "error")
@@ -224,8 +237,12 @@ def restore_book(backup: UploadFile = File(...)):
 def backup_book(project_id: int):
     if db.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        backup = export_project(project_id)
+    except (OSError, ValueError) as exc:
+        return redirect_project(project_id, str(exc), "error")
     return FileResponse(
-        export_project(project_id),
+        backup,
         media_type="application/zip",
         filename="textbook-backup.zip",
     )
@@ -239,15 +256,10 @@ def project_detail(request: Request, project_id: int):
     pages = db.list_pages(project_id)
     job = db.latest_job(project_id)
     out_dir = Path(project["root_dir"]) / "out"
-    report_file = out_dir / "report.json"
-    try:
-        report_runtime = (
-            json.loads(report_file.read_text(encoding="utf-8")).get("runtime")
-            if report_file.is_file()
-            else None
-        )
-    except (OSError, ValueError):
-        report_runtime = None
+    report_data = read_json(out_dir / "report.json", {})
+    report_runtime = (
+        report_data.get("runtime") if isinstance(report_data, dict) else None
+    )
     return templates.TemplateResponse(
         request,
         "project.html",
@@ -264,11 +276,7 @@ def project_detail(request: Request, project_id: int):
             "stale_output": project["status"] != "done"
             or not project["ocr_revision"]
             or report_runtime != runtime_versions(),
-            "comparison": json.loads(
-                (out_dir / "ocr-comparison.json").read_text(encoding="utf-8")
-            )
-            if (out_dir / "ocr-comparison.json").is_file()
-            else None,
+            "comparison": read_json(out_dir / "ocr-comparison.json"),
             "included_count": sum(not p["excluded"] for p in pages),
             "flagged_count": sum(
                 not p["approved"]
@@ -333,16 +341,31 @@ def save_settings(
             "Custom size needs a width and height between 100 and 500 mm",
             "error",
         )
+    pages = db.list_pages(project_id)
+    if flatfield_page is None:
+        flatfield_value = project["flatfield_page"]
+    elif flatfield_page.strip():
+        try:
+            flatfield_value = int(flatfield_page)
+        except ValueError:
+            return redirect_project(
+                project_id, "Flat-field page must be a number", "error"
+            )
+    else:
+        flatfield_value = None
+    if flatfield_value is not None:
+        if flatfield_value < 1:
+            return redirect_project(
+                project_id, "Flat-field page must be a positive page number", "error"
+            )
+        if pages and not any(page["page_no"] == flatfield_value for page in pages):
+            return redirect_project(
+                project_id, "That flat-field page does not exist", "error"
+            )
     db.update_project(
         project_id,
         source_dir=source_dir.strip(),
-        flatfield_page=(
-            project["flatfield_page"]
-            if flatfield_page is None
-            else int(flatfield_page)
-            if flatfield_page.strip()
-            else None
-        ),
+        flatfield_page=flatfield_value,
         split_spreads=1 if split_spreads == "on" else 0,
         page_size=page_size,
         page_width_mm=width_mm,
@@ -361,7 +384,7 @@ def save_settings(
         smart_dewarp=1 if smart_dewarp == "on" else 0,
     )
     updated = db.get_project(project_id)
-    if db.list_pages(project_id):
+    if pages:
         if (
             import_config(project) != import_config(updated)
             or project["source_dir"] != updated["source_dir"]
@@ -558,15 +581,25 @@ class EngineSelection(BaseModel):
 
 @app.post("/api/projects/{project_id}/engine")
 def choose_engine(project_id: int, choice: EngineSelection):
+    warning = None
     try:
         with manager.edit(project_id):
             if db.get_project(project_id) is None:
                 raise HTTPException(status_code=404, detail="Project not found")
             db.update_project(project_id, ocr_engine=choice.engine, status="needs_ocr")
-            save_manifest(project_id)
+            try:
+                save_manifest(project_id)
+            except Exception as exc:  # noqa: BLE001 - engine choice is committed
+                warning = (
+                    "Engine saved, but project metadata could not be updated: "
+                    + str(exc)[:300]
+                )
     except ProjectBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"engine": choice.engine}
+    result = {"engine": choice.engine}
+    if warning:
+        result["warning"] = warning
+    return result
 
 
 @app.post("/api/projects/{project_id}/compare")
@@ -592,7 +625,10 @@ def comparison_report(project_id: int):
     path = Path(project["root_dir"]) / "out/ocr-comparison.json"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="No OCR comparison yet")
-    return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
+    data = read_json(path)
+    if data is None:
+        raise HTTPException(status_code=422, detail="OCR comparison is unreadable")
+    return JSONResponse(data)
 
 
 @app.get("/projects/{project_id}/pages", response_class=HTMLResponse)
@@ -627,11 +663,13 @@ def page_metadata(project_id: int, page_no: int):
     base = f"/projects/{project_id}/page/{page_no}"
     root = Path(db.get_project(project_id)["root_dir"])
     before, report_file = dewarp_paths(root, page)
-    report = (
-        json.loads(report_file.read_text(encoding="utf-8"))
-        if report_file.is_file()
-        else None
-    )
+    report = read_json(report_file) if report_file.is_file() else None
+    crop = parse_json(page["crop_override"], [0, 0, 1, 1])
+    if not isinstance(crop, list) or len(crop) != 4:
+        crop = [0, 0, 1, 1]
+    phrases = parse_json(page["expected_phrases"], [])
+    if not isinstance(phrases, list):
+        phrases = []
     return {
         "page_no": page_no,
         "name": page["source_name"],
@@ -640,10 +678,8 @@ def page_metadata(project_id: int, page_no: int):
         "excluded": bool(page["excluded"]),
         "approved": bool(page["approved"]),
         "rotation": page["rotation_override"],
-        "crop": json.loads(page["crop_override"])
-        if page["crop_override"]
-        else [0, 0, 1, 1],
-        "expected_phrases": json.loads(page["expected_phrases"]),
+        "crop": crop,
+        "expected_phrases": phrases,
         "side": page["side"],
         "dewarp": report,
         "images": {
@@ -660,6 +696,7 @@ def page_metadata(project_id: int, page_no: int):
 
 @app.post("/api/projects/{project_id}/pages/{page_no}")
 def edit_page(project_id: int, page_no: int, edit: PageEdit):
+    warning = None
     try:
         with manager.edit(project_id):
             page = db.get_page(project_id, page_no)
@@ -716,7 +753,9 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                         detail="Split override needs an imported spread and a fold position between 5% and 95%",
                     )
                 project = db.get_project(project_id)
-                splits = json.loads(project["split_overrides"])
+                splits = parse_json(project["split_overrides"], {})
+                if not isinstance(splits, dict):
+                    splits = {}
                 splits[page["original_hash"]] = edit.split
                 db.update_project(project_id, split_overrides=json.dumps(splits))
                 for sibling in db.list_pages(project_id):
@@ -748,10 +787,19 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                 db.update_page(page["id"], **updates)
             if status:
                 db.update_project(project_id, status=status)
-            save_manifest(project_id)
+            try:
+                save_manifest(project_id)
+            except Exception as exc:  # noqa: BLE001 - page edit is committed
+                warning = (
+                    "Changes saved, but project metadata could not be updated: "
+                    + str(exc)[:300]
+                )
     except ProjectBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return page_metadata(project_id, page_no)
+    payload = page_metadata(project_id, page_no)
+    if warning:
+        payload["warning"] = warning
+    return payload
 
 
 @app.get("/projects/{project_id}/page/{page_no}/{kind}")
@@ -776,7 +824,14 @@ def page_image(project_id: int, page_no: int, kind: str):
         rotation = 0
         metadata = geometry_path(Path(page["source_path"]))
         if page["original_path"] and metadata.is_file():
-            rotation = json.loads(metadata.read_text(encoding="utf-8"))["rotation"]
+            geometry = read_json(metadata, {})
+            if isinstance(geometry, dict) and geometry.get("rotation") in (
+                0,
+                90,
+                180,
+                270,
+            ):
+                rotation = geometry["rotation"]
         path = (
             Path(project["root_dir"])
             / "thumbs"
@@ -829,7 +884,12 @@ def dewarp_report(project_id: int, page_no: int):
     path = dewarp_paths(Path(project["root_dir"]), db.get_page(project_id, page_no))[1]
     if not path.is_file():
         raise HTTPException(status_code=404, detail="No curl correction report")
-    return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
+    data = read_json(path)
+    if data is None:
+        raise HTTPException(
+            status_code=422, detail="Curl correction report is unreadable"
+        )
+    return JSONResponse(data)
 
 
 @app.get("/projects/{project_id}/output/{filename}")
@@ -838,8 +898,9 @@ def output_file(project_id: int, filename: str):
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     root = Path(project["root_dir"]).resolve()
-    path = (root / "out" / filename).resolve()
-    if root not in path.parents or not path.exists() or not path.is_file():
+    out_dir = (root / "out").resolve()
+    path = (out_dir / filename).resolve()
+    if not path.is_relative_to(out_dir) or not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(path)
 

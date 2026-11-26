@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.1"
 #endif
 #ifndef AppExe
   #error Supply /DAppExe with the verified single-file release executable
@@ -53,7 +53,7 @@ Name: "{app}\projects"; Flags: uninsneveruninstall
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Textbook Scanner.exe"; Flags: ignoreversion
 Source: "INSTALLATION.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\docs\RELEASE_0.2.0.md"; DestDir: "{app}\docs"; DestName: "RELEASE_NOTES.md"; Flags: ignoreversion
+Source: "..\docs\RELEASE_{#AppVersion}.md"; DestDir: "{app}\docs"; DestName: "RELEASE_NOTES.md"; Flags: ignoreversion
 Source: "{#Bootstrapper}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Icons]

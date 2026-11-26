@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import io
 import hashlib
-import json
+import io
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from ..provenance import read_json, write_json
 from .orientation import apply_rotation
 from .spread import warp_spread_page
 
@@ -100,7 +100,7 @@ def reference_covers_page(reference: np.ndarray) -> bool:
 
 
 def save_geometry(source: Path, geometry: dict) -> None:
-    geometry_path(source).write_text(json.dumps(geometry), encoding="utf-8")
+    write_json(geometry_path(source), geometry)
 
 
 def check_reference(
@@ -109,8 +109,13 @@ def check_reference(
     """Check spatial-map compatibility; global white balance needs no registration."""
     metadata = geometry_path(source)
     if metadata.exists():
-        geometry = json.loads(metadata.read_text(encoding="utf-8"))
-        width, height = geometry["frame_size"]
+        geometry = read_json(metadata)
+        if not isinstance(geometry, dict):
+            raise RuntimeError("Camera geometry metadata is unreadable")
+        try:
+            width, height = geometry["frame_size"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("Camera geometry metadata is invalid") from exc
     elif split:
         raise ValueError(
             "Camera-to-page geometry is unavailable for spatial light correction"

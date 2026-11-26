@@ -15,12 +15,13 @@ from PIL import Image, ImageOps
 
 from .. import db, settings
 from ..jobs import JobContext
+from ..maintenance import cleanup_intermediates
 from ..provenance import (
     checkpoint,
     file_hash,
     import_config,
     project_for_job,
-    save_manifest,
+    save_manifest_safe,
 )
 from .calibration import save_geometry
 from .orientation import apply_rotation, detect_rotation
@@ -173,7 +174,6 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                         "flags",
                         "width",
                         "height",
-                        "thumb_path",
                     ):
                         record[key] = old[key]
         checkpoint(ctx)
@@ -188,7 +188,11 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         # This directory was created by this invocation and is not the active book.
         shutil.rmtree(generation)
         raise
-    save_manifest(project_id)
+    if save_manifest_safe(project_id, ctx.log):
+        try:
+            cleanup_intermediates(project_id, ctx=ctx)
+        except Exception as exc:  # noqa: BLE001 - cleanup must not fail a good import
+            ctx.log(f"Intermediate cleanup failed: {exc}")
     ctx.progress(100, f"Imported {len(records)} page(s); previous output preserved")
 
 

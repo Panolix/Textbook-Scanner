@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import uuid
+from pathlib import Path
 
 import img2pdf
 from pypdf import PdfReader
@@ -11,14 +11,14 @@ from pypdf import PdfReader
 from .. import db, settings
 from ..jobs import JobContext
 from ..provenance import (
+    checkpoint,
+    file_hash,
+    output_pages,
+    pdf_key,
+    prep_key,
     project_for_job,
     require_current_import,
-    checkpoint,
-    output_pages,
-    prep_key,
-    pdf_key,
-    file_hash,
-    save_manifest,
+    save_manifest_safe,
 )
 
 
@@ -97,5 +97,5 @@ def build_pdf(project_id: int, ctx: JobContext) -> None:
         raw_hash=file_hash(output),
         status="pdf_built",
     )
-    save_manifest(project_id)
+    save_manifest_safe(project_id, ctx.log)
     ctx.progress(100, f"PDF written: {output}")

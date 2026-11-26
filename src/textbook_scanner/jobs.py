@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import traceback
-import json
-from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -172,12 +172,23 @@ class JobManager:
                     finished_at=db.now(),
                 )
             finally:
-                from .provenance import save_manifest
+                from .provenance import save_manifest_safe
 
-                try:
-                    save_manifest(project_id)
-                except Exception as exc:
-                    ctx.log(f"Manifest update failed: {exc}")
+                def log_file(message):
+                    try:
+                        with ctx.log_path.open("a", encoding="utf-8") as fh:
+                            fh.write(str(message).rstrip() + "\n")
+                    except OSError:
+                        pass
+
+                if not save_manifest_safe(project_id, log_file):
+                    job = db.get_job(job_id)
+                    if job is not None:
+                        message = job["message"] or "Job finished"
+                        db.update_job(
+                            job_id,
+                            message=message + " (project metadata was not updated)",
+                        )
 
         with self._lock:
             self._executor.submit(run)

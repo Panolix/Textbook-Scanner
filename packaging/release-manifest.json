@@ -1,6 +1,6 @@
 {
-  "version": "0.2.0",
-  "app_sha256": "6d16a1fe59132c407a7f10343bf068e3595f1d1f8d65f083ba4d70698708e782",
+  "version": "0.2.1",
+  "app_sha256": "ade670d008ddcfe0a9bc551df25983e3d8461e298e4bbe453de51ca64c9ea5b5",
   "app_filename": "Textbook Scanner.exe",
   "compiler_version": "6.7.3"
 }

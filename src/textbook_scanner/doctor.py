@@ -5,9 +5,20 @@ from __future__ import annotations
 import importlib
 import sys
 import tempfile
+from functools import lru_cache
 
 from . import settings
 from .models import status as model_status
+
+
+@lru_cache(maxsize=1)
+def _tesseract_version() -> str | None:
+    return settings.tesseract_version()
+
+
+@lru_cache(maxsize=1)
+def _ocrmypdf_version() -> str | None:
+    return settings.ocrmypdf_version()
 
 
 def doctor_status() -> list[dict[str, object]]:
@@ -20,7 +31,7 @@ def doctor_status() -> list[dict[str, object]]:
     add(
         "Tesseract",
         settings.find_tesseract() is not None,
-        settings.tesseract_version() or "Not found",
+        _tesseract_version() or "Not found",
     )
     add(
         "German tessdata",
@@ -28,7 +39,7 @@ def doctor_status() -> list[dict[str, object]]:
         str(settings.TESSDATA_DIR / "deu.traineddata"),
     )
     try:
-        version = settings.ocrmypdf_version()
+        version = _ocrmypdf_version()
         add("OCRmyPDF", bool(version), version or "Not importable")
     except Exception as exc:  # noqa: BLE001
         add("OCRmyPDF", False, str(exc))

@@ -30,10 +30,83 @@ def safe_name(name: str) -> str:
     return path.as_posix()
 
 
+def _project_relative(root: Path, value: str, label: str) -> str:
+    path = Path(value)
+    if not path.is_absolute():
+        path = root / path
+    path = path.resolve()
+    if root not in path.parents:
+        raise ValueError(f"Cannot export: {label} is outside the book folder")
+    return path.relative_to(root).as_posix()
+
+
+def _required_project_files(project, pages) -> tuple[Path, set[str], dict[str, str]]:
+    root = Path(project["root_dir"]).resolve()
+    names: set[str] = set()
+    original_hashes: dict[str, str] = {}
+    for row in [project, *pages]:
+        for key in PATH_FIELDS:
+            value = row.get(key)
+            if value:
+                names.add(_project_relative(root, value, key))
+    try:
+        catalog = json.loads(project["original_catalog"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "Cannot export: original camera catalog is unreadable"
+        ) from exc
+    if not isinstance(catalog, list):
+        raise ValueError(  # noqa: TRY004 - route handles ValueError cleanly
+            "Cannot export: original camera catalog is invalid"
+        )
+    for item in catalog:
+        if not isinstance(item, dict) or not item.get("path"):
+            raise ValueError("Cannot export: original camera catalog is invalid")
+        expected = item.get("sha256")
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("Cannot export: original camera catalog is invalid")
+        name = _project_relative(root, item["path"], "an original camera image")
+        names.add(name)
+        original_hashes[name] = expected
+    return root, names, original_hashes
+
+
 def export_project(project_id: int) -> Path:
     manifest = save_manifest(project_id)
     root = manifest.parent
-    data = json.loads(manifest.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("Cannot export: project manifest is unreadable") from exc
+    project_row = db.get_project(project_id)
+    if project_row is None:
+        raise ValueError("Cannot export: project not found")
+    project = dict(project_row)
+    pages = [dict(page) for page in db.list_pages(project_id)]
+    project_root, required, original_hashes = _required_project_files(project, pages)
+    if project_root != root:
+        raise ValueError("Cannot export: project folder does not match the manifest")
+
+    missing = sorted(name for name in required if not (root / name).is_file())
+    if missing:
+        raise ValueError(
+            "Cannot export: missing project file(s): "
+            + ", ".join(missing)
+            + ". Re-import or restore them first."
+        )
+    files = data.get("files")
+    if not isinstance(files, dict):
+        raise ValueError(  # noqa: TRY004 - route handles ValueError cleanly
+            "Cannot export: project manifest has no file list"
+        )
+    unhashed = sorted(name for name in required if name not in files)
+    if unhashed:
+        raise ValueError(
+            "Cannot export: project file(s) could not be hashed: "
+            + ", ".join(unhashed)
+            + ". Close any open files and try again."
+        )
+
     folder = root / "backups"
     folder.mkdir(exist_ok=True)
     destination = folder / f"book-{uuid.uuid4().hex}.zip"
@@ -43,10 +116,20 @@ def export_project(project_id: int) -> Path:
             temporary, "w", compression=zipfile.ZIP_STORED, allowZip64=True
         ) as archive:
             archive.write(manifest, "project.json")
-            for name, expected in data["files"].items():
+            for name, expected in files.items():
                 path = root / safe_name(name)
-                if file_hash(path) != expected:
+                try:
+                    actual = file_hash(path)
+                except OSError as exc:
+                    raise ValueError(
+                        f"Cannot export: could not read {name}; close it and try again"
+                    ) from exc
+                if actual != expected:
                     raise ValueError("A project file changed while creating the backup")
+                if name in original_hashes and actual != original_hashes[name]:
+                    raise ValueError(
+                        "An original camera image failed checksum validation"
+                    )
                 archive.write(path, name)
         temporary.replace(destination)
     finally:
@@ -122,11 +205,29 @@ def restore_project(stream) -> int:
                             raise ValueError(
                                 f"Backup is missing {key}; rebuild the damaged project first"
                             )
-            for original in json.loads(project["original_catalog"]):
-                if (
-                    file_hash(staging / safe_name(original["path"]))
-                    != original["sha256"]
-                ):
+            try:
+                catalog = json.loads(project["original_catalog"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Backup original camera catalog is unreadable"
+                ) from exc
+            if not isinstance(catalog, list):
+                raise ValueError(  # noqa: TRY004 - restore route handles ValueError
+                    "Backup original camera catalog is invalid"
+                )
+            for original in catalog:
+                if not isinstance(original, dict) or not original.get("path"):
+                    raise ValueError("Backup original camera catalog is invalid")
+                name = safe_name(original["path"])
+                if name not in files or name not in names:
+                    raise ValueError(f"Backup is missing original camera file: {name}")
+                try:
+                    digest = file_hash(staging / name)
+                except OSError as exc:
+                    raise ValueError(
+                        f"Backup original camera file is unreadable: {name}"
+                    ) from exc
+                if digest != original["sha256"]:
                     raise ValueError(
                         "An original camera image failed checksum validation"
                     )

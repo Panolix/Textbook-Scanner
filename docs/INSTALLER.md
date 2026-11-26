@@ -1,13 +1,17 @@
 # Windows installer and release assets
 
-Release **v0.2.0** provides:
+Release **v0.2.1** provides:
 
-- `TextbookScanner-0.2.0-Setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-0.2.0-Windows-x64.zip`: portable app and installation/release notes.
+- `TextbookScanner-0.2.1-Setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-0.2.1-Windows-x64.zip`: portable app and installation/release notes.
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The app payload is the previously tested 240,967,121-byte single-file exe:
-`6d16a1fe59132c407a7f10343bf068e3595f1d1f8d65f083ba4d70698708e782`.
+The app payload is the tested 240,975,714-byte single-file exe:
+`ade670d008ddcfe0a9bc551df25983e3d8461e298e4bbe453de51ca64c9ea5b5`.
+Installer SHA-256:
+`bcc576bddb5db8a0146f689cc523f6e48cdc7ea325d9eec5d4bd73d44aacd38a`;
+portable ZIP SHA-256:
+`c8cb3dfa34f108d4d2a017013f64f3bb2644df4f592dd56c78a70861091a5936`.
 No user book photos, models copied from a user project, or application database
 are added by the installer/ZIP packaging step.
 
@@ -69,12 +73,14 @@ app/docs files; there is no recursive copy of `data/` or `projects/`.
 The release installer was tested with the prior portable app payload present.
 Install, repeated same-folder upgrade, native installed-app startup and uninstall
 all passed; seeded database/original-photo markers remained intact. Production
-shortcuts were untouched. Tested setup SHA-256:
-`2f1be66da232c0912de76d8d101b7d7d171ade724baada0f966606ae746e3be4`.
+shortcuts were untouched. 0.2.1 setup SHA-256:
+`bcc576bddb5db8a0146f689cc523f6e48cdc7ea325d9eec5d4bd73d44aacd38a`.
+The 0.2.1 test used the 0.2.0 exe as the previous payload:
 
 ```powershell
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-0.2.0-Setup.exe'
+  --installer 'dist\release\TextbookScanner-0.2.1-Setup.exe' `
+  --previous-exe 'C:\Users\panag\AppData\Local\Temp\opencode\textbook-scanner-before-0.2.1-20261126\Textbook Scanner-0.2.0.exe'
 ```
 
 The test uses a new approved temp folder and a unique test AppId. Production

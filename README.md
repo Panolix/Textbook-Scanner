@@ -64,6 +64,11 @@ last successful PDF are retained.
 - New imports archive **all original camera files**, not only RAW. The original
   white-sheet upload is also retained. Legacy imports need a one-time re-import
   to obtain original-camera archives; old derived pages remain usable.
+- A project-manifest hash cache avoids re-reading every page and output on each
+  review edit. It is internal; `project.json` remains the portable record.
+- Unreferenced generation/work/thumbnail intermediates older than one hour are
+  cleaned after a successful import or preprocessing run. Originals, published
+  PDF history, backups and calibration originals are never removed this way.
 
 ## Review and OCR quality
 
@@ -83,6 +88,8 @@ RapidOCR is bundled. Tesseract 5 is optional for OCR but currently required for
 automatic orientation; without it the app flags orientation for manual review
 instead of claiming it checked the photo. OCR languages: German, English, or
 both. Complex tables, captions, maps and historical fonts remain difficult.
+The Doctor caches installed tool versions for the current app process, so restart
+the app after installing or changing Tesseract.
 
 ### White-sheet reference and capture
 
@@ -105,10 +112,12 @@ blindly applied after successful perspective correction.
 ## Backup and portability
 
 **Export backup** creates a ZIP containing the current pages, original captures,
-calibration, output and a portable `project.json` manifest. **Restore a book**
-verifies paths, checksums and settings and creates a new project; it never
-overwrites an existing one. Rebuild from archived originals if the SD-card or
-camera folder is no longer available.
+calibration, output and a portable `project.json` manifest. If a required source,
+original or derived file is missing, export fails with the file names instead of
+creating a ZIP that restore would reject. **Restore a book** verifies paths,
+checksums and settings and creates a new project; it never overwrites an existing
+one. Rebuild from archived originals if the SD-card or camera folder is no longer
+available.
 
 Keep external backups of `projects/` and `data/app.db` as well. A local backup
 next to the original files is not protection against drive failure.
@@ -172,6 +181,6 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes and review follow-up: [docs/RELEASE_0.2.0.md](docs/RELEASE_0.2.0.md).
+Release notes and review follow-up: [docs/RELEASE_0.2.1.md](docs/RELEASE_0.2.1.md).
 Original assessment: [REVIEW.md](REVIEW.md). Earlier build history is preserved
 in [docs/HISTORY.md](docs/HISTORY.md).

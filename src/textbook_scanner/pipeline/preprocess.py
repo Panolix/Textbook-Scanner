@@ -4,22 +4,24 @@ from __future__ import annotations
 
 import json
 import traceback
-from pathlib import Path
 import uuid
+from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
 from .. import db, settings
-from ..jobs import JobContext, JobCancelled
+from ..jobs import JobCancelled, JobContext
+from ..maintenance import cleanup_intermediates
 from ..provenance import (
+    checkpoint,
+    file_hash,
+    prep_key,
     project_for_job,
     require_current_import,
-    checkpoint,
-    prep_key,
-    file_hash,
-    save_manifest,
+    save_manifest_safe,
+    write_json,
 )
 from .calibration import (
     geometry_path,
@@ -31,8 +33,8 @@ from .dewarp import dewarp_page
 from .import_images import make_thumb
 from .orientation import apply_rotation, detect_rotation
 from .page_geometry import find_page_quad, order_points, single_page_aspect
-from .spread import bright_page_box, crop_box, warp_spread_page
 from .smart_dewarp import smart_dewarp_page
+from .spread import bright_page_box, crop_box, warp_spread_page
 
 
 def read_bgr(path: Path) -> np.ndarray:
@@ -518,7 +520,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 }
             if "smart_dewarped" not in flags:
                 before_dewarp.unlink(missing_ok=True)
-            report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            write_json(report_path, report)
             if max(image.shape[:2]) < 1500:
                 flags.append("low_resolution")
             if image.shape[1] > image.shape[0]:
@@ -549,7 +551,12 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
 
     status = "preprocessed_with_errors" if errors else "preprocessed"
     db.update_project(project_id, status=status)
-    save_manifest(project_id)
+    manifest_saved = save_manifest_safe(project_id, ctx.log)
+    if not errors and manifest_saved:
+        try:
+            cleanup_intermediates(project_id, ctx=ctx)
+        except Exception as exc:  # noqa: BLE001 - cleanup must not fail a good stage
+            ctx.log(f"Intermediate cleanup failed: {exc}")
     ctx.progress(
         100,
         f"Preprocessed {total - (1 if reference_page else 0)} page(s), {errors} error(s)",

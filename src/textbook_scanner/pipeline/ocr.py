@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
-import json
 import subprocess
 import sys
 import tempfile
@@ -15,21 +15,22 @@ from pypdf import PdfReader
 
 from .. import db, settings
 from ..jobs import JobContext
+from ..models import ensure_file
 from ..provenance import (
     checkpoint,
-    project_for_job,
-    require_current_import,
+    file_hash,
+    fingerprint,
     output_pages,
     pdf_key,
     prep_key,
-    fingerprint,
-    file_hash,
+    project_for_job,
+    read_json,
+    require_current_import,
+    save_manifest_safe,
     write_json,
-    save_manifest,
 )
 from ..qa import phrase_check
-from ..models import ensure_file
-from ..versions import runtime_versions, model_identity
+from ..versions import model_identity, runtime_versions
 
 
 def _ensure_tessdata() -> None:
@@ -175,8 +176,14 @@ def ocr_document(
             while child.poll() is None:
                 checkpoint(ctx)
                 if progress_file.is_file():
-                    data = json.loads(progress_file.read_text(encoding="utf-8"))
-                    if data != last_progress and data.get("total"):
+                    data = read_json(progress_file, {})
+                    if (
+                        isinstance(data, dict)
+                        and data != last_progress
+                        and isinstance(data.get("total"), (int, float))
+                        and data["total"] > 0
+                        and isinstance(data.get("current"), (int, float))
+                    ):
                         last_progress = data
                         fraction = min(1, data["current"] / data["total"])
                         phase = data.get("phase") or "OCR"
@@ -356,5 +363,5 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         ocr_revision=revision,
         output_hash=file_hash(output_pdf),
     )
-    save_manifest(project_id)
+    save_manifest_safe(project_id, ctx.log)
     ctx.progress(100, f"Searchable PDF written: {output_pdf}")

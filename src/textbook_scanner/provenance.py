@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import threading
 import uuid
 from pathlib import Path
 
 from . import db
-from .versions import runtime_versions, model_identity
+from .versions import model_identity, runtime_versions
 
 IMPORT_FIELDS = (
     "split_spreads",
@@ -37,6 +38,26 @@ PATH_FIELDS = (
     "output_pdf",
     "output_txt",
 )
+
+_MANIFEST_CACHE_NAME = ".manifest-cache.json"
+_manifest_lock = threading.RLock()
+
+
+def read_json(path: Path, default=None):
+    """Read a JSON sidecar without turning corruption into a server error."""
+    try:
+        with Path(path).open("r", encoding="utf-8") as stream:
+            return json.load(stream)
+    except (OSError, ValueError):
+        return default
+
+
+def parse_json(value, default=None):
+    """Parse JSON stored in a database text column."""
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def file_hash(path: Path) -> str:
@@ -160,57 +181,168 @@ def write_json(path: Path, value) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def save_manifest(project_id: int) -> Path:
-    project = dict(db.get_project(project_id))
-    root = Path(project.pop("root_dir")).resolve()
-    project.pop("id")
-    project.pop("slug")
-    pages = [dict(page) for page in db.list_pages(project_id)]
-    files = set()
-    for row in [project, *pages]:
-        for key in ("id", "project_id"):
-            row.pop(key, None)
-        for key in PATH_FIELDS:
-            value = row.get(key)
-            if value:
-                path = Path(value).resolve()
-                if root not in path.parents:
-                    raise ValueError(
-                        f"Project file is outside the book folder: {path.name}"
-                    )
-                row[key] = path.relative_to(root).as_posix()
-                if path.is_file():
-                    files.add(row[key])
-    for item in json.loads(project["original_catalog"]):
-        files.add(item["path"])
-    for folder in ("calibration", "out"):
-        for path in (root / folder).glob("*"):
-            if path.is_file() and not path.name.startswith("."):
-                files.add(path.relative_to(root).as_posix())
-    for page in pages:
-        source = root / page["source_path"]
-        sidecar = source.with_suffix(".geometry.json")
-        if sidecar.is_file():
-            files.add(sidecar.relative_to(root).as_posix())
-        for path in dewarp_paths(root, page):
-            if path.is_file():
-                files.add(path.relative_to(root).as_posix())
-    hashes = {
-        name: file_hash(root / name)
-        for name in sorted(files)
-        if (root / name).is_file()
-    }
-    path = root / "project.json"
-    write_json(
-        path,
-        {
-            "schema_version": 1,
-            "python": sys.version.split()[0],
-            "project": project,
-            "pages": pages,
-            "files": hashes,
-            "runtime": runtime_versions(),
-            "model_identity": model_identity(),
-        },
+def _load_manifest_cache(root: Path) -> dict:
+    value = read_json(root / _MANIFEST_CACHE_NAME, {})
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != 1
+        or not isinstance(value.get("files"), dict)
+    ):
+        return {}
+    return value["files"]
+
+
+def _cache_matches(entry, info) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.get("size") == info.st_size
+        and entry.get("mtime_ns") == info.st_mtime_ns
+        and isinstance(entry.get("sha256"), str)
+        and len(entry["sha256"]) == 64
     )
-    return path
+
+
+def _save_manifest_cache(root: Path, files: dict) -> None:
+    try:
+        write_json(
+            root / _MANIFEST_CACHE_NAME,
+            {"schema": 1, "files": files},
+        )
+    except (OSError, ValueError):
+        # The cache is an optimization; project.json is the source of truth.
+        pass
+
+
+def _absolute_project_path(root: Path, value: str) -> Path:
+    path = Path(value)
+    if not path.is_absolute():
+        path = root / path
+    return path.resolve()
+
+
+def save_manifest(project_id: int) -> Path:
+    # This lock covers the DB snapshot, hashing, cache update and manifest
+    # write. It prevents a late job-thread save from overwriting a newer edit.
+    with _manifest_lock:
+        project = dict(db.get_project(project_id))
+        root = Path(project.pop("root_dir")).resolve()
+        project.pop("id")
+        project.pop("slug")
+        pages = [dict(page) for page in db.list_pages(project_id)]
+
+        # Collect sidecars before PATH_FIELDS are rewritten to relative paths.
+        sidecars = set()
+        for page in pages:
+            source = _absolute_project_path(root, page["source_path"])
+            sidecars.add(source.with_suffix(".geometry.json"))
+            if page["work_path"]:
+                work = _absolute_project_path(root, page["work_path"])
+                sidecars.add(work.with_name(work.stem + "_before_dewarp.jpg"))
+                sidecars.add(work.with_suffix(".dewarp.json"))
+
+        files = set()
+        for row in [project, *pages]:
+            for key in ("id", "project_id"):
+                row.pop(key, None)
+            for key in PATH_FIELDS:
+                value = row.get(key)
+                if value:
+                    path = _absolute_project_path(root, value)
+                    if root not in path.parents:
+                        raise ValueError(
+                            f"Project file is outside the book folder: {path.name}"
+                        )
+                    row[key] = path.relative_to(root).as_posix()
+                    if path.is_file():
+                        files.add(row[key])
+        catalog = parse_json(project["original_catalog"], [])
+        if not isinstance(catalog, list):
+            raise ValueError(  # noqa: TRY004 - manifest callers handle ValueError
+                "Original camera catalog is invalid"
+            )
+        for item in catalog:
+            if not isinstance(item, dict) or not item.get("path"):
+                raise ValueError("Original camera catalog is invalid")
+            path = _absolute_project_path(root, item["path"])
+            if root not in path.parents:
+                raise ValueError(
+                    f"Original camera file is outside the book folder: {path.name}"
+                )
+            files.add(path.relative_to(root).as_posix())
+        for folder in ("calibration", "out"):
+            for path in (root / folder).glob("*"):
+                if path.is_file() and not path.name.startswith("."):
+                    files.add(path.relative_to(root).as_posix())
+        for path in sidecars:
+            if root in path.parents and path.is_file():
+                files.add(path.relative_to(root).as_posix())
+
+        cache = _load_manifest_cache(root)
+        hashes = {}
+        next_cache = {}
+        for name in sorted(files):
+            path = root / name
+            if not path.is_file():
+                continue
+            try:
+                before = path.stat()
+            except OSError:
+                continue
+            entry = cache.get(name)
+            if _cache_matches(entry, before):
+                hashes[name] = entry["sha256"]
+                next_cache[name] = entry
+                continue
+
+            digest = None
+            for _ in range(2):
+                try:
+                    before = path.stat()
+                    digest = file_hash(path)
+                    after = path.stat()
+                except OSError:
+                    digest = None
+                    break
+                if (before.st_size, before.st_mtime_ns) == (
+                    after.st_size,
+                    after.st_mtime_ns,
+                ):
+                    next_cache[name] = {
+                        "size": after.st_size,
+                        "mtime_ns": after.st_mtime_ns,
+                        "sha256": digest,
+                    }
+                    break
+                digest = None
+            if digest is not None:
+                hashes[name] = digest
+
+        _save_manifest_cache(root, next_cache)
+        path = root / "project.json"
+        write_json(
+            path,
+            {
+                "schema_version": 1,
+                "python": sys.version.split()[0],
+                "project": project,
+                "pages": pages,
+                "files": hashes,
+                "runtime": runtime_versions(),
+                "model_identity": model_identity(),
+            },
+        )
+        return path
+
+
+def save_manifest_safe(project_id: int, logger=None) -> bool:
+    """Keep successful work successful when only provenance cannot be written."""
+    try:
+        save_manifest(project_id)
+        return True
+    except Exception as exc:  # noqa: BLE001 - provenance must not hide real work
+        if logger:
+            try:
+                logger(f"Manifest update failed: {exc}")
+            except Exception:  # noqa: BLE001, S110 - logging is best-effort
+                pass
+        return False
