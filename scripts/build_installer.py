@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import tomllib
 import zipfile
@@ -37,13 +39,16 @@ def main():
         raise SystemExit("App executable does not match the tested release checksum")
     # Verify Authenticode as well as the independently pinned app checksum.
     # Pass the path through the environment instead of PowerShell command interpolation.
-    import os
-
     env = os.environ.copy()
     env["SCANNER_WEBVIEW_BOOTSTRAPPER"] = str(bootstrapper)
     verify_script = "$s=Get-AuthenticodeSignature -LiteralPath $env:SCANNER_WEBVIEW_BOOTSTRAPPER; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { exit 1 }"
+    # Windows PowerShell 5.1 can fail to autoload the Security module on some
+    # hosted Windows images; PowerShell 7 is present locally and on CI.
+    shell = shutil.which("pwsh") or "powershell.exe"
     subprocess.run(
-        ["powershell.exe", "-NoProfile", "-Command", verify_script], env=env, check=True
+        [shell, "-NoProfile", "-NonInteractive", "-Command", verify_script],
+        env=env,
+        check=True,
     )
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
