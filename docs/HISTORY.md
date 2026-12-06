@@ -57,6 +57,26 @@ dark theme, no terminal, no browser tab.
 Entries below are historical evidence; newer entries above supersede old build
 hashes, version numbers, timings, and test counts.
 
+- **Searchable-PDF quality pass (2026-12-06):** accepted smart-dewarp pages keep a
+  hash-verified `before_dewarp` raster. If final OCR misses a page's supplied
+  expected phrases, only those pages are retried from that raster; replacements must
+  keep the page dimensions, and otherwise the previous PDF is kept. `report.json`
+  adds per-page `warning` (`no_text`/`low_text`) and `used_before_curl`; review
+  surfaces both. Auto OCR honors a comparison matching the current raw PDF,
+  expectations and language; stale comparisons are labelled and ignored. Optional
+  PDF `/PageLabels` follow imported pages through reorder/exclusion. Per-page curl
+  override (`inherit`/`on`/`off`) is non-destructive. Also fixed: native guard scored
+  the pre-warp page once and stopped when unavailable; EXIF-upright dimensions on
+  single-JPEG passthrough; legacy flatfield pages in the work revision; UVDoc grid
+  endpoint alignment; POSIX timeout escalation to the OCR process group; orientation
+  fallback language; ZIP `ZipInfo` lookup and extracted byte caps; duplicate import
+  hashing/reference logging and the redundant generation RAW copy; and wrapped-word
+  QA matching. Verification: 100 source tests passed with both opt-in regressions;
+  packaged smoke passed; a real five-spread book re-run selected Tesseract after a
+  4/13 vs 13/13 comparison, emitted labels 10–19 and rendered pixel-identically to
+  the previous PDF; a controlled page-18 retry restored all six expected phrases.
+  Existing books reprocess once because the work revision changed.
+
 - **OCR parallel speedup, output-neutral (2026-11-24):**
   `pipeline/ocr.py` now uses a conservative thread pool (up to 4 Tesseract
   or 2 RapidOCR workers, `use_threads=True`) and OCRmyPDF `optimize=1`

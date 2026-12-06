@@ -251,8 +251,10 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
     try:
         import rapidocr
 
-        key = (str(directory), max(image.shape[:2]))
-        if getattr(_rapid_guard, "key", None) != key:
+        key = getattr(_rapid_guard, "key", None)
+        long_edge = max(image.shape[:2])
+        if key is None or key[0] != directory or long_edge > key[1]:
+            key = (directory, max(4096, long_edge))
             _rapid_guard.engine = rapidocr.RapidOCR(
                 params={
                     "Global.model_root_dir": str(directory),
@@ -457,20 +459,23 @@ def smart_dewarp_page(
     metrics["trials"] = trials
     if not approved:
         return SmartDewarpResult(image, "review", "no_candidate_passed_checks", metrics)
-    native_before = None
     native_trials = []
+    native_before = None
+    if image.shape != sample.shape:
+        native_before = scorer(image, language)
+        if native_before is None:
+            metrics["native_trials"] = [
+                {"rejected": "full_resolution_reference_unavailable"}
+            ]
+            return SmartDewarpResult(
+                image, "review", "full_resolution_guard_rejected_candidates", metrics
+            )
     for after_score, strength in sorted(approved):
         corrected = warp_with_mesh(image, mesh, strength)
-        if image.shape != sample.shape:
-            if native_before is None:
-                native_before = scorer(image, language)
+        if native_before is not None:
             native_after = scorer(corrected, language)
-            if (
-                native_before is None
-                or native_after is None
-                or not readability_not_worse(
-                    native_before, native_after, min_retention=0.98
-                )
+            if native_after is None or not readability_not_worse(
+                native_before, native_after, min_retention=0.98
             ):
                 native_trials.append(
                     {"strength": strength, "rejected": "full_resolution_readability"}

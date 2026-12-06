@@ -16,9 +16,12 @@ from ..jobs import JobCancelled, JobContext
 from ..maintenance import cleanup_intermediates
 from ..provenance import (
     checkpoint,
+    curl_enabled,
     file_hash,
     prep_key,
     project_for_job,
+    reference_hash,
+    reference_path,
     require_current_import,
     save_manifest_safe,
     write_json,
@@ -213,13 +216,14 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
     external_reference = bool(project["flatfield_path"])
     wb_gains: np.ndarray | None = None
     reference_page = None if external_reference else project["flatfield_page"]
+    calibration = reference_path(project, pages)
+    calibration_hash = reference_hash(calibration)
     if external_reference:
-        reference_path = Path(project["flatfield_path"])
-        if not reference_path.is_file():
+        if calibration_hash is None:
             raise RuntimeError(
                 "White-sheet reference is missing. Add it again or remove it"
             )
-        reference = read_bgr(reference_path)
+        reference = read_bgr(calibration)
         try:
             wb_gains = reference_wb_gains(reference)
         except ValueError as exc:
@@ -228,12 +232,15 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             "Using white-sheet white balance; broad light correction only where reference framing and coverage are suitable"
         )
     elif reference_page:
-        ref_row = db.get_page(project_id, int(reference_page))
-        if ref_row is not None:
+        if calibration is not None:
             ctx.log(f"Using page {reference_page} as flat-field reference")
-            reference = read_bgr(Path(ref_row["source_path"]))
+            reference = read_bgr(calibration)
         else:
             ctx.log(f"Flat-field page {reference_page} not found; skipping correction")
+    if reference is not None and reference_hash(calibration) != calibration_hash:
+        raise RuntimeError(
+            "White-sheet reference changed while loading. Reprocess the book"
+        )
 
     root = Path(project["root_dir"])
     work_dir = root / "work"
@@ -261,7 +268,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             continue
         try:
             source = Path(page["source_path"])
-            revision = prep_key(project, page)
+            revision = prep_key(project, page, calibration_hash=calibration_hash)
             work_path = (
                 work_dir
                 / f"page_{page_no:04d}_{revision[:12]}_{uuid.uuid4().hex[:8]}.jpg"
@@ -363,7 +370,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 or any(flag.startswith("rotated:") for flag in flags)
             )
             if project["auto_rotate"] and not already_rotated:
-                angle = detect_rotation(image)
+                angle = detect_rotation(image, language=project["ocr_language"])
                 if angle:
                     image = apply_rotation(image, angle)
                     flags.append(f"rotated:{angle}")
@@ -478,9 +485,8 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 "reason": "disabled_in_settings",
                 "metrics": {},
             }
-            if project["smart_dewarp"] and (
-                "page_rectified" in flags or "page_warped" in flags
-            ):
+            use_curl = curl_enabled(project, page)
+            if use_curl and ("page_rectified" in flags or "page_warped" in flags):
                 try:
                     correction = smart_dewarp_page(
                         image, project["ocr_language"] or "deu"
@@ -492,6 +498,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     }
                     if correction.status == "accepted":
                         save_jpeg(image, before_dewarp, dpi_meta)
+                        report["before_hash"] = file_hash(before_dewarp)
                         image = correction.image
                         flags.append("smart_dewarped")
                     elif correction.status == "review":
@@ -512,7 +519,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                     ctx.log(
                         f"Page {page_no}: automatic curl check unavailable; keeping page ({exc})"
                     )
-            elif project["smart_dewarp"]:
+            elif use_curl:
                 report = {
                     "status": "skipped",
                     "reason": "page_geometry_uncertain",

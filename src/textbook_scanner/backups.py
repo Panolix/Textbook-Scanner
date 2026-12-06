@@ -152,13 +152,13 @@ def restore_project(stream) -> int:
         staging = Path(directory) / "book"
         staging.mkdir()
         entries = archive.infolist()
-        names = set()
+        names = {}
         total = 0
         for entry in entries:
             name = safe_name(entry.filename)
             if name in names or stat.S_ISLNK(entry.external_attr >> 16):
                 raise ValueError("Backup contains duplicate paths or symbolic links")
-            names.add(name)
+            names[name] = entry
             total += entry.file_size
             if entry.file_size > max(1, entry.compress_size) * 500:
                 raise ValueError("Backup compression ratio is unsafe")
@@ -167,13 +167,10 @@ def restore_project(stream) -> int:
             or total * 1.1 > shutil.disk_usage(settings.PROJECTS_DIR).free
         ):
             raise ValueError("Backup is too large or there is insufficient disk space")
-        if (
-            "project.json" not in names
-            or archive.getinfo("project.json").file_size > 8 * 1024**2
-        ):
+        if "project.json" not in names or names["project.json"].file_size > 8 * 1024**2:
             raise ValueError("Backup has no supported project manifest")
         try:
-            manifest = json.loads(archive.read("project.json"))
+            manifest = json.loads(archive.read(names["project.json"]))
             if manifest["schema_version"] != 1:
                 raise ValueError("Backup manifest version is not supported")
             project, pages, files = (
@@ -187,14 +184,24 @@ def restore_project(stream) -> int:
                 or len(pages) > 20000
             ):
                 raise ValueError("Backup manifest is invalid")
+            extracted = 0
             for name, expected in files.items():
                 name = safe_name(name)
                 if name == "project.json" or name not in names:
                     raise ValueError("Backup is missing a declared project file")
                 destination = staging / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(name) as source, destination.open("wb") as target:
-                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                entry = names[name]
+                size = 0
+                with archive.open(entry) as source, destination.open("wb") as target:
+                    while chunk := source.read(1024 * 1024):
+                        size += len(chunk)
+                        extracted += len(chunk)
+                        if size > entry.file_size or extracted > MAX_BACKUP_BYTES:
+                            raise ValueError("Backup exceeds its extraction size limit")
+                        target.write(chunk)
+                if size != entry.file_size:
+                    raise ValueError("Backup file size does not match its ZIP entry")
                 if file_hash(destination) != expected:
                     raise ValueError(f"Backup checksum failed: {name}")
             for row in [project, *pages]:
@@ -258,6 +265,11 @@ def restore_project(stream) -> int:
                 for key in ("page_width_mm", "page_height_mm")
             ):
                 raise ValueError("Backup custom page dimensions are invalid")
+            first_printed = project.get("first_printed_page")
+            if first_printed is not None and (
+                type(first_printed) is not int or not 1 <= first_printed <= 999999
+            ):
+                raise ValueError("Backup first printed page number is invalid")
             for page in pages:
                 sha = page.get("original_hash", "")
                 if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -276,6 +288,8 @@ def restore_project(stream) -> int:
                     270,
                 ) or page.get("side", "single") not in ("single", "left", "right"):
                     raise ValueError("Backup page orientation is invalid")
+                if page.get("curl_override", "inherit") not in ("inherit", "on", "off"):
+                    raise ValueError("Backup page curl setting is invalid")
                 if page.get("crop_override"):
                     crop = json.loads(page["crop_override"])
                     if (

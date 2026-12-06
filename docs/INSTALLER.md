@@ -1,17 +1,20 @@
 # Windows installer and release assets
 
-Release **v0.2.1** provides:
+Release **v0.2.2** provides:
 
-- `TextbookScanner-0.2.1-Setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-0.2.1-Windows-x64.zip`: portable app and installation/release notes.
+- `TextbookScanner-0.2.2-Setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-0.2.2-Windows-x64.zip`: portable app and installation/release notes.
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The app payload is the tested 240,975,714-byte single-file exe:
-`ade670d008ddcfe0a9bc551df25983e3d8461e298e4bbe453de51ca64c9ea5b5`.
-Installer SHA-256:
-`bcc576bddb5db8a0146f689cc523f6e48cdc7ea325d9eec5d4bd73d44aacd38a`;
+The locally built and packaged-tested app payload is the 240,988,245-byte
+single-file exe:
+`8c2a2e5a2e255dd07484062db7ec2214fdf7e9f34f3aec59bebe037ea169e6f3`.
+Local installer SHA-256:
+`02763f2b6b261158f232a61f9a8954034acb11d31ddf0e1741bf11648eb8fd10`;
 portable ZIP SHA-256:
-`c8cb3dfa34f108d4d2a017013f64f3bb2644df4f592dd56c78a70861091a5936`.
+`60e881936b49fef2d173986f26634c7629c8f2c45f736dcb13c191acdc4b6a71`.
+The tagged CI build uses its own payload hash and publishes the authoritative
+checksums in `SHA256SUMS.txt`.
 No user book photos, models copied from a user project, or application database
 are added by the installer/ZIP packaging step.
 
@@ -97,25 +100,26 @@ verified locally rather than on the hosted runner.
 
 ## Isolated installer test
 
-The release installer was tested with the prior portable app payload present.
-Install, repeated same-folder upgrade, native installed-app startup and uninstall
-all passed; seeded database/original-photo markers remained intact. Production
-shortcuts were untouched. 0.2.1 setup SHA-256:
-`bcc576bddb5db8a0146f689cc523f6e48cdc7ea325d9eec5d4bd73d44aacd38a`.
-The 0.2.1 test used the 0.2.0 exe as the previous payload:
+The 0.2.2 installer passed an isolated install, same-folder upgrade and uninstall
+with seeded database/original-photo markers intact and production shortcuts
+untouched. Native installed-app startup was skipped locally; the same payload
+passed the native-window packaged regression before packaging. Local 0.2.2 setup
+SHA-256:
+`02763f2b6b261158f232a61f9a8954034acb11d31ddf0e1741bf11648eb8fd10`.
 
 ```powershell
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-0.2.1-Setup.exe' `
-  --previous-exe 'C:\Users\panag\AppData\Local\Temp\opencode\textbook-scanner-before-0.2.1-20261126\Textbook Scanner-0.2.0.exe'
+  --installer 'dist\release\TextbookScanner-0.2.2-Setup.exe' `
+  --skip-native
 ```
 
 The test uses a new approved temp folder and a unique test AppId. Production
 shortcuts are disabled in test mode. It seeds an existing SQLite database,
 state file and original-photo marker, runs install and same-folder upgrade,
-checks payload/data hashes, starts the installed native app, then uninstalls
-and checks that the migrated database and original markers are retained.
-`--previous-exe` can seed the prior portable exe for an actual payload upgrade.
+checks payload/data hashes, optionally starts the installed native app, then
+uninstalls and checks that the migrated database and original markers are
+retained. `--previous-exe` can seed the prior portable exe for an actual payload
+upgrade; the CI workflow runs its own silent installer smoke.
 
 The missing-WebView2 download branch is not tested by removing a user's shared
 Runtime. Registry detection and Microsoft signature checks remain in the setup.

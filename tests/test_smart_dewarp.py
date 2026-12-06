@@ -138,6 +138,21 @@ class SmartDewarpTests(unittest.TestCase):
             self.assertIsNone(readability_score(page()))
             engine.assert_not_called()
 
+    def test_unavailable_native_reference_is_scored_once_before_any_native_warp(self):
+        image = cv2.resize(page(True), (2000, 2800), interpolation=cv2.INTER_CUBIC)
+        native_calls = []
+
+        def score(candidate, *_):
+            if max(candidate.shape[:2]) <= 1600:
+                return PROFILE
+            native_calls.append(candidate is image)
+            return None
+
+        result = smart_dewarp_page(image, scorer=score)
+        self.assertIs(result.image, image)
+        self.assertEqual(result.reason, "full_resolution_guard_rejected_candidates")
+        self.assertEqual(native_calls, [True])
+
     def test_geometry_rejects_foldovers_even_with_small_displacement(self):
         field = np.zeros((100, 100, 2), np.float32)
         field[49, 20:80, 1] = 3

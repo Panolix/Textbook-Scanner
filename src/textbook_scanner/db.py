@@ -144,6 +144,7 @@ def init_db() -> None:
             "split_overrides": "TEXT NOT NULL DEFAULT '{}'",
             "raw_hash": "TEXT NOT NULL DEFAULT ''",
             "output_hash": "TEXT NOT NULL DEFAULT ''",
+            "first_printed_page": "INTEGER",
         }.items():
             if name not in columns:
                 conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {declaration}")
@@ -160,6 +161,7 @@ def init_db() -> None:
             "prep_revision": "TEXT NOT NULL DEFAULT ''",
             "work_hash": "TEXT NOT NULL DEFAULT ''",
             "expected_phrases": "TEXT NOT NULL DEFAULT '[]'",
+            "curl_override": "TEXT NOT NULL DEFAULT 'inherit'",
         }.items():
             if name not in page_columns:
                 conn.execute(f"ALTER TABLE pages ADD COLUMN {name} {declaration}")
@@ -262,6 +264,7 @@ def update_project(project_id: int, **fields: Any) -> None:
         "split_overrides",
         "raw_hash",
         "output_hash",
+        "first_printed_page",
     }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
@@ -380,6 +383,7 @@ def update_page(page_id: int, **fields: Any) -> None:
         "prep_revision",
         "work_hash",
         "expected_phrases",
+        "curl_override",
     }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:

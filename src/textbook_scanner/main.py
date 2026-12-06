@@ -34,8 +34,11 @@ from .pipeline.prepare import ensure_import
 from .pipeline.preprocess import preprocess_project
 from .provenance import (
     checkpoint,
+    curl_enabled,
     dewarp_paths,
     import_config,
+    ocr_comparison_key,
+    output_pages,
     parse_json,
     read_json,
     save_manifest,
@@ -260,6 +263,14 @@ def project_detail(request: Request, project_id: int):
     report_runtime = (
         report_data.get("runtime") if isinstance(report_data, dict) else None
     )
+    ocr_checks = published_ocr_checks(project, report_data)
+    comparison = read_json(out_dir / "ocr-comparison.json")
+    comparison_current = (
+        isinstance(comparison, dict)
+        and project["status"] in ("done", "needs_ocr", "pdf_built")
+        and comparison.get("comparison_key")
+        == ocr_comparison_key(project, output_pages(project, pages))
+    )
     return templates.TemplateResponse(
         request,
         "project.html",
@@ -276,17 +287,23 @@ def project_detail(request: Request, project_id: int):
             "stale_output": project["status"] != "done"
             or not project["ocr_revision"]
             or report_runtime != runtime_versions(),
-            "comparison": read_json(out_dir / "ocr-comparison.json"),
+            "comparison": comparison
+            if isinstance(comparison, dict)
+            and isinstance(comparison.get("engines"), dict)
+            else None,
+            "comparison_current": comparison_current,
+            "ocr_checks": ocr_checks,
             "included_count": sum(not p["excluded"] for p in pages),
             "flagged_count": sum(
-                not p["approved"]
-                and not p["excluded"]
+                not p["excluded"]
                 and (
-                    p["status"] == "error"
-                    or bool(
-                        re.search(
-                            r"low_|error|failed|mismatch|review|unavailable|pending",
-                            p["flags"],
+                    ocr_checks.get(p["page_no"], {}).get("warning")
+                    in ("no_text", "low_text")
+                    or (
+                        not p["approved"]
+                        and (
+                            p["status"] == "error"
+                            or templates.env.tests["attention"](p["flags"])
                         )
                     )
                 )
@@ -318,6 +335,7 @@ def save_settings(
     dpi: int = Form(300),
     ocr_engine: str = Form("auto"),
     ocr_language: str = Form("deu"),
+    first_printed_page: str | None = Form(None),
     auto_wb: str = Form(""),
     auto_rotate: str = Form(""),
     smart_crop: str = Form(""),
@@ -362,6 +380,14 @@ def save_settings(
             return redirect_project(
                 project_id, "That flat-field page does not exist", "error"
             )
+    printed = project["first_printed_page"]
+    if first_printed_page is not None:
+        value = first_printed_page.strip()
+        if value and (not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1):
+            return redirect_project(
+                project_id, "First printed page must be between 1 and 999999", "error"
+            )
+        printed = int(value) if value else None
     db.update_project(
         project_id,
         source_dir=source_dir.strip(),
@@ -371,6 +397,7 @@ def save_settings(
         page_width_mm=width_mm,
         page_height_mm=height_mm,
         dpi=max(150, min(600, dpi)),
+        first_printed_page=printed,
         ocr_engine=ocr_engine
         if ocr_engine in ("auto", "tesseract", "rapidocr")
         else "auto",
@@ -398,12 +425,13 @@ def save_settings(
             project[key] != updated[key]
             for key in ("dpi", "auto_wb", "dewarp", "smart_dewarp", "flatfield_page")
         ) or (
-            project["smart_dewarp"]
+            any(curl_enabled(updated, page) for page in pages)
             and project["ocr_language"] != updated["ocr_language"]
         ):
             db.update_project(project_id, status="needs_preprocess")
         elif any(
-            project[key] != updated[key] for key in ("ocr_engine", "ocr_language")
+            project[key] != updated[key]
+            for key in ("ocr_engine", "ocr_language", "first_printed_page")
         ):
             db.update_project(project_id, status="needs_ocr")
     if start_import == "1":
@@ -639,7 +667,33 @@ def pages_partial(request: Request, project_id: int):
     return templates.TemplateResponse(
         request,
         "partials/pages.html",
-        {"project": project, "pages": db.list_pages(project_id)},
+        {
+            "project": project,
+            "pages": db.list_pages(project_id),
+            "ocr_checks": published_ocr_checks(project),
+        },
+    )
+
+
+def published_ocr_checks(project, report=None) -> dict:
+    if project["status"] != "done" or not project["ocr_revision"]:
+        return {}
+    if report is None:
+        report = read_json(Path(project["root_dir"]) / "out/report.json")
+    if (
+        not isinstance(report, dict)
+        or report.get("ocr_revision") != project["ocr_revision"]
+    ):
+        return {}
+    pages = report.get("pages")
+    return (
+        {
+            page["page_no"]: page
+            for page in pages
+            if isinstance(page, dict) and type(page.get("page_no")) is int
+        }
+        if isinstance(pages, list)
+        else {}
     )
 
 
@@ -652,6 +706,7 @@ class PageEdit(BaseModel):
     move: Literal["up", "down"] | None = None
     split: float | None = None
     expected_phrases: list[str] | None = None
+    curl: Literal["inherit", "on", "off"] | None = None
     reset: StrictBool = False
 
 
@@ -661,7 +716,8 @@ def page_metadata(project_id: int, page_no: int):
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found")
     base = f"/projects/{project_id}/page/{page_no}"
-    root = Path(db.get_project(project_id)["root_dir"])
+    project = db.get_project(project_id)
+    root = Path(project["root_dir"])
     before, report_file = dewarp_paths(root, page)
     report = read_json(report_file) if report_file.is_file() else None
     crop = parse_json(page["crop_override"], [0, 0, 1, 1])
@@ -680,6 +736,8 @@ def page_metadata(project_id: int, page_no: int):
         "rotation": page["rotation_override"],
         "crop": crop,
         "expected_phrases": phrases,
+        "curl": page["curl_override"],
+        "ocr_check": published_ocr_checks(project).get(page_no, {}),
         "side": page["side"],
         "dewarp": report,
         "images": {
@@ -706,6 +764,9 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
             status = None
             if edit.rotation is not None or edit.reset:
                 updates["rotation_override"] = edit.rotation or 0
+                status = "needs_preprocess"
+            if edit.curl is not None and edit.curl != page["curl_override"]:
+                updates["curl_override"] = edit.curl
                 status = "needs_preprocess"
             if "crop" in edit.model_fields_set or edit.reset:
                 crop = edit.crop

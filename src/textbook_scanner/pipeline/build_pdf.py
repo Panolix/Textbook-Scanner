@@ -17,9 +17,36 @@ from ..provenance import (
     pdf_key,
     prep_key,
     project_for_job,
+    reference_hash,
+    reference_path,
     require_current_import,
     save_manifest_safe,
 )
+
+
+def write_image_pdf(destination: Path, project, images) -> None:
+    long_mm = settings.page_long_edge_mm(
+        project["page_size"], project["page_width_mm"], project["page_height_mm"]
+    )
+
+    def page_layout(width_px, height_px, dpi):
+        # JPEG JFIF rounds DPI to integers; preserve the physical long edge.
+        scale = img2pdf.mm_to_pt(long_mm) / max(width_px, height_px)
+        width, height = width_px * scale, height_px * scale
+        return width, height, width, height
+
+    with destination.open("wb") as stream:
+        img2pdf.convert(
+            [str(image) for image in images],
+            outputstream=stream,
+            title=project["title"],
+            author=project["author"],
+            subject="Digitized textbook",
+            keywords="textbook, scan, OCR",
+            creator="Textbook Scanner",
+            producer="Textbook Scanner",
+            layout_fun=page_layout,
+        )
 
 
 def build_pdf(project_id: int, ctx: JobContext) -> None:
@@ -28,9 +55,11 @@ def build_pdf(project_id: int, ctx: JobContext) -> None:
         raise RuntimeError("Project not found")
     require_current_import(project)
     checkpoint(ctx)
-    pages = output_pages(project)
+    imported = db.list_pages(project_id)
+    pages = output_pages(project, imported)
     if not pages:
         raise RuntimeError("No preprocessed pages yet. Run preprocessing first.")
+    calibration_hash = reference_hash(reference_path(project, imported))
     failed = [
         str(page["page_no"])
         for page in pages
@@ -38,7 +67,8 @@ def build_pdf(project_id: int, ctx: JobContext) -> None:
         or not page["work_path"]
         or not Path(page["work_path"]).is_file()
         or not Path(page["source_path"]).is_file()
-        or page["prep_revision"] != prep_key(project, page)
+        or page["prep_revision"]
+        != prep_key(project, page, calibration_hash=calibration_hash)
         or page["work_hash"] != file_hash(Path(page["work_path"]))
     ]
     if failed:
@@ -60,31 +90,9 @@ def build_pdf(project_id: int, ctx: JobContext) -> None:
             ctx.progress(100, "Reused validated image-only PDF")
             return
     ctx.progress(10, f"Assembling {len(pages)} page(s)")
-    long_mm = settings.page_long_edge_mm(
-        project["page_size"], project["page_width_mm"], project["page_height_mm"]
-    )
-
-    def page_layout(width_px, height_px, dpi):
-        # JPEG JFIF rounds DPI to integers. Set the physical scale directly so
-        # low-resolution pages and custom formats retain truthful dimensions.
-        scale = img2pdf.mm_to_pt(long_mm) / max(width_px, height_px)
-        width_pt, height_pt = width_px * scale, height_px * scale
-        return width_pt, height_pt, width_pt, height_pt
-
     temporary = output.with_name(f".book_raw-{uuid.uuid4().hex}.pdf")
     try:
-        with temporary.open("wb") as fh:
-            img2pdf.convert(
-                [str(path["work_path"]) for path in pages],
-                outputstream=fh,
-                title=project["title"],
-                author=project["author"],
-                subject="Digitized textbook",
-                keywords="textbook, scan, OCR",
-                creator="Textbook Scanner",
-                producer="Textbook Scanner",
-                layout_fun=page_layout,
-            )
+        write_image_pdf(temporary, project, (page["work_path"] for page in pages))
         if len(PdfReader(temporary).pages) != len(pages):
             raise RuntimeError("PDF page count does not match the complete book")
         checkpoint(ctx)

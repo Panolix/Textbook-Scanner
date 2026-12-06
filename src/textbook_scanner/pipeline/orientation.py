@@ -2,7 +2,7 @@
 
 Tesseract OSD is fast but can return "0" with low confidence on a double-page
 spread. In that case, OCR all four rotations at low resolution and pick the one
-with the most confident German text.
+with the most confident text in the available project language.
 """
 
 from __future__ import annotations
@@ -30,8 +30,10 @@ def _rotate(image: np.ndarray, angle: int) -> np.ndarray:
     return image
 
 
-def _score_rotation(image: np.ndarray, angle: int, temp_dir: Path) -> float:
-    """OCR a rotation and score it by confident German words."""
+def _score_rotation(
+    image: np.ndarray, angle: int, temp_dir: Path, language: str
+) -> float:
+    """OCR a rotation and score it by confident words."""
     tesseract = settings.find_tesseract()
     if not tesseract:
         return 0.0
@@ -45,7 +47,7 @@ def _score_rotation(image: np.ndarray, angle: int, temp_dir: Path) -> float:
                 str(sample_path),
                 "stdout",
                 "-l",
-                "deu",
+                language,
                 "--psm",
                 "3",
                 "tsv",
@@ -91,18 +93,22 @@ def _downscaled(image: np.ndarray, longest: int = 1800) -> np.ndarray:
     )
 
 
-def detect_rotation(image: np.ndarray, *, detailed: bool = False):
+def detect_rotation(
+    image: np.ndarray, *, detailed: bool = False, language: str = "deu"
+):
     """Return the clockwise correction angle (0, 90, 180 or 270)."""
     if not settings.find_tesseract():
         return {"angle": 0, "status": "unavailable"} if detailed else 0
     directory = settings.DATA_DIR / "tmp"
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="orientation-", dir=directory) as temporary:
-        angle, status = _detect_rotation(image, Path(temporary))
+        angle, status = _detect_rotation(image, Path(temporary), language)
     return {"angle": angle, "status": status} if detailed else angle
 
 
-def _detect_rotation(image: np.ndarray, temp_dir: Path) -> tuple[int, str]:
+def _detect_rotation(
+    image: np.ndarray, temp_dir: Path, language: str
+) -> tuple[int, str]:
     tesseract = settings.find_tesseract()
     if not tesseract:
         return 0, "unavailable"
@@ -132,8 +138,18 @@ def _detect_rotation(image: np.ndarray, temp_dir: Path) -> tuple[int, str]:
             if angle in (90, 180, 270) and confidence >= 2.0:
                 return angle, "checked"
         # OSD was unsure (or said 0 with low confidence): score OCR rotations.
+        available = set(settings.tesseract_languages())
+        choices = [part for part in language.split("+") if part in available]
+        if not choices:
+            fallback = next(
+                (part for part in ("deu", "eng") if part in available), None
+            )
+            if fallback is None:
+                return 0, "review"
+            choices = [fallback]
+        fallback_language = "+".join(choices)
         scores = {
-            candidate: _score_rotation(sample, candidate, temp_dir)
+            candidate: _score_rotation(sample, candidate, temp_dir, fallback_language)
             for candidate in (0, 90, 180, 270)
         }
         best_angle, best_score = max(scores.items(), key=lambda item: item[1])

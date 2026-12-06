@@ -38,6 +38,19 @@ def _session() -> ort.InferenceSession:
     return _SESSION
 
 
+def _interpolate_grid(grid: np.ndarray, width: int, height: int) -> np.ndarray:
+    # Model grid nodes span the first and last pixel centers, matching UVDoc's
+    # align_corners=True interpolation. A neutral grid must remain neutral.
+    rows = np.linspace(0, grid.shape[0] - 1, height, dtype=np.float32)
+    cols = np.linspace(0, grid.shape[1] - 1, width, dtype=np.float32)
+    top = np.minimum(rows.astype(int), grid.shape[0] - 2)
+    left = np.minimum(cols.astype(int), grid.shape[1] - 2)
+    y = (rows - top).astype(np.float32)[:, None, None]
+    x = (cols - left).astype(np.float32)[None, :, None]
+    vertical = grid[top] * (1 - y) + grid[top + 1] * y
+    return vertical[:, left] * (1 - x) + vertical[:, left + 1] * x
+
+
 def dewarp_page(image: np.ndarray) -> np.ndarray:
     """Return a flattened version of a photographed page."""
     height, width = image.shape[:2]
@@ -48,7 +61,7 @@ def dewarp_page(image: np.ndarray) -> np.ndarray:
     session = _session()
     result = session.run(None, {session.get_inputs()[0].name: blob})[0]
     grid = np.transpose(result[0], (1, 2, 0))
-    grid = cv2.resize(grid, (width, height), interpolation=cv2.INTER_LINEAR)
+    grid = _interpolate_grid(grid, width, height)
     map_x = ((grid[..., 0] + 1.0) / 2.0) * (width - 1)
     map_y = ((grid[..., 1] + 1.0) / 2.0) * (height - 1)
     return cv2.remap(

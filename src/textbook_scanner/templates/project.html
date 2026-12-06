@@ -102,7 +102,7 @@
           <p class="hint">
             Smart crop finds the paper edges and straightens single pages. Splitting spreads also finds the fold — with or without a book cradle.
             Auto WB is used only when no white-sheet reference is added.
-            Automatic curl correction checks straightness and word retention, keeping the existing page when unsure. Experimental UVDoc is skipped once perspective is corrected.
+            Automatic curl correction checks straightness and word retention. Turn it off for a faster pass, or set it for individual pages in Review pages. Experimental UVDoc is skipped once perspective is corrected.
           </p>
         </fieldset>
 
@@ -110,7 +110,7 @@
           <label class="field">
             <span class="field-label">OCR engine</span>
             <select name="ocr_engine">
-              <option value="auto" {% if project['ocr_engine'] == 'auto' %}selected{% endif %}>Auto (RapidOCR, else Tesseract)</option>
+              <option value="auto" {% if project['ocr_engine'] == 'auto' %}selected{% endif %}>Auto (uses OCR comparison when current)</option>
               <option value="rapidocr" {% if project['ocr_engine'] == 'rapidocr' %}selected{% endif %}>RapidOCR — neural text detection</option>
               <option value="tesseract" {% if project['ocr_engine'] == 'tesseract' %}selected{% endif %}>Tesseract — German prose</option>
             </select>
@@ -128,6 +128,11 @@
           The engines handle layouts differently and can miss different text. Compare a few pages; both preserve the visible page images.
           Old Fraktur needs a separate model.
         </p>
+        <label class="field">
+          <span class="field-label">Printed number on imported page 1</span>
+          <input type="number" name="first_printed_page" min="1" max="999999" step="1" value="{{ project['first_printed_page'] or '' }}" aria-describedby="printed-page-hint">
+        </label>
+        <p class="hint" id="printed-page-hint">Optional PDF navigation labels. The numbers stay with their imported pages when you move or exclude them.</p>
 
         <div class="form-actions">
           <button class="btn" type="submit">Save settings</button>
@@ -297,7 +302,11 @@
             <button class="btn" type="button" data-use-engine="{{ engine }}" data-project-id="{{ project['id'] }}">Use {{ engine }}</button>
           {% else %}<p class="hint">{{ engine }}: {{ result.get('error', 'Unavailable') }}</p>{% endif %}
         {% endfor %}
-        {% if comparison.get('recommended_engine') %}<p class="hint">{{ comparison['recommended_engine'] }} retained more of the supplied expected phrases on this sample; this is not an overall accuracy ranking.</p>{% endif %}
+        {% if not comparison_current %}
+          <p class="hint">This is an earlier comparison. Run Compare OCR again to update Auto.</p>
+        {% elif comparison.get('recommended_engine') %}
+          <p class="hint">Auto uses {{ comparison['recommended_engine'] }} because it retained more of the supplied phrases on this sample.</p>
+        {% endif %}
       {% endif %}
     </section>
 

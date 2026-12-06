@@ -82,12 +82,16 @@
     };
     const explanations = data.flags.filter(flag => descriptions[flag]).map(flag => descriptions[flag]);
     if (data.dewarp?.status === 'review') explanations.push(data.dewarp.reason.replaceAll('_', ' '));
+    if (data.ocr_check?.warning === 'no_text') explanations.push('No searchable text was found. Check whether this page is picture-only.');
+    if (data.ocr_check?.warning === 'low_text') explanations.push('OCR found much less text than on most pages. Check for missed passages.');
+    if (data.ocr_check?.used_before_curl) explanations.push('The published PDF uses the image before curl correction because it retained the expected phrases.');
     reason.textContent = explanations.join(' ') || 'No unresolved image-quality warning. Inspect the text and margins before approving.';
     const crop = data.crop || [0, 0, 1, 1];
     ['left', 'top', 'right', 'bottom'].forEach((key, index) => {
       document.getElementById(`crop-${key}`).value = Math.round(crop[index] * 1000) / 10;
     });
     document.getElementById('expected-phrases').value = data.expected_phrases.join('\n');
+    document.getElementById('page-curl').value = data.curl;
     document.getElementById('split-controls').classList.toggle('hidden', data.side === 'single');
     document.querySelector('[data-review-edit="exclude"]').textContent = data.excluded ? 'Include in PDF' : 'Exclude from PDF';
     sourceSelect.querySelector('[value="before"]').disabled = !data.images.before;
@@ -119,6 +123,7 @@
       if (token !== viewToken || !modal.open) return;
       fillInspector(data);
       if (data.status !== 'preprocessed') sourceSelect.value = 'source';
+      else if (data.ocr_check?.used_before_curl && data.images.before) sourceSelect.value = 'before';
       setSource();
       feedback.textContent = busy ? 'A job is running; previews are read-only until it finishes.' : 'Original photos are always kept. Saved edits apply on the next Process book run.';
     } catch (error) {
@@ -175,6 +180,7 @@
     if (action === 'crop') payload = {crop: ['left','top','right','bottom'].map(key => Number(document.getElementById(`crop-${key}`).value) / 100)};
     if (action === 'split') payload = {split: Number(document.getElementById('split-position').value) / 100};
     if (action === 'phrases') payload = {expected_phrases: document.getElementById('expected-phrases').value.split('\n').filter(text => text.trim())};
+    if (action === 'curl') payload = {curl: document.getElementById('page-curl').value};
     const card = currentCard;
     const token = viewToken;
     changing = true;
@@ -183,7 +189,7 @@
       const data = await responseJSON(await fetch(`/api/projects/${card.dataset.projectId}/pages/${card.dataset.pageNo}`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
       }));
-      card.dataset.attention = String(!data.approved && !data.excluded && data.flags.some(flag => warnings.test(flag)));
+      card.dataset.attention = String(!data.excluded && (Boolean(data.ocr_check?.warning) || (!data.approved && data.flags.some(flag => warnings.test(flag)))));
       card.dataset.excluded = String(data.excluded);
       card.classList.toggle('is-excluded', data.excluded);
       const meta = card.querySelector('.page-meta');

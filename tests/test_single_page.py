@@ -243,6 +243,24 @@ class SinglePageTests(unittest.TestCase):
         self.assertIn("low_edge_confidence", second["flags"])
         self.assertNotIn("fixed_template", second["flags"])
 
+    def test_original_jpeg_passthrough_keeps_bytes_and_records_upright_dimensions(self):
+        (self.camera / "single.png").unlink()
+        photo = self.camera / "single.jpg"
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (800, 600), "white").save(photo, exif=exif)
+        pid = self.make_book(size="auto")
+        db.update_project(pid, smart_crop=0)
+        import_images(pid, QuietContext())
+        page = db.list_pages(pid)[0]
+        db.update_page(
+            page["id"], width=800, height=600
+        )  # Previously imported dimensions.
+        import_images(pid, QuietContext())
+        page = db.list_pages(pid)[0]
+        self.assertEqual((page["width"], page["height"]), (600, 800))
+        self.assertEqual(Path(page["source_path"]).read_bytes(), photo.read_bytes())
+
     def test_legacy_raw_single_page_is_reprocessed_without_reimport(self):
         pid = self.make_book()
         import_images(pid, QuietContext())

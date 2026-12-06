@@ -177,6 +177,67 @@ class ReliabilityTests(unittest.TestCase):
         )
         self.assertEqual(len(db.list_pages(self.pid)), 2)
 
+    def test_ocr_retries_only_the_affected_page_and_keeps_printed_labels(self):
+        from fpdf import FPDF
+        from pypdf import PdfReader
+        from textbook_scanner.provenance import dewarp_paths, file_hash, write_json
+
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        first, second = db.list_pages(self.pid)
+        db.update_project(self.pid, first_printed_page=10)
+        db.reorder_pages(self.pid, [second["id"], first["id"]])
+        before, report = dewarp_paths(self.book, second)
+        before.write_bytes(Path(second["work_path"]).read_bytes())
+        write_json(report, {"status": "accepted", "before_hash": file_hash(before)})
+        db.update_page(
+            second["id"], flags="smart_dewarped", expected_phrases='["search phrase"]'
+        )
+        build_pdf(self.pid, self.ctx)
+        calls = []
+
+        def engine(source, destination, sidecar, *_):
+            count = len(PdfReader(source).pages)
+            calls.append(count)
+            pdf = FPDF()
+            pdf.set_font("Helvetica", size=12)
+            for index in range(count):
+                pdf.add_page()
+                if count == 1:
+                    pdf.text(20, 20, "search phrase")
+                elif index == 0:
+                    pdf.text(20, 20, "wrong phrase")
+            pdf.output(destination)
+
+        with patch("textbook_scanner.pipeline.ocr.ocr_document", side_effect=engine):
+            run_ocr(self.pid, self.ctx)
+        self.assertEqual(calls, [2, 1])
+        searchable = PdfReader(self.book / "out/book.pdf")
+        self.assertEqual(searchable.page_labels, ["11", "10"])
+        self.assertIn("search phrase", searchable.pages[0].extract_text())
+        self.assertEqual(searchable.pages[1].extract_text(), "")
+        report = json.loads((self.book / "out/report.json").read_text(encoding="utf-8"))
+        self.assertTrue(report["pages"][0]["used_before_curl"])
+        self.assertEqual(report["pages"][1]["warning"], "no_text")
+        self.assertIn(
+            "No searchable text", self.client.get(f"/projects/{self.pid}").text
+        )
+
+    def test_legacy_flatfield_reference_is_part_of_the_work_revision(self):
+        db.update_project(self.pid, flatfield_page=1)
+        self.ctx.cache = True
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        old_page = db.get_page(self.pid, 2)
+        Image.new("RGB", (600, 800), (220, 220, 220)).save(self.camera / "1.jpg")
+        import_images(self.pid, self.ctx)
+        with self.assertRaisesRegex(RuntimeError, "Reprocess page"):
+            build_pdf(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        self.assertNotEqual(
+            db.get_page(self.pid, 2)["prep_revision"], old_page["prep_revision"]
+        )
+
     def test_portable_install_reports_unavailable_orientation_instead_of_checked(self):
         db.update_project(self.pid, auto_rotate=1, split_spreads=1)
         with patch("textbook_scanner.settings.find_tesseract", return_value=None):

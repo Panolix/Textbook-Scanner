@@ -2,6 +2,11 @@
 
 import re
 import unicodedata
+from statistics import median
+
+
+_WRAPPED_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\r?\n[ \t]*(?=[^\W\d_])")
+_BETWEEN_LETTERS = re.compile(r"(?<=[^\W\d_])(?=[^\W\d_])")
 
 
 def normalize(text: str) -> str:
@@ -9,11 +14,16 @@ def normalize(text: str) -> str:
 
 
 def phrase_check(text: str, phrases: list[str]) -> dict:
-    normalized = normalize(text)
-    matches = [
-        re.search(r"(?<!\w)" + re.escape(normalize(phrase)) + r"(?!\w)", normalized)
-        for phrase in phrases
-    ]
+    # A printed wrap can stand for a real hyphen or an unbroken word. Mark it
+    # without changing the text layer or losing the match's position in the page.
+    normalized = normalize(_WRAPPED_HYPHEN.sub("\x00", text.replace("\x00", " ")))
+    matches = []
+    for phrase in phrases:
+        pattern = re.escape(normalize(phrase))
+        pattern = _BETWEEN_LETTERS.sub("\x00?", pattern).replace(r"\-", "[-\x00]")
+        matches.append(
+            re.search(r"(?<![\w\x00])" + pattern + r"(?![\w\x00])", normalized)
+        )
     positions = [match.start() if match else -1 for match in matches]
     missing = [phrase for phrase, position in zip(phrases, positions) if position < 0]
     return {
@@ -26,6 +36,16 @@ def phrase_check(text: str, phrases: list[str]) -> dict:
         if not missing and phrases
         else None,
     }
+
+
+def ocr_page_warnings(texts: list[str]) -> list[str | None]:
+    counts = [sum(not char.isspace() for char in text) for text in texts]
+    nonblank = [count for count in counts if count]
+    low_threshold = median(nonblank) * 0.15 if len(nonblank) >= 4 else 0
+    return [
+        "no_text" if not count else "low_text" if count < low_threshold else None
+        for count in counts
+    ]
 
 
 def edit_distance(a, b) -> int:

@@ -19,3 +19,16 @@ class QualityTests(unittest.TestCase):
 
     def test_absent_ground_truth_is_not_an_accuracy_score(self):
         self.assertIsNone(phrase_check("some text", [])["phrase_recall"])
+
+    def test_line_wraps_can_join_words_without_erasing_literal_hyphens(self):
+        result = phrase_check(
+            "Familien-\nmitglieder und Nord-\nSüd sowie Vor- und Nachteile",
+            ["Familienmitglieder", "Nord-Süd", "Vornachteile", "mitglieder"],
+        )
+        self.assertEqual(result["missing_phrases"], ["Vornachteile", "mitglieder"])
+        self.assertTrue(
+            phrase_check(
+                "Familien-\nmitglieder und Nord-\nSüd",
+                ["Familienmitglieder", "Nord-Süd"],
+            )["expected_order_retained"]
+        )

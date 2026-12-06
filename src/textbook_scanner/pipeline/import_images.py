@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import shutil
@@ -76,6 +75,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         and source.is_dir()
         and not getattr(ctx, "use_archived", False)
     )
+    verified_originals = {}
     if available:
         required = (
             sum(p.stat().st_size for p in source.iterdir() if p.is_file()) * 3
@@ -99,20 +99,25 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             raise RuntimeError(f"Source folder does not exist: {source}")
         ctx.log("Camera folder unavailable; rebuilding from archived originals")
         for item in catalog:
-            if file_hash(book / item["path"]) != item["sha256"]:
+            path = book / item["path"]
+            digest = file_hash(path)
+            if digest != item["sha256"]:
                 raise RuntimeError(
                     "An archived camera original has changed; restore it from backup"
                 )
+            verified_originals[path] = digest
     catalog, archives, archive_names = [], [], {}
+    archive_hashes = {}
     for path in candidates:
         checkpoint(ctx)
-        sha = file_hash(path)
+        sha = verified_originals.get(path) or file_hash(path)
         if sha == project["flatfield_hash"]:
+            ctx.log(f"{path.name}: white-sheet reference, not imported as a book page")
             continue
         archived = book / "originals" / sha / Path(names[str(path)]).name
         archived.parent.mkdir(parents=True, exist_ok=True)
         if archived.exists():
-            if file_hash(archived) != sha:
+            if (verified_originals.get(archived) or file_hash(archived)) != sha:
                 raise RuntimeError(f"Archived original is damaged: {names[str(path)]}")
         else:
             temporary = archived.with_suffix(".tmp")
@@ -125,6 +130,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 temporary.unlink(missing_ok=True)
         archives.append(archived)
         archive_names[str(archived)] = names[str(path)]
+        archive_hashes[archived] = sha
         catalog.append(
             dict(
                 name=names[str(path)],
@@ -137,7 +143,15 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         (generation / name).mkdir(parents=True, exist_ok=True)
     records = []
     try:
-        _generate_images(project_id, ctx, generation, records, archives, archive_names)
+        _generate_images(
+            project_id,
+            ctx,
+            generation,
+            records,
+            archives,
+            archive_names,
+            archive_hashes,
+        )
         previous = {
             (p["original_hash"], p["source_name"], p["side"]): p
             for p in db.list_pages(project_id)
@@ -157,6 +171,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                     "excluded",
                     "sort_order",
                     "expected_phrases",
+                    "curl_override",
                 ):
                     record[key] = old[key]
                 if (
@@ -172,10 +187,10 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                         "status",
                         "approved",
                         "flags",
-                        "width",
-                        "height",
                     ):
                         record[key] = old[key]
+                    if old["status"] == "preprocessed" and old["work_path"]:
+                        record.update(width=old["width"], height=old["height"])
         checkpoint(ctx)
         db.replace_pages(
             project_id,
@@ -203,6 +218,7 @@ def _generate_images(
     records: list,
     all_files: list[Path],
     names: dict[str, str],
+    hashes: dict[Path, str],
 ) -> None:
     project = project_for_job(project_id, ctx)
     if project is None:
@@ -212,21 +228,6 @@ def _generate_images(
         key=lambda p: natural_key(Path(names[str(p)])),
     )
     raws = [p for p in all_files if p.suffix.lower() in settings.RAW_EXTS]
-    if project["flatfield_path"] and project["flatfield_hash"]:
-        book_images = []
-        for path in images:
-            with path.open("rb") as image_file:
-                is_reference = (
-                    hashlib.file_digest(image_file, "sha256").hexdigest()
-                    == project["flatfield_hash"]
-                )
-            if is_reference:
-                ctx.log(
-                    f"{path.name}: white-sheet reference, not imported as a book page"
-                )
-            else:
-                book_images.append(path)
-        images = book_images
     if not images:
         if raws:
             raise RuntimeError(
@@ -250,7 +251,7 @@ def _generate_images(
     for index, path in enumerate(images, start=1):
         checkpoint(ctx)
         source_name = names[str(path)]
-        original_hash = file_hash(path)
+        original_hash = hashes[path]
         ctx.progress(5 + int(70 * index / total), f"Importing {source_name}")
         if project["split_spreads"]:
             img = load_rgb(path)
@@ -261,7 +262,9 @@ def _generate_images(
             # Rotate the whole spread before splitting so the physical left
             # page stays first in reading order.
             if project["auto_rotate"]:
-                decision = detect_rotation(bgr, detailed=True)
+                decision = detect_rotation(
+                    bgr, detailed=True, language=project["ocr_language"]
+                )
                 angle = decision["angle"] if isinstance(decision, dict) else decision
                 status = decision["status"] if isinstance(decision, dict) else "checked"
                 flags.extend(["orientation_attempted", f"orientation_{status}"])
@@ -379,7 +382,9 @@ def _generate_images(
             rotation = 0
             flags = ["single_page"]
             if project["auto_rotate"]:
-                decision = detect_rotation(bgr, detailed=True)
+                decision = detect_rotation(
+                    bgr, detailed=True, language=project["ocr_language"]
+                )
                 rotation = decision["angle"] if isinstance(decision, dict) else decision
                 status = decision["status"] if isinstance(decision, dict) else "checked"
                 bgr = apply_rotation(bgr, rotation)
@@ -424,8 +429,7 @@ def _generate_images(
             save_geometry(destination, geometry)
             thumb = thumbs / f"page_{page_no:04d}.jpg"
             make_thumb(destination, thumb)
-            with Image.open(destination) as imported:
-                width, height = imported.size
+            height, width = bgr.shape[:2]
             records.append(
                 dict(
                     page_no=page_no,

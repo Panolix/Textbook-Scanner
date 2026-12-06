@@ -6,7 +6,8 @@
       {% set warn_flags = all_flags | select('attention') | list %}
       {% set info_flags = all_flags | reject('attention') | list %}
       {% set shown_flags = warn_flags + info_flags %}
-      <div class="page-card{% if page['excluded'] %} is-excluded{% endif %}" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-project-id="{{ project['id'] }}" data-page-no="{{ page['page_no'] }}" data-excluded="{{ 'true' if page['excluded'] else 'false' }}" data-attention="{{ 'true' if warn_flags and not page['approved'] and not page['excluded'] else 'false' }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
+      {% set ocr_warning = ocr_checks.get(page['page_no'], {}).get('warning') %}
+      <div class="page-card{% if page['excluded'] %} is-excluded{% endif %}" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-project-id="{{ project['id'] }}" data-page-no="{{ page['page_no'] }}" data-excluded="{{ 'true' if page['excluded'] else 'false' }}" data-attention="{{ 'true' if not page['excluded'] and (ocr_warning in ('no_text', 'low_text') or (warn_flags and not page['approved'])) else 'false' }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
         <div class="thumb-wrap">
           <img loading="lazy" src="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/thumb" alt="Page {{ page['page_no'] }}">
           <span class="page-no">{{ page['page_no'] }}</span>
@@ -15,6 +16,9 @@
           {% if page['excluded'] %}<span class="badge">Excluded</span>{% elif page['approved'] %}<span class="badge badge-done">Approved</span>{% endif %}
           {% if page['status'] != 'preprocessed' %}
             <span class="badge badge-{{ page['status'] }}">{{ page['status']|replace('_', ' ') }}</span>
+          {% endif %}
+          {% if ocr_warning in ('no_text', 'low_text') %}
+            <span class="flag flag-warn">{{ 'No searchable text' if ocr_warning == 'no_text' else 'Little searchable text' }}</span>
           {% endif %}
           {% if shown_flags %}
             <div class="page-flags" title="{{ page['flags'] }}">

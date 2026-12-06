@@ -11,14 +11,16 @@ from .. import db
 from ..jobs import StageContext, JobCancelled
 from ..provenance import (
     checkpoint,
+    ocr_comparison_key,
     output_pages,
+    read_json,
     write_json,
     project_for_job,
 )
 from ..qa import phrase_check
 from .preprocess import preprocess_project
 from .build_pdf import build_pdf
-from .ocr import ocr_document
+from .ocr import choose_engine, ocr_document
 from .prepare import ensure_import
 
 
@@ -49,6 +51,7 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
     root = Path(project["root_dir"])
     report = {
         "sample_pages": [p["page_no"] for _, p in samples],
+        "comparison_key": ocr_comparison_key(project, pages),
         "engines": {},
         "note": "Text length is not accuracy. Expected-phrase checks cover only supplied ground truth.",
     }
@@ -117,11 +120,17 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
     )
     checkpoint(ctx)
     write_json(root / "out/ocr-comparison.json", report)
+    published = read_json(root / "out/report.json", {})
+    engine_unchanged = project["ocr_engine"] != "auto" or (
+        isinstance(published, dict)
+        and published.get("engine") == choose_engine(project, pages)
+    )
     db.update_project(
         project_id,
         status="done"
         if old_status == "done"
         and old_raw_hash == db.get_project(project_id)["raw_hash"]
+        and engine_unchanged
         else "needs_ocr",
     )
     ctx.progress(100, "OCR comparison saved; the published book PDF was not replaced")

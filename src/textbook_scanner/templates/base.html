@@ -92,9 +92,20 @@
           </div>
         </details>
         <details class="advanced">
+          <summary>Curl correction for this page</summary>
+          <label class="field">Curl correction
+            <select id="page-curl">
+              <option value="inherit">Use book setting</option>
+              <option value="on">Check and correct if safe</option>
+              <option value="off">Skip curl correction</option>
+            </select>
+          </label>
+          <button class="btn" type="button" data-review-edit="curl">Save curl setting</button>
+        </details>
+        <details class="advanced">
           <summary>Check expected OCR phrases</summary>
           <label class="field">Known visible phrases, one per line<textarea id="expected-phrases" rows="4" maxlength="16000"></textarea></label>
-          <p class="hint">Optional ground truth. Missing phrases prevent replacing your last good PDF. Leave empty on picture-only pages.</p>
+          <p class="hint">Use visible words to check search. If a curl correction loses a phrase, OCR retries the page before curl correction. Unresolved misses keep your last good PDF.</p>
           <button class="btn" type="button" data-review-edit="phrases">Save expected phrases</button>
         </details>
       </div>

@@ -72,7 +72,10 @@ def fingerprint(value) -> str:
 
 
 def import_config(project) -> str:
-    return json.dumps({key: project[key] for key in IMPORT_FIELDS}, sort_keys=True)
+    config = {key: project[key] for key in IMPORT_FIELDS}
+    if project["auto_rotate"] and project["ocr_language"] != "deu":
+        config["orientation_language"] = project["ocr_language"]
+    return json.dumps(config, sort_keys=True)
 
 
 def project_for_job(project_id: int, ctx):
@@ -118,10 +121,48 @@ def require_current_import(project) -> None:
         )
 
 
-def prep_key(project, page) -> str:
+def curl_enabled(project, page) -> bool:
+    override = page["curl_override"]
+    return bool(project["smart_dewarp"]) if override == "inherit" else override == "on"
+
+
+def reference_path(project, pages) -> Path | None:
+    if project["flatfield_path"]:
+        return Path(project["flatfield_path"])
+    return next(
+        (
+            Path(page["source_path"])
+            for page in pages
+            if page["page_no"] == project["flatfield_page"]
+        ),
+        None,
+    )
+
+
+def reference_hash(reference: Path | None) -> str | None:
+    return (
+        file_hash(reference) if reference is not None and reference.is_file() else None
+    )
+
+
+def prep_key(project, page, *, calibration_hash=...) -> str:
     source = Path(page["source_path"])
     geometry = source.with_suffix(".geometry.json")
-    reference = Path(project["flatfield_path"]) if project["flatfield_path"] else None
+    if calibration_hash is ...:
+        pages = (
+            db.list_pages(project["id"])
+            if project["flatfield_page"] and not project["flatfield_path"]
+            else []
+        )
+        calibration_hash = reference_hash(reference_path(project, pages))
+    use_curl = curl_enabled(project, page)
+    processing = {key: project[key] for key in PREP_FIELDS}
+    processing["smart_dewarp"] = int(use_curl)
+    if use_curl:
+        # Accepted pages now need a verified copy of the pre-curl raster for OCR.
+        processing["curl_revision"] = 1
+    if project["dewarp"]:
+        processing["uvdoc_renderer"] = 1
     return fingerprint(
         {
             "pipeline": 2,
@@ -130,23 +171,21 @@ def prep_key(project, page) -> str:
             "source": file_hash(source),
             "geometry": file_hash(geometry) if geometry.is_file() else "legacy",
             "import": import_config(project),
-            "settings": {key: project[key] for key in PREP_FIELDS},
-            "guard_language": project["ocr_language"]
-            if project["smart_dewarp"]
-            else None,
-            "reference": file_hash(reference)
-            if reference is not None and reference.is_file()
-            else None,
+            "settings": processing,
+            "guard_language": project["ocr_language"] if use_curl else None,
+            "reference": calibration_hash,
             "rotation": page["rotation_override"],
             "crop": page["crop_override"],
         }
     )
 
 
-def output_pages(project):
+def output_pages(project, pages=None):
+    if pages is None:
+        pages = db.list_pages(project["id"])
     return [
         page
-        for page in db.list_pages(project["id"])
+        for page in pages
         if not page["excluded"]
         and not (
             not project["flatfield_path"]
@@ -164,6 +203,21 @@ def pdf_key(project, pages) -> str:
             "author": project["author"],
             "pages": [
                 (p["page_no"], p["prep_revision"], p["work_hash"]) for p in pages
+            ],
+        }
+    )
+
+
+def ocr_comparison_key(project, pages) -> str:
+    return fingerprint(
+        {
+            "qa": 1,
+            "pdf": project["pdf_revision"],
+            "models": model_identity(),
+            "runtime": runtime_versions(),
+            "language": project["ocr_language"],
+            "expectations": [
+                (page["page_no"], page["expected_phrases"]) for page in pages
             ],
         }
     )
