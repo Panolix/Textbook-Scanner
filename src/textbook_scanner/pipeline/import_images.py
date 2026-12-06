@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import cv2
@@ -51,13 +53,19 @@ def load_rgb(path: Path) -> Image.Image:
         return ImageOps.exif_transpose(img).convert("RGB")
 
 
+def make_thumb_from_image(
+    img: Image.Image, destination: Path, max_size: tuple[int, int] = (420, 560)
+) -> None:
+    thumb = img.copy()
+    thumb.thumbnail(max_size, Image.Resampling.LANCZOS)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    thumb.save(destination, "JPEG", quality=85, optimize=True)
+
+
 def make_thumb(
     source: Path, destination: Path, max_size: tuple[int, int] = (420, 560)
 ) -> None:
-    img = load_rgb(source)
-    img.thumbnail(max_size, Image.Resampling.LANCZOS)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    img.save(destination, "JPEG", quality=85, optimize=True)
+    make_thumb_from_image(load_rgb(source), destination, max_size)
 
 
 def import_images(project_id: int, ctx: JobContext) -> None:
@@ -211,6 +219,216 @@ def import_images(project_id: int, ctx: JobContext) -> None:
     ctx.progress(100, f"Imported {len(records)} page(s); previous output preserved")
 
 
+def _generate_one_image(
+    path: Path,
+    source_name: str,
+    original_hash: str,
+    start_page_no: int,
+    project,
+    split_overrides: dict,
+    source_out: Path,
+    thumbs: Path,
+    ctx: JobContext,
+) -> tuple[list[dict], list[str]]:
+    checkpoint(ctx)
+    logs: list[str] = []
+    out_records: list[dict] = []
+    page_no = start_page_no
+    if project["split_spreads"]:
+        img = load_rgb(path)
+        frame_size = list(img.size)
+        rotation = 0
+        flags = ["split_spread"]
+        bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+        # Rotate the whole spread before splitting so the physical left
+        # page stays first in reading order.
+        if project["auto_rotate"]:
+            decision = detect_rotation(
+                bgr, detailed=True, language=project["ocr_language"]
+            )
+            angle = decision["angle"] if isinstance(decision, dict) else decision
+            status = decision["status"] if isinstance(decision, dict) else "checked"
+            flags.extend(["orientation_attempted", f"orientation_{status}"])
+            if angle:
+                rotation = angle
+                bgr = apply_rotation(bgr, angle)
+                img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+                flags.append(f"rotated:{angle}")
+                logs.append(f"{path.name}: spread rotated {angle}°")
+        pages: list[Image.Image] | None = None
+        geometries: list[dict] = []
+        crop_origin = (0, 0)
+        split = split_overrides.get(original_hash)
+        if split is not None:
+            flags.append("manual_split")
+        quads = (
+            spread_page_quads(bgr)
+            if project["smart_crop"] and split is None
+            else None
+        )
+        if quads is not None:
+            aspect = page_aspect(
+                project["page_size"],
+                project["page_width_mm"],
+                project["page_height_mm"],
+            )
+            if aspect is None:
+                aspect = spread_aspect(quads)
+                logs.append(
+                    f"{path.name}: page shape {aspect:.3f} measured from the photo"
+                )
+            pages = [
+                Image.fromarray(
+                    cv2.cvtColor(
+                        warp_spread_page(bgr, quad, aspect),
+                        cv2.COLOR_BGR2RGB,
+                    )
+                )
+                for quad in quads
+            ]
+            geometries = [
+                {
+                    "frame_size": frame_size,
+                    "rotation": rotation,
+                    "quad": quad.tolist(),
+                    "aspect": aspect,
+                }
+                for quad in quads
+            ]
+            flags.extend(["spread_crop", "page_rectified"])
+            logs.append(
+                f"{path.name}: page edges and fold detected; both pages rectified"
+            )
+        elif project["smart_crop"] and split is None:
+            box = bright_page_box(bgr)
+            if box is not None:
+                x, y, w, h = box
+                crop_origin = (max(0, x - int(w * 0.01)), max(0, y - int(h * 0.01)))
+                bgr = crop_box(bgr, box)
+                flags.append("spread_crop")
+        if pages is None:
+            img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            width, height = img.size
+            half = round(width * split) if split is not None else width // 2
+            # Keep a small gutter overlap so the split cannot cut off the
+            # first or last letters of either page.
+            overlap = max(8, int(width * 0.012))
+            pages = [
+                img.crop((0, 0, min(width, half + overlap), height)),
+                img.crop((max(0, half - overlap), 0, width, height)),
+            ]
+            x, y = crop_origin
+            geometries = [
+                {
+                    "frame_size": frame_size,
+                    "rotation": rotation,
+                    "crop": [x + left, y, x + right, y + height],
+                }
+                for left, right in (
+                    (0, min(width, half + overlap)),
+                    (max(0, half - overlap), width),
+                )
+            ]
+        for side, (part, geometry) in enumerate(zip(pages, geometries, strict=True)):
+            filename = f"page_{page_no:04d}.jpg"
+            destination = source_out / filename
+            part.save(
+                destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
+            )
+            save_geometry(destination, geometry)
+            thumb = thumbs / f"page_{page_no:04d}.jpg"
+            make_thumb_from_image(part, thumb)
+            out_records.append(
+                dict(
+                    page_no=page_no,
+                    source_name=source_name,
+                    source_path=str(destination),
+                    width=part.width,
+                    height=part.height,
+                    thumb_path=str(thumb),
+                    flags=",".join(flags),
+                    original_path=str(path),
+                    original_hash=original_hash,
+                    side="left" if side == 0 else "right",
+                    sort_order=page_no,
+                )
+            )
+            page_no += 1
+    else:
+        img = load_rgb(path)
+        frame_size = list(img.size)
+        bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+        rotation = 0
+        flags = ["single_page"]
+        if project["auto_rotate"]:
+            decision = detect_rotation(
+                bgr, detailed=True, language=project["ocr_language"]
+            )
+            rotation = decision["angle"] if isinstance(decision, dict) else decision
+            status = decision["status"] if isinstance(decision, dict) else "checked"
+            bgr = apply_rotation(bgr, rotation)
+            flags.extend(["orientation_attempted", f"orientation_{status}"])
+            if rotation:
+                flags.append(f"rotated:{rotation}")
+                logs.append(f"{path.name}: page rotated {rotation}°")
+        geometry = {"frame_size": frame_size, "rotation": rotation}
+        quad = find_page_quad(bgr) if project["smart_crop"] else None
+        if quad is not None:
+            aspect = single_page_aspect(
+                quad,
+                project["page_size"],
+                project["page_width_mm"],
+                project["page_height_mm"],
+            )
+            bgr = warp_spread_page(bgr, quad, aspect)
+            geometry.update(quad=quad.tolist(), aspect=aspect)
+            flags.append("page_rectified")
+            logs.append(
+                f"{path.name}: single page rectified, height/width {aspect:.3f}"
+            )
+        else:
+            height, width = bgr.shape[:2]
+            geometry["crop"] = [0, 0, width, height]
+            if project["smart_crop"]:
+                flags.append("low_edge_confidence")
+                logs.append(
+                    f"{path.name}: paper edge not found; keeping full frame for review"
+                )
+        filename = f"page_{page_no:04d}.jpg"
+        destination = source_out / filename
+        if (
+            path.suffix.lower() in (".jpg", ".jpeg")
+            and quad is None
+            and rotation == 0
+        ):
+            shutil.copy2(path, destination)
+            thumb_img = img
+        else:
+            thumb_img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            thumb_img.save(
+                destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
+            )
+        save_geometry(destination, geometry)
+        thumb = thumbs / f"page_{page_no:04d}.jpg"
+        make_thumb_from_image(thumb_img, thumb)
+        height, width = bgr.shape[:2]
+        out_records.append(
+            dict(
+                page_no=page_no,
+                source_name=source_name,
+                source_path=str(destination),
+                width=width,
+                height=height,
+                thumb_path=str(thumb),
+                flags=",".join(flags),
+                original_path=str(path),
+                original_hash=original_hash,
+                sort_order=page_no,
+            )
+        )
+    return out_records, logs
+
+
 def _generate_images(
     project_id: int,
     ctx: JobContext,
@@ -246,202 +464,65 @@ def _generate_images(
     if raws:
         ctx.log(f"Archived {len(raws)} RAW file(s) in source/raw")
 
-    page_no = 1
+    split_overrides = json.loads(project["split_overrides"])
+    stride = 2 if project["split_spreads"] else 1
     total = len(images)
-    for index, path in enumerate(images, start=1):
-        checkpoint(ctx)
-        source_name = names[str(path)]
-        original_hash = hashes[path]
-        ctx.progress(5 + int(70 * index / total), f"Importing {source_name}")
-        if project["split_spreads"]:
-            img = load_rgb(path)
-            frame_size = list(img.size)
-            rotation = 0
-            flags = ["split_spread"]
-            bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-            # Rotate the whole spread before splitting so the physical left
-            # page stays first in reading order.
-            if project["auto_rotate"]:
-                decision = detect_rotation(
-                    bgr, detailed=True, language=project["ocr_language"]
-                )
-                angle = decision["angle"] if isinstance(decision, dict) else decision
-                status = decision["status"] if isinstance(decision, dict) else "checked"
-                flags.extend(["orientation_attempted", f"orientation_{status}"])
-                if angle:
-                    rotation = angle
-                    bgr = apply_rotation(bgr, angle)
-                    img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-                    flags.append(f"rotated:{angle}")
-                    ctx.log(f"{path.name}: spread rotated {angle}°")
-            pages: list[Image.Image] | None = None
-            geometries: list[dict] = []
-            crop_origin = (0, 0)
-            split = json.loads(project["split_overrides"]).get(original_hash)
-            if split is not None:
-                flags.append("manual_split")
-            quads = (
-                spread_page_quads(bgr)
-                if project["smart_crop"] and split is None
-                else None
+    workers = max(1, min(4, os.cpu_count() or 1, total))
+    ordered: list[list[dict] | None] = [None] * total
+    if workers == 1:
+        for index, path in enumerate(images):
+            source_name = names[str(path)]
+            ctx.progress(
+                5 + int(70 * (index + 1) / total), f"Importing {source_name}"
             )
-            if quads is not None:
-                aspect = page_aspect(
-                    project["page_size"],
-                    project["page_width_mm"],
-                    project["page_height_mm"],
-                )
-                if aspect is None:
-                    aspect = spread_aspect(quads)
-                    ctx.log(
-                        f"{path.name}: page shape {aspect:.3f} measured from the photo"
-                    )
-                pages = [
-                    Image.fromarray(
-                        cv2.cvtColor(
-                            warp_spread_page(bgr, quad, aspect),
-                            cv2.COLOR_BGR2RGB,
-                        )
-                    )
-                    for quad in quads
-                ]
-                geometries = [
-                    {
-                        "frame_size": frame_size,
-                        "rotation": rotation,
-                        "quad": quad.tolist(),
-                        "aspect": aspect,
-                    }
-                    for quad in quads
-                ]
-                flags.extend(["spread_crop", "page_rectified"])
-                ctx.log(
-                    f"{path.name}: page edges and fold detected; both pages rectified"
-                )
-            elif project["smart_crop"] and split is None:
-                box = bright_page_box(bgr)
-                if box is not None:
-                    x, y, w, h = box
-                    crop_origin = (max(0, x - int(w * 0.01)), max(0, y - int(h * 0.01)))
-                    bgr = crop_box(bgr, box)
-                    flags.append("spread_crop")
-            if pages is None:
-                img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-                width, height = img.size
-                half = round(width * split) if split is not None else width // 2
-                # Keep a small gutter overlap so the split cannot cut off the
-                # first or last letters of either page.
-                overlap = max(8, int(width * 0.012))
-                pages = [
-                    img.crop((0, 0, min(width, half + overlap), height)),
-                    img.crop((max(0, half - overlap), 0, width, height)),
-                ]
-                x, y = crop_origin
-                geometries = [
-                    {
-                        "frame_size": frame_size,
-                        "rotation": rotation,
-                        "crop": [x + left, y, x + right, y + height],
-                    }
-                    for left, right in (
-                        (0, min(width, half + overlap)),
-                        (max(0, half - overlap), width),
-                    )
-                ]
-            for side, (part, geometry) in enumerate(
-                zip(pages, geometries, strict=True)
-            ):
-                filename = f"page_{page_no:04d}.jpg"
-                destination = source_out / filename
-                part.save(
-                    destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
-                )
-                save_geometry(destination, geometry)
-                thumb = thumbs / f"page_{page_no:04d}.jpg"
-                make_thumb(destination, thumb)
-                records.append(
-                    dict(
-                        page_no=page_no,
-                        source_name=source_name,
-                        source_path=str(destination),
-                        width=part.width,
-                        height=part.height,
-                        thumb_path=str(thumb),
-                        flags=",".join(flags),
-                        original_path=str(path),
-                        original_hash=original_hash,
-                        side="left" if side == 0 else "right",
-                        sort_order=page_no,
-                    )
-                )
-                page_no += 1
-        else:
-            img = load_rgb(path)
-            frame_size = list(img.size)
-            bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-            rotation = 0
-            flags = ["single_page"]
-            if project["auto_rotate"]:
-                decision = detect_rotation(
-                    bgr, detailed=True, language=project["ocr_language"]
-                )
-                rotation = decision["angle"] if isinstance(decision, dict) else decision
-                status = decision["status"] if isinstance(decision, dict) else "checked"
-                bgr = apply_rotation(bgr, rotation)
-                flags.extend(["orientation_attempted", f"orientation_{status}"])
-                if rotation:
-                    flags.append(f"rotated:{rotation}")
-                    ctx.log(f"{path.name}: page rotated {rotation}°")
-            geometry = {"frame_size": frame_size, "rotation": rotation}
-            quad = find_page_quad(bgr) if project["smart_crop"] else None
-            if quad is not None:
-                aspect = single_page_aspect(
-                    quad,
-                    project["page_size"],
-                    project["page_width_mm"],
-                    project["page_height_mm"],
-                )
-                bgr = warp_spread_page(bgr, quad, aspect)
-                geometry.update(quad=quad.tolist(), aspect=aspect)
-                flags.append("page_rectified")
-                ctx.log(
-                    f"{path.name}: single page rectified, height/width {aspect:.3f}"
-                )
-            else:
-                height, width = bgr.shape[:2]
-                geometry["crop"] = [0, 0, width, height]
-                if project["smart_crop"]:
-                    flags.append("low_edge_confidence")
-                    ctx.log(
-                        f"{path.name}: paper edge not found; keeping full frame for review"
-                    )
-            filename = f"page_{page_no:04d}.jpg"
-            destination = source_out / filename
-            if (
-                path.suffix.lower() in (".jpg", ".jpeg")
-                and quad is None
-                and rotation == 0
-            ):
-                shutil.copy2(path, destination)
-            else:
-                img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-                img.save(destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300))
-            save_geometry(destination, geometry)
-            thumb = thumbs / f"page_{page_no:04d}.jpg"
-            make_thumb(destination, thumb)
-            height, width = bgr.shape[:2]
-            records.append(
-                dict(
-                    page_no=page_no,
-                    source_name=source_name,
-                    source_path=str(destination),
-                    width=width,
-                    height=height,
-                    thumb_path=str(thumb),
-                    flags=",".join(flags),
-                    original_path=str(path),
-                    original_hash=original_hash,
-                    sort_order=page_no,
-                )
+            item_records, logs = _generate_one_image(
+                path,
+                source_name,
+                hashes[path],
+                1 + index * stride,
+                project,
+                split_overrides,
+                source_out,
+                thumbs,
+                ctx,
             )
-            page_no += 1
+            for msg in logs:
+                ctx.log(msg)
+            ordered[index] = item_records
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="import") as pool:
+            futures = {
+                pool.submit(
+                    _generate_one_image,
+                    path,
+                    names[str(path)],
+                    hashes[path],
+                    1 + index * stride,
+                    project,
+                    split_overrides,
+                    source_out,
+                    thumbs,
+                    ctx,
+                ): (index, names[str(path)])
+                for index, path in enumerate(images)
+            }
+            done = 0
+            try:
+                for future in as_completed(futures):
+                    checkpoint(ctx)
+                    index, source_name = futures[future]
+                    item_records, logs = future.result()
+                    done += 1
+                    ctx.progress(
+                        5 + int(70 * done / total), f"Imported {source_name}"
+                    )
+                    for msg in logs:
+                        ctx.log(msg)
+                    ordered[index] = item_records
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    for item_records in ordered:
+        if item_records:
+            records.extend(item_records)

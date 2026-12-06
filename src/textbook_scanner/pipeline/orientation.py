@@ -10,8 +10,9 @@ from __future__ import annotations
 import csv
 import re
 import subprocess
-import tempfile
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -50,7 +51,8 @@ def _score_rotation(
                 language,
                 "--psm",
                 "3",
-                "tsv",
+                "-c",
+                "tessedit_create_tsv=1",
             ],
             capture_output=True,
             text=True,
@@ -148,10 +150,16 @@ def _detect_rotation(
                 return 0, "review"
             choices = [fallback]
         fallback_language = "+".join(choices)
-        scores = {
-            candidate: _score_rotation(sample, candidate, temp_dir, fallback_language)
-            for candidate in (0, 90, 180, 270)
-        }
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="orient") as pool:
+            futures = {
+                candidate: pool.submit(
+                    _score_rotation, sample, candidate, temp_dir, fallback_language
+                )
+                for candidate in (0, 90, 180, 270)
+            }
+            scores = {
+                candidate: future.result() for candidate, future in futures.items()
+            }
         best_angle, best_score = max(scores.items(), key=lambda item: item[1])
         if best_score >= 15.0 and best_angle in (0, 90, 180, 270):
             return best_angle, "checked"

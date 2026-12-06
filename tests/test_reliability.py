@@ -361,6 +361,63 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(len(db.list_projects()), 1)
 
+    def test_create_project_route_sets_split_spreads_and_ocr_language(self):
+        response = self.client.post(
+            "/projects",
+            data={
+                "title": "Spread book",
+                "source_dir": str(self.camera),
+                "language": "de-DE+en-US",
+                "page_size": "auto",
+                "split_spreads": "on",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        new_id = int(response.headers["location"].split("?")[0].split("/")[-1])
+        project = db.get_project(new_id)
+        self.assertEqual(project["split_spreads"], 1)
+        self.assertEqual(project["ocr_language"], "deu+eng")
+
+    def test_ajax_settings_save_updates_split_spreads_and_validates(self):
+        import_images(self.pid, self.ctx)
+        ok = self.client.post(
+            f"/projects/{self.pid}/settings?ajax=1",
+            data={
+                "source_dir": str(self.camera),
+                "page_size": "auto",
+                "dpi": "300",
+                "split_spreads": "on",
+                "auto_rotate": "on",
+                "smart_crop": "on",
+                "smart_dewarp": "on",
+            },
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.json()["ok"])
+        self.assertEqual(db.get_project(self.pid)["split_spreads"], 1)
+        self.assertEqual(db.get_project(self.pid)["status"], "needs_import")
+
+        bad = self.client.post(
+            f"/projects/{self.pid}/settings?ajax=1",
+            data={"source_dir": str(self.camera), "page_size": "custom"},
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("Custom size", bad.json()["detail"])
+
+    def test_approve_all_approves_preprocessed_pages_only(self):
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        pages = db.list_pages(self.pid)
+        db.update_page(pages[0]["id"], flags="orientation_review,dewarp_review")
+        db.update_page(pages[1]["id"], status="error", flags="error")
+        response = self.client.post(f"/api/projects/{self.pid}/pages/approve-all")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["approved_count"], 1)
+        updated = db.list_pages(self.pid)
+        self.assertEqual(updated[0]["approved"], 1)
+        self.assertEqual(updated[1]["approved"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

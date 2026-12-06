@@ -301,17 +301,19 @@ def _token(text: str) -> str:
     )
 
 
-def readability_score(image: np.ndarray, language: str = "deu") -> Readability | None:
-    """Independent word evidence. Failure is unavailable evidence, not approval."""
+def _tesseract_readability(
+    image: np.ndarray, language: str = "deu"
+) -> Readability | None:
+    """Measure readable text via external Tesseract without relying on configs/tsv."""
     tesseract = settings.find_tesseract()
     if tesseract is None:
-        return _rapid_readability(image)
+        return None
     directory = settings.DATA_DIR / "tmp"
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="dewarp-check-", dir=directory
     ) as temporary:
-        source = Path(temporary) / "page.png"
+        source = Path(temporary) / "page.bmp"
         if not cv2.imwrite(str(source), image):
             return None
         env = settings.tesseract_env()
@@ -326,7 +328,8 @@ def readability_score(image: np.ndarray, language: str = "deu") -> Readability |
                     language,
                     "--psm",
                     "11",
-                    "tsv",
+                    "-c",
+                    "tessedit_create_tsv=1",
                 ],
                 capture_output=True,
                 encoding="utf-8",
@@ -361,7 +364,24 @@ def readability_score(image: np.ndarray, language: str = "deu") -> Readability |
             tokens.add(word)
     if characters < 150 or len(tokens) < 20:
         return None
-    return Readability(weighted / characters, characters, frozenset(tokens))
+    return Readability(weighted / characters, characters, frozenset(tokens), "tesseract")
+
+
+def readability_score(
+    image: np.ndarray, language: str = "deu", *, backend: str | None = None
+) -> Readability | None:
+    """Independent word evidence. Failure is unavailable evidence, not approval."""
+    if backend == "tesseract":
+        return _tesseract_readability(image, language)
+    if backend == "rapidocr":
+        return _rapid_readability(image)
+    tesseract = settings.find_tesseract()
+    if tesseract is None:
+        return _rapid_readability(image)
+    langs = [part for part in language.split("+") if part] or ["deu"]
+    if not all((settings.TESSDATA_DIR / f"{lang}.traineddata").is_file() for lang in langs):
+        return _rapid_readability(image)
+    return _tesseract_readability(image, language)
 
 
 def readability_not_worse(
@@ -438,7 +458,11 @@ def smart_dewarp_page(
             trial["rejected"] = "readability_guard_unavailable"
             trials.append(trial)
             break
-        after_readability = scorer(candidate, language)
+        after_readability = (
+            readability_score(candidate, language, backend=before_readability.backend)
+            if scorer is readability_score
+            else scorer(candidate, language)
+        )
         if after_readability is None or not readability_not_worse(
             before_readability, after_readability
         ):
@@ -462,7 +486,11 @@ def smart_dewarp_page(
     native_trials = []
     native_before = None
     if image.shape != sample.shape:
-        native_before = scorer(image, language)
+        native_before = (
+            readability_score(image, language, backend=before_readability.backend)
+            if scorer is readability_score
+            else scorer(image, language)
+        )
         if native_before is None:
             metrics["native_trials"] = [
                 {"rejected": "full_resolution_reference_unavailable"}
@@ -473,7 +501,13 @@ def smart_dewarp_page(
     for after_score, strength in sorted(approved):
         corrected = warp_with_mesh(image, mesh, strength)
         if native_before is not None:
-            native_after = scorer(corrected, language)
+            native_after = (
+                readability_score(
+                    corrected, language, backend=native_before.backend
+                )
+                if scorer is readability_score
+                else scorer(corrected, language)
+            )
             if native_after is None or not readability_not_worse(
                 native_before, native_after, min_retention=0.98
             ):

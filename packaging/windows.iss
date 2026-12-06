@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "0.2.2"
+  #define AppVersion "0.2.3"
 #endif
 #ifndef AppExe
   #error Supply /DAppExe with the verified single-file release executable
@@ -38,7 +38,8 @@ OutputBaseFilename=TextbookScanner-{#AppVersion}-Setup
 VersionInfoVersion={#AppVersion}.0
 Compression=lzma2
 SolidCompression=yes
-CloseApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=Textbook Scanner.exe
 RestartApplications=no
 Uninstallable=yes
 
@@ -91,12 +92,73 @@ begin
   Result := RuntimeAt(HKLM32) or RuntimeAt(HKCU32);
 end;
 
+function ExtractExePath(const Command: String): String;
+var
+  Trimmed: String;
+  EndQuote, SpacePos: Integer;
+begin
+  Trimmed := Trim(Command);
+  if Trimmed = '' then begin
+    Result := '';
+    Exit;
+  end;
+  if Trimmed[1] = '"' then begin
+    Delete(Trimmed, 1, 1);
+    EndQuote := Pos('"', Trimmed);
+    if EndQuote > 0 then
+      Result := Copy(Trimmed, 1, EndQuote - 1)
+    else
+      Result := Trimmed;
+  end else begin
+    SpacePos := Pos(' ', Trimmed);
+    if SpacePos > 0 then
+      Result := Copy(Trimmed, 1, SpacePos - 1)
+    else
+      Result := Trimmed;
+  end;
+end;
+
+function NormalizedDir(const Path: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(Lowercase(Trim(Path)));
+end;
+
+procedure CleanupPreviousInstallAt(const RootKey: Integer; const ForceDifferentScope: Boolean);
+var
+  SubKey, OldDir, NewDir, UninstallCmd, Uninstaller: String;
+  ExitCode: Integer;
+begin
+  SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Panolix.TextbookScanner_is1';
+  if not RegQueryStringValue(RootKey, SubKey, 'UninstallString', UninstallCmd) then
+    Exit;
+  Uninstaller := ExtractExePath(UninstallCmd);
+  if (Uninstaller = '') or not FileExists(Uninstaller) then
+    Exit;
+  if not RegQueryStringValue(RootKey, SubKey, 'InstallLocation', OldDir) then
+    OldDir := ExtractFileDir(Uninstaller);
+  NewDir := NormalizedDir(ExpandConstant('{app}'));
+  if (not ForceDifferentScope) and (NormalizedDir(OldDir) = NewDir) then
+    Exit;
+  if WizardSilent or (MsgBox(
+    'An earlier installation of Textbook Scanner was found at:' + #13#10 +
+    OldDir + #13#10#13#10 +
+    'Remove the old program files before installing here? (Your books and data folders are preserved.)',
+    mbConfirmation, MB_YESNO) = IDYES) then
+  begin
+    Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Release: Cardinal;
   ExitCode: Integer;
 begin
   Result := '';
+  if not IsTestMode then begin
+    CleanupPreviousInstallAt(HKCU, False);
+    CleanupPreviousInstallAt(HKLM, True);
+  end;
   if not RegQueryDWordValue(HKLM32, 'Software\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Release)
      or (Release < 528040) then begin
     Result := 'Microsoft .NET Framework 4.8 or later is required. Install it using Windows Update, then run Setup again.';

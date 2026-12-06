@@ -187,6 +187,51 @@ class SmartDewarpTests(unittest.TestCase):
             )
         )
 
+    def test_readability_falls_back_to_rapidocr_when_tessdata_missing(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(settings, "TESSDATA_DIR", Path(directory)),
+            patch.object(settings, "find_tesseract", return_value=Path("tesseract.exe")),
+            patch(
+                "textbook_scanner.pipeline.smart_dewarp._rapid_readability",
+                return_value=PROFILE,
+            ) as rapid,
+        ):
+            self.assertEqual(readability_score(page(), "deu"), PROFILE)
+            rapid.assert_called_once()
+
+    def test_tesseract_readability_uses_inline_tsv_flag(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(settings, "DATA_DIR", Path(directory)),
+            patch.object(settings, "find_tesseract", return_value=Path("tesseract.exe")),
+            patch("subprocess.run") as run_proc,
+        ):
+            run_proc.return_value.returncode = 1
+            readability_score(page(), backend="tesseract")
+            command = run_proc.call_args[0][0]
+            self.assertIn("-c", command)
+            self.assertIn("tessedit_create_tsv=1", command)
+            self.assertNotIn("tsv", command)
+
+    def test_smart_dewarp_locks_backend_between_before_and_after(self):
+        rapid_profile = Readability(95, 1500, PROFILE.tokens, "rapidocr")
+        backends = []
+
+        def fake_readability(img, language="deu", *, backend=None):
+            backends.append(backend)
+            return rapid_profile
+
+        with patch(
+            "textbook_scanner.pipeline.smart_dewarp.readability_score",
+            side_effect=fake_readability,
+        ) as mock_score:
+            # Because smart_dewarp_page checks `scorer is readability_score`, patch module attribute
+            result = smart_dewarp_page(page(True), scorer=mock_score)
+        self.assertEqual(result.status, "accepted")
+        self.assertEqual(backends[0], None)
+        self.assertTrue(all(b == "rapidocr" for b in backends[1:]))
+
 
 if __name__ == "__main__":
     unittest.main()

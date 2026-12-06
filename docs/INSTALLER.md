@@ -1,9 +1,9 @@
 # Windows installer and release assets
 
-Release **v0.2.2** provides:
+Release **v0.2.3** provides:
 
-- `TextbookScanner-0.2.2-Setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-0.2.2-Windows-x64.zip`: portable app and installation/release notes.
+- `TextbookScanner-0.2.3-Setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-0.2.3-Windows-x64.zip`: portable app and installation/release notes.
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
 The locally built and packaged-tested app payload is the 240,988,245-byte
@@ -22,8 +22,7 @@ are added by the installer/ZIP packaging step.
 
 The default is `%LOCALAPPDATA%\Programs\Textbook Scanner`. No administrator
 rights are requested for the app. The directory selection page allows another
-writable folder on a local Windows drive. Close the scanner before upgrading;
-the installer does not force-close running jobs.
+writable folder on a local Windows drive. Close the scanner before upgrading; Setup also prompts to close running instances (`CloseApplications=yes`) and checks `HKCU`/`HKLM` uninstall entries to remove an earlier install when installing into a different directory.
 
 For an existing portable app, choose its existing directory to continue using
 its `data/` and `projects/`. Alternatively, export backups and restore them in a

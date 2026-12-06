@@ -41,7 +41,7 @@
     {% else %}
       <div class="empty-state">
         <p>No books yet. Create one on the right.</p>
-        <p class="muted small">The first step is a folder of camera JPEGs, one page per image.</p>
+        <p class="muted small">The first step is a folder of camera JPEGs (single pages or double-page spreads).</p>
       </div>
     {% endif %}
   </section>
@@ -86,6 +86,10 @@
             </select>
           </label>
         </div>
+        <label class="check">
+          <input type="checkbox" name="split_spreads">
+          <span>Split double-page spreads (two book pages per photo)</span>
+        </label>
         <button class="btn btn-primary btn-block" type="submit">Create book</button>
       </form>
     </section>

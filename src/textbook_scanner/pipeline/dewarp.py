@@ -7,6 +7,7 @@ Input: 1x3x720x496 RGB, output: 1x2x45x31 coordinate grid.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import cv2
@@ -22,6 +23,7 @@ MODEL_FILES = {
     "UVDoc_grid.onnx.data": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/main/UVDoc_grid.onnx.data",
 }
 _SESSION: ort.InferenceSession | None = None
+_SESSION_LOCK = threading.Lock()
 
 
 def ensure_model() -> Path:
@@ -33,8 +35,12 @@ def ensure_model() -> Path:
 def _session() -> ort.InferenceSession:
     global _SESSION
     if _SESSION is None:
-        model = ensure_model()
-        _SESSION = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+        with _SESSION_LOCK:
+            if _SESSION is None:
+                model = ensure_model()
+                _SESSION = ort.InferenceSession(
+                    str(model), providers=["CPUExecutionProvider"]
+                )
     return _SESSION
 
 

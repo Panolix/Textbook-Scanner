@@ -704,12 +704,17 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 }
 
 /* Review keeps the established dark desktop workspace, with native focus isolation. */
-.settings-panel > summary, .environment-panel > summary { cursor: pointer; font-weight: 600; }
+.settings-panel > summary, .environment-panel > summary, .calibration-panel > summary { cursor: pointer; font-weight: 600; }
+.panel-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.summary-meta { display: inline-flex; align-items: center; gap: 8px; }
+.advanced-body { display: flex; flex-direction: column; gap: var(--s4); margin-top: 12px; }
+.calibration-panel[open] > summary { margin-bottom: 10px; }
 .folder-field { display: flex; align-items: center; gap: 8px; }
 .folder-field input { flex: 1; min-width: 0; }
 .folder-field .btn { flex: none; }
 .settings-panel[open] > summary, .environment-panel[open] > summary { margin-bottom: 20px; }
-.page-filter { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+.page-filter { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+.page-filter-end { margin-left: auto; }
 .page-card.is-excluded { opacity: .55; }
 .backup-action { margin: 12px 0 8px; }
 .comparison-pages { margin: 12px 0 4px; }

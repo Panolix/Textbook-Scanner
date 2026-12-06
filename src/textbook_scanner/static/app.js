@@ -8,11 +8,21 @@
   const panel = document.getElementById('job-panel');
   const message = document.getElementById('job-message');
   const cancel = document.getElementById('cancel-job');
+  const settingsForm = document.querySelector('.settings-form');
+  const dirtyBadge = document.getElementById('settings-dirty-badge');
+  const approveAllBtn = document.getElementById('approve-all-btn');
   const cards = () => [...document.querySelectorAll('.page-card')];
   let currentCard = null, currentData = null, image = null, returnFocus = null;
-  let viewToken = 0, filter = 'all', changing = false, busy = false;
+  let viewToken = 0, filter = 'all', changing = false, busy = false, settingsDirty = false;
   let activeJob = null, pollTimer = null, retries = 0;
   const warnings = /low_|error|failed|mismatch|review|unavailable|pending/;
+
+  function setSettingsDirty(dirty) {
+    settingsDirty = dirty;
+    if (dirtyBadge) dirtyBadge.classList.toggle('hidden', !dirty);
+  }
+  settingsForm?.addEventListener('input', () => setSettingsDirty(true));
+  settingsForm?.addEventListener('change', () => setSettingsDirty(true));
 
   async function responseJSON(response) {
     const data = await response.json();
@@ -37,8 +47,10 @@
       button.classList.toggle('btn-primary', active);
       button.setAttribute('aria-pressed', String(active));
     });
+    const flaggedCount = all.filter(card => card.dataset.attention === 'true').length;
     const count = document.querySelector('[data-count-flagged]');
-    if (count) count.textContent = all.filter(card => card.dataset.attention === 'true').length;
+    if (count) count.textContent = flaggedCount;
+    if (approveAllBtn) approveAllBtn.classList.toggle('hidden', flaggedCount === 0);
     const included = document.querySelector('[data-count-included]');
     if (included) included.textContent = all.filter(card => card.dataset.excluded !== 'true').length;
     const empty = document.getElementById('filter-empty');
@@ -85,7 +97,7 @@
     if (data.ocr_check?.warning === 'no_text') explanations.push('No searchable text was found. Check whether this page is picture-only.');
     if (data.ocr_check?.warning === 'low_text') explanations.push('OCR found much less text than on most pages. Check for missed passages.');
     if (data.ocr_check?.used_before_curl) explanations.push('The published PDF uses the image before curl correction because it retained the expected phrases.');
-    reason.textContent = explanations.join(' ') || 'No unresolved image-quality warning. Inspect the text and margins before approving.';
+    reason.textContent = explanations.join(' ') || 'No warnings detected. You only need to edit this page if something looks off.';
     const crop = data.crop || [0, 0, 1, 1];
     ['left', 'top', 'right', 'bottom'].forEach((key, index) => {
       document.getElementById(`crop-${key}`).value = Math.round(crop[index] * 1000) / 10;
@@ -269,6 +281,16 @@
     let options = {method: 'POST'};
     let url = `/projects/${projectId}/jobs/${kind}`;
     if (document.getElementById('force-process')?.checked) url += '?force=true';
+    let pendingSettings = null;
+    if (['process', 'import', 'preprocess', 'pdf', 'ocr'].includes(kind) && settingsForm && settingsDirty) {
+      pendingSettings = new FormData(settingsForm);
+    }
+    const calibrationForm = document.querySelector('.calibration-upload');
+    const calibrationFile = calibrationForm?.querySelector('input[type="file"]')?.files?.[0];
+    let pendingCalibration = null;
+    if (['process', 'preprocess'].includes(kind) && calibrationForm && calibrationFile) {
+      pendingCalibration = new FormData(calibrationForm);
+    }
     if (kind === 'compare') {
       const input = document.getElementById('comparison-pages');
       const pages = input.value.trim() ? input.value.split(',').map(value => Number(value.trim())) : [];
@@ -282,8 +304,17 @@
     if (pollTimer) window.clearTimeout(pollTimer);
     setBusy(true);
     setStatus('queued');
-    if (message) message.textContent = 'Starting…';
+    if (message) message.textContent = pendingSettings ? 'Saving settings…' : 'Starting…';
     try {
+      if (pendingSettings) {
+        await responseJSON(await fetch(`/projects/${projectId}/settings?ajax=1`, {method: 'POST', body: pendingSettings}));
+        setSettingsDirty(false);
+      }
+      if (pendingCalibration) {
+        const calResponse = await fetch(calibrationForm.action, {method: 'POST', body: pendingCalibration});
+        if (!calResponse.ok) throw new Error('Could not upload white-sheet reference.');
+      }
+      if (message) message.textContent = 'Starting…';
       const data = await responseJSON(await fetch(url, options));
       activeJob = data.job_id;
       pollJob();
@@ -291,6 +322,37 @@
       setBusy(false);
       setStatus('error');
       if (message) message.textContent = error.message;
+    }
+  }
+
+  async function approveAllFlagged(projectId) {
+    if (busy || changing) return;
+    changing = true;
+    if (approveAllBtn) approveAllBtn.disabled = true;
+    try {
+      await responseJSON(await fetch(`/api/projects/${projectId}/pages/approve-all`, {method: 'POST'}));
+      cards().forEach(card => {
+        if (card.dataset.excluded === 'true') return;
+        const meta = card.querySelector('.page-meta');
+        if (meta?.querySelector('.badge-error')) return;
+        const hasOcrWarn = [...(meta?.querySelectorAll('.flag-warn') || [])].some(el => /searchable text/i.test(el.textContent));
+        card.dataset.attention = String(hasOcrWarn);
+        meta?.querySelectorAll('.flag-warn').forEach(el => {
+          if (!/searchable text/i.test(el.textContent)) el.classList.remove('flag-warn');
+        });
+        if (meta && !meta.querySelector('.badge-done')) {
+          const badge = document.createElement('span');
+          badge.className = 'badge badge-done';
+          badge.textContent = 'Approved';
+          meta.prepend(badge);
+        }
+      });
+      filterPages();
+    } catch (error) {
+      if (message) message.textContent = error.message;
+    } finally {
+      changing = false;
+      if (approveAllBtn) approveAllBtn.disabled = false;
     }
   }
 
@@ -302,6 +364,8 @@
     const navigation = event.target.closest('[data-review-nav]');
     if (navigation) { navigate(navigation.dataset.reviewNav); return; }
     if (event.target.closest('[data-close-modal]')) closePreview();
+    const approveAll = event.target.closest('[data-approve-all]');
+    if (approveAll) { approveAllFlagged(approveAll.dataset.approveAll); return; }
     const pageFilter = event.target.closest('[data-page-filter]');
     if (pageFilter) { filter = pageFilter.dataset.pageFilter; filterPages(); }
     const job = event.target.closest('[data-job-kind]');

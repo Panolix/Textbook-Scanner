@@ -140,6 +140,7 @@ def guarded_edit(func):
     @wraps(func)
     def guarded(*args, **kwargs):
         project_id = kwargs.get("project_id", args[0] if args else None)
+        is_ajax = bool(kwargs.get("ajax"))
         try:
             with manager.edit(project_id):
                 result = func(*args, **kwargs)
@@ -147,14 +148,19 @@ def guarded_edit(func):
                     try:
                         save_manifest(project_id)
                     except Exception as exc:  # noqa: BLE001 - edit already committed
-                        return redirect_project(
-                            project_id,
+                        warning = (
                             "Saved, but project metadata could not be updated: "
-                            + str(exc)[:300],
-                            "error",
+                            + str(exc)[:300]
                         )
+                        if is_ajax and isinstance(result, JSONResponse):
+                            body = json.loads(result.body.decode("utf-8"))
+                            body["warning"] = warning
+                            return JSONResponse(body, status_code=result.status_code)
+                        return redirect_project(project_id, warning, "error")
                 return result
         except ProjectBusy as exc:
+            if is_ajax:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             return redirect_project(project_id, str(exc), "error")
 
     return guarded
@@ -206,6 +212,7 @@ def create_project_route(
     source_dir: str = Form(""),
     language: str = Form("de-DE"),
     page_size: str = Form("auto"),
+    split_spreads: str = Form(""),
 ):
     title = title.strip()
     if not title:
@@ -219,6 +226,12 @@ def create_project_route(
         source_dir=source_dir,
         language=language,
         page_size=page_size,
+    )
+    ocr_language = "deu+eng" if language == "de-DE+en-US" else "deu"
+    db.update_project(
+        project_id,
+        split_spreads=1 if split_spreads == "on" else 0,
+        ocr_language=ocr_language,
     )
     return redirect_project(project_id, "Project created")
 
@@ -326,6 +339,7 @@ def project_detail(request: Request, project_id: int):
 @guarded_edit
 def save_settings(
     project_id: int,
+    ajax: bool = False,
     source_dir: str = Form(""),
     flatfield_page: str | None = Form(None),
     split_spreads: str = Form(""),
@@ -343,22 +357,21 @@ def save_settings(
     smart_dewarp: str = Form(""),
     start_import: str = Form(""),
 ):
+    def fail(message: str, status_code: int = 400):
+        if ajax:
+            raise HTTPException(status_code=status_code, detail=message)
+        return redirect_project(project_id, message, "error")
+
     project = db.get_project(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     if db.has_active_job(project_id):
-        return redirect_project(
-            project_id, "Wait for the current job before changing settings", "error"
-        )
+        return fail("Wait for the current job before changing settings", 409)
     page_size, width_mm, height_mm = page_shape(
         page_size, page_width_mm, page_height_mm
     )
     if page_size == "custom" and (width_mm is None or height_mm is None):
-        return redirect_project(
-            project_id,
-            "Custom size needs a width and height between 100 and 500 mm",
-            "error",
-        )
+        return fail("Custom size needs a width and height between 100 and 500 mm")
     pages = db.list_pages(project_id)
     if flatfield_page is None:
         flatfield_value = project["flatfield_page"]
@@ -366,27 +379,19 @@ def save_settings(
         try:
             flatfield_value = int(flatfield_page)
         except ValueError:
-            return redirect_project(
-                project_id, "Flat-field page must be a number", "error"
-            )
+            return fail("Flat-field page must be a number")
     else:
         flatfield_value = None
     if flatfield_value is not None:
         if flatfield_value < 1:
-            return redirect_project(
-                project_id, "Flat-field page must be a positive page number", "error"
-            )
+            return fail("Flat-field page must be a positive page number")
         if pages and not any(page["page_no"] == flatfield_value for page in pages):
-            return redirect_project(
-                project_id, "That flat-field page does not exist", "error"
-            )
+            return fail("That flat-field page does not exist")
     printed = project["first_printed_page"]
     if first_printed_page is not None:
         value = first_printed_page.strip()
         if value and (not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1):
-            return redirect_project(
-                project_id, "First printed page must be between 1 and 999999", "error"
-            )
+            return fail("First printed page must be between 1 and 999999")
         printed = int(value) if value else None
     db.update_project(
         project_id,
@@ -436,9 +441,14 @@ def save_settings(
             db.update_project(project_id, status="needs_ocr")
     if start_import == "1":
         if not source_dir.strip():
-            return redirect_project(project_id, "Set a source folder first", "error")
-        manager.start(project_id, "import", import_images)
+            return fail("Set a source folder first")
+        job_id = manager.start(project_id, "import", import_images)
+        if ajax:
+            return JSONResponse({"ok": True, "job_id": job_id})
         return redirect_project(project_id, "Import started")
+    if ajax:
+        current = db.get_project(project_id)
+        return JSONResponse({"ok": True, "status": current["status"] if current else ""})
     return redirect_project(project_id, "Settings saved")
 
 
@@ -750,6 +760,37 @@ def page_metadata(project_id: int, page_no: int):
             else None,
         },
     }
+
+
+@app.post("/api/projects/{project_id}/pages/approve-all")
+def approve_all_pages(project_id: int):
+    warning = None
+    try:
+        with manager.edit(project_id):
+            if db.get_project(project_id) is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            updated = 0
+            for page in db.list_pages(project_id):
+                if (
+                    not page["excluded"]
+                    and page["status"] == "preprocessed"
+                    and not page["approved"]
+                ):
+                    db.update_page(page["id"], approved=1)
+                    updated += 1
+            try:
+                save_manifest(project_id)
+            except Exception as exc:  # noqa: BLE001 - approvals are committed
+                warning = (
+                    "Approvals saved, but project metadata could not be updated: "
+                    + str(exc)[:300]
+                )
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    result = {"approved_count": updated}
+    if warning:
+        result["warning"] = warning
+    return result
 
 
 @app.post("/api/projects/{project_id}/pages/{page_no}")

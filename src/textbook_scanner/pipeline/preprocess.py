@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import traceback
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import cv2
@@ -33,7 +35,7 @@ from .calibration import (
     reference_wb_gains,
 )
 from .dewarp import dewarp_page
-from .import_images import make_thumb
+from .import_images import make_thumb_from_image
 from .orientation import apply_rotation, detect_rotation
 from .page_geometry import find_page_quad, order_points, single_page_aspect
 from .smart_dewarp import smart_dewarp_page
@@ -203,6 +205,320 @@ def save_jpeg(image: np.ndarray, path: Path, dpi: float) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _preprocess_one_page(
+    page,
+    project,
+    calibration_hash: str | None,
+    reference: np.ndarray | None,
+    external_reference: bool,
+    wb_gains: np.ndarray | None,
+    work_dir: Path,
+    thumb_dir: Path,
+    use_cache: bool,
+    ctx: JobContext,
+) -> tuple[str, int, dict | None, list[str]]:
+    page_no = int(page["page_no"])
+    logs: list[str] = []
+    checkpoint(ctx)
+    try:
+        source = Path(page["source_path"])
+        revision = prep_key(project, page, calibration_hash=calibration_hash)
+        work_path = (
+            work_dir
+            / f"page_{page_no:04d}_{revision[:12]}_{uuid.uuid4().hex[:8]}.jpg"
+        )
+        if (
+            use_cache
+            and page["status"] == "preprocessed"
+            and page["prep_revision"] == revision
+            and page["work_path"]
+            and Path(page["work_path"]).is_file()
+            and file_hash(Path(page["work_path"])) == page["work_hash"]
+        ):
+            logs.append(f"Page {page_no}: reused validated preprocessing")
+            return "cached", page["id"], None, logs
+        image = read_bgr(source)
+        # Keep import-stage provenance, but drop stale processing flags.
+        flags = [
+            flag
+            for flag in (page["flags"] or "").split(",")
+            if flag.startswith(
+                (
+                    "split_spread",
+                    "spread_crop",
+                    "rotated:",
+                    "page_rectified",
+                    "single_page",
+                    "orientation_checked",
+                    "orientation_attempted",
+                    "orientation_review",
+                    "orientation_unavailable",
+                )
+            )
+        ]
+        # A legacy single-page rotation happened in preprocessing, not in
+        # its raw source. Do not mistake that stale flag for an import warp.
+        if (
+            "split_spread" not in flags
+            and "single_page" not in flags
+            and not geometry_path(source).exists()
+        ):
+            flags = [
+                flag
+                for flag in flags
+                if not flag.startswith(("rotated:", "page_rectified"))
+            ]
+        if "single_page" in flags and "low_edge_confidence" in (
+            page["flags"] or ""
+        ):
+            flags.append("low_edge_confidence")
+
+        # Correct in source coordinates before any additional rotation or
+        # UVDoc. Split-page references follow the import's exact geometry.
+        if reference is not None:
+            if external_reference:
+                try:
+                    mapped_reference = page_reference(
+                        reference,
+                        source,
+                        "split_spread" in flags or "single_page" in flags,
+                    )
+                    if not reference_covers_page(mapped_reference):
+                        raise ValueError(
+                            "Sheet does not cover this page's image area"
+                        )
+                except ValueError as exc:
+                    # Handheld/casual reference shots still supply a useful
+                    # global white point. Do not stretch or extrapolate a
+                    # shading map, and do not block the book pipeline.
+                    image = np.clip(
+                        np.rint(
+                            image.astype(np.float32) * wb_gains.reshape(1, 1, 3)
+                        ),
+                        0,
+                        255,
+                    ).astype(np.uint8)
+                    flags.extend(["reference_wb", "reference_wb_only"])
+                    logs.append(
+                        f"Page {page_no}: reference white balance only ({exc})"
+                    )
+                else:
+                    image = apply_flatfield(image, mapped_reference)
+                    flags.extend(["flatfield", "reference_wb"])
+            else:
+                image = apply_flatfield(image, reference)
+                flags.extend(["flatfield", "reference_wb"])
+
+        if page["crop_override"]:
+            x0, y0, x1, y1 = json.loads(page["crop_override"])
+            h, w = image.shape[:2]
+            image = image[
+                round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)
+            ]
+            if min(image.shape[:2]) < 10:
+                raise ValueError("Manual crop is too small")
+            flags.append("manual_crop")
+        already_rotated = (
+            "orientation_attempted" in flags
+            or "orientation_checked" in flags
+            or any(flag.startswith("rotated:") for flag in flags)
+        )
+        if project["auto_rotate"] and not already_rotated:
+            angle = detect_rotation(image, language=project["ocr_language"])
+            if angle:
+                image = apply_rotation(image, angle)
+                flags.append(f"rotated:{angle}")
+                logs.append(f"Page {page_no}: rotated {angle}°")
+        elif already_rotated:
+            logs.append(f"Page {page_no}: using orientation checked at import")
+
+        # Bring existing raw single-page imports through the same known-
+        # aspect warp before UVDoc can zoom or crop their margins. This is
+        # a processing flag, not import provenance: every rerun starts raw.
+        if (
+            project["smart_crop"]
+            and not page["crop_override"]
+            and "split_spread" not in flags
+            and "single_page" not in flags
+        ):
+            quad = find_page_quad(image)
+            if quad is not None:
+                aspect = single_page_aspect(
+                    quad,
+                    project["page_size"],
+                    project["page_width_mm"],
+                    project["page_height_mm"],
+                )
+                image = warp_spread_page(image, quad, aspect)
+                flags.append("page_warped")
+            else:
+                flags.append("low_edge_confidence")
+                logs.append(
+                    f"Page {page_no}: paper edge not found; keeping full frame for review"
+                )
+
+        if (
+            project["dewarp"]
+            and "page_rectified" not in flags
+            and "page_warped" not in flags
+        ):
+            try:
+                image = dewarp_page(image)
+                flags.append("dewarped")
+            except Exception as exc:  # noqa: BLE001
+                logs.append(f"Page {page_no}: UVDoc dewarp failed: {exc}")
+                flags.append("dewarp_failed")
+        elif project["dewarp"]:
+            # UVDoc zooms and shifts the page. Once the four-point warp
+            # has squared it, that only eats the margins.
+            logs.append(
+                f"Page {page_no}: page already flattened by the four-point "
+                "warp; skipping UVDoc"
+            )
+
+        if project["auto_wb"] and reference is None:
+            image = auto_white_balance(image)
+            flags.append("auto_wb")
+
+        if "page_rectified" in flags or "page_warped" in flags:
+            # The page was already warped to a straight paper rectangle at
+            # import; re-detecting edges here would only crop it again.
+            logs.append(f"Page {page_no}: using import-rectified page")
+        elif (
+            "split_spread" in flags
+            and project["smart_crop"]
+            and not page["crop_override"]
+        ):
+            quad = find_page_quad(image)
+            if quad is None and project["smart_crop"]:
+                box = bright_page_box(image)
+                if box is not None:
+                    image = crop_box(image, box, margin_ratio=0.012)
+                    flags.append("smart_crop")
+                    logs.append(f"Page {page_no}: smart-cropped to page area")
+                    quad = find_page_quad(image)
+            if quad is None:
+                # Do not crop blindly: keeping the frame is safer than
+                # cutting a map or a poster. The flag tells the user to
+                # review the page.
+                flags.append("low_edge_confidence")
+                logs.append(f"Page {page_no}: page edge not found; keeping full frame")
+            else:
+                image = warp_page(image, quad)
+
+        if "page_rectified" in flags or "page_warped" in flags:
+            # The four-point warp already squared the page, and Hough
+            # deskew on an illustration-heavy page tends to over-rotate.
+            logs.append(f"Page {page_no}: page already squared by the four-point warp")
+        elif (
+            "split_spread" in flags
+            and project["smart_crop"]
+            and not page["crop_override"]
+        ):
+            image, angle = deskew(image)
+            if abs(angle) >= 0.25:
+                flags.append(f"deskewed:{angle:.2f}")
+
+        # Uncertain pages keep their outer margins; manual crops are explicit.
+        if page["rotation_override"]:
+            image = apply_rotation(image, page["rotation_override"])
+            flags.append(f"manual_rotation:{page['rotation_override']}")
+        image, dpi_meta = fit_to_page(
+            image,
+            project["page_size"],
+            int(project["dpi"]),
+            project["page_width_mm"],
+            project["page_height_mm"],
+        )
+        before_dewarp = work_path.with_name(work_path.stem + "_before_dewarp.jpg")
+        report_path = work_path.with_suffix(".dewarp.json")
+        report = {
+            "status": "disabled",
+            "reason": "disabled_in_settings",
+            "metrics": {},
+        }
+        use_curl = curl_enabled(project, page)
+        if use_curl and ("page_rectified" in flags or "page_warped" in flags):
+            try:
+                correction = smart_dewarp_page(
+                    image, project["ocr_language"] or "deu"
+                )
+                report = {
+                    "status": correction.status,
+                    "reason": correction.reason,
+                    "metrics": correction.metrics,
+                }
+                if correction.status == "accepted":
+                    save_jpeg(image, before_dewarp, dpi_meta)
+                    report["before_hash"] = file_hash(before_dewarp)
+                    image = correction.image
+                    flags.append("smart_dewarped")
+                elif correction.status == "review":
+                    flags.append("dewarp_review")
+                logs.append(
+                    f"Page {page_no}: automatic curl check {correction.status} — {correction.reason.replace('_', ' ')}"
+                )
+            except Exception as exc:
+                # A failed quality check must never drop a book page or
+                # replace it with an unchecked experimental correction.
+                report = {
+                    "status": "review",
+                    "reason": "check_failed",
+                    "error": str(exc),
+                    "metrics": {},
+                }
+                flags.append("dewarp_review")
+                logs.append(
+                    f"Page {page_no}: automatic curl check unavailable; keeping page ({exc})"
+                )
+        elif use_curl:
+            report = {
+                "status": "skipped",
+                "reason": "page_geometry_uncertain",
+                "metrics": {},
+            }
+        if "smart_dewarped" not in flags:
+            before_dewarp.unlink(missing_ok=True)
+        write_json(report_path, report)
+        if max(image.shape[:2]) < 1500:
+            flags.append("low_resolution")
+        if image.shape[1] > image.shape[0]:
+            flags.append("landscape")
+
+        checkpoint(ctx)
+        save_jpeg(image, work_path, dpi_meta)
+        thumb_path = thumb_dir / work_path.name
+        make_thumb_from_image(
+            Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)), thumb_path
+        )
+        return (
+            "ok",
+            page["id"],
+            {
+                "work_path": str(work_path),
+                "thumb_path": str(thumb_path),
+                "width": int(image.shape[1]),
+                "height": int(image.shape[0]),
+                "status": "preprocessed",
+                "flags": ",".join(flags),
+                "prep_revision": revision,
+                "work_hash": file_hash(work_path),
+            },
+            logs,
+        )
+    except JobCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one bad page must not stop the book
+        logs.append(f"Page {page_no}: ERROR {exc}")
+        logs.append(traceback.format_exc())
+        return (
+            "error",
+            page["id"],
+            {"status": "error", "flags": "error", "prep_revision": ""},
+            logs,
+        )
+
+
 def preprocess_project(project_id: int, ctx: JobContext) -> None:
     project = project_for_job(project_id, ctx)
     if project is None:
@@ -250,12 +566,14 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
 
     errors = 0
     total = len(pages)
-    for index, page in enumerate(pages, start=1):
+    todo = []
+    done = 0
+    for page in pages:
         checkpoint(ctx)
         page_no = int(page["page_no"])
-        ctx.progress(5 + int(90 * index / total), f"Page {page_no}/{total}")
         if page["excluded"]:
             ctx.log(f"Page {page_no}: explicitly excluded")
+            done += 1
             continue
         if reference_page and page_no == int(reference_page):
             db.update_page(
@@ -265,296 +583,73 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 work_path="",
             )
             ctx.log(f"Page {page_no}: reference page, excluded from output")
+            done += 1
             continue
-        try:
-            source = Path(page["source_path"])
-            revision = prep_key(project, page, calibration_hash=calibration_hash)
-            work_path = (
-                work_dir
-                / f"page_{page_no:04d}_{revision[:12]}_{uuid.uuid4().hex[:8]}.jpg"
-            )
-            if (
-                getattr(ctx, "cache", False)
-                and page["status"] == "preprocessed"
-                and page["prep_revision"] == revision
-                and page["work_path"]
-                and Path(page["work_path"]).is_file()
-                and file_hash(Path(page["work_path"])) == page["work_hash"]
-            ):
-                ctx.log(f"Page {page_no}: reused validated preprocessing")
-                if hasattr(ctx, "metrics"):
-                    ctx.metrics["cache_hits"] += 1
-                continue
-            image = read_bgr(source)
-            # Keep import-stage provenance, but drop stale processing flags.
-            flags = [
-                flag
-                for flag in (page["flags"] or "").split(",")
-                if flag.startswith(
-                    (
-                        "split_spread",
-                        "spread_crop",
-                        "rotated:",
-                        "page_rectified",
-                        "single_page",
-                        "orientation_checked",
-                        "orientation_attempted",
-                        "orientation_review",
-                        "orientation_unavailable",
-                    )
-                )
-            ]
-            # A legacy single-page rotation happened in preprocessing, not in
-            # its raw source. Do not mistake that stale flag for an import warp.
-            if (
-                "split_spread" not in flags
-                and "single_page" not in flags
-                and not geometry_path(source).exists()
-            ):
-                flags = [
-                    flag
-                    for flag in flags
-                    if not flag.startswith(("rotated:", "page_rectified"))
-                ]
-            if "single_page" in flags and "low_edge_confidence" in (
-                page["flags"] or ""
-            ):
-                flags.append("low_edge_confidence")
+        todo.append(page)
 
-            # Correct in source coordinates before any additional rotation or
-            # UVDoc. Split-page references follow the import's exact geometry.
-            if reference is not None:
-                if external_reference:
-                    try:
-                        mapped_reference = page_reference(
-                            reference,
-                            source,
-                            "split_spread" in flags or "single_page" in flags,
-                        )
-                        if not reference_covers_page(mapped_reference):
-                            raise ValueError(
-                                "Sheet does not cover this page's image area"
-                            )
-                    except ValueError as exc:
-                        # Handheld/casual reference shots still supply a useful
-                        # global white point. Do not stretch or extrapolate a
-                        # shading map, and do not block the book pipeline.
-                        image = np.clip(
-                            np.rint(
-                                image.astype(np.float32) * wb_gains.reshape(1, 1, 3)
-                            ),
-                            0,
-                            255,
-                        ).astype(np.uint8)
-                        flags.extend(["reference_wb", "reference_wb_only"])
-                        ctx.log(f"Page {page_no}: reference white balance only ({exc})")
-                    else:
-                        image = apply_flatfield(image, mapped_reference)
-                        flags.extend(["flatfield", "reference_wb"])
-                else:
-                    image = apply_flatfield(image, reference)
-                    flags.extend(["flatfield", "reference_wb"])
+    use_cache = bool(getattr(ctx, "cache", False))
+    workers = max(1, min(4 if project["dewarp"] else 6, os.cpu_count() or 1, len(todo)))
 
-            if page["crop_override"]:
-                x0, y0, x1, y1 = json.loads(page["crop_override"])
-                h, w = image.shape[:2]
-                image = image[
-                    round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)
-                ]
-                if min(image.shape[:2]) < 10:
-                    raise ValueError("Manual crop is too small")
-                flags.append("manual_crop")
-            already_rotated = (
-                "orientation_attempted" in flags
-                or "orientation_checked" in flags
-                or any(flag.startswith("rotated:") for flag in flags)
-            )
-            if project["auto_rotate"] and not already_rotated:
-                angle = detect_rotation(image, language=project["ocr_language"])
-                if angle:
-                    image = apply_rotation(image, angle)
-                    flags.append(f"rotated:{angle}")
-                    ctx.log(f"Page {page_no}: rotated {angle}°")
-            elif already_rotated:
-                ctx.log(f"Page {page_no}: using orientation checked at import")
-
-            # Bring existing raw single-page imports through the same known-
-            # aspect warp before UVDoc can zoom or crop their margins. This is
-            # a processing flag, not import provenance: every rerun starts raw.
-            if (
-                project["smart_crop"]
-                and not page["crop_override"]
-                and "split_spread" not in flags
-                and "single_page" not in flags
-            ):
-                quad = find_page_quad(image)
-                if quad is not None:
-                    aspect = single_page_aspect(
-                        quad,
-                        project["page_size"],
-                        project["page_width_mm"],
-                        project["page_height_mm"],
-                    )
-                    image = warp_spread_page(image, quad, aspect)
-                    flags.append("page_warped")
-                else:
-                    flags.append("low_edge_confidence")
-                    ctx.log(
-                        f"Page {page_no}: paper edge not found; keeping full frame for review"
-                    )
-
-            if (
-                project["dewarp"]
-                and "page_rectified" not in flags
-                and "page_warped" not in flags
-            ):
-                try:
-                    image = dewarp_page(image)
-                    flags.append("dewarped")
-                except Exception as exc:  # noqa: BLE001
-                    ctx.log(f"Page {page_no}: UVDoc dewarp failed: {exc}")
-                    flags.append("dewarp_failed")
-            elif project["dewarp"]:
-                # UVDoc zooms and shifts the page. Once the four-point warp
-                # has squared it, that only eats the margins.
-                ctx.log(
-                    f"Page {page_no}: page already flattened by the four-point "
-                    "warp; skipping UVDoc"
-                )
-
-            if project["auto_wb"] and reference is None:
-                image = auto_white_balance(image)
-                flags.append("auto_wb")
-
-            if "page_rectified" in flags or "page_warped" in flags:
-                # The page was already warped to a straight paper rectangle at
-                # import; re-detecting edges here would only crop it again.
-                ctx.log(f"Page {page_no}: using import-rectified page")
-            elif (
-                "split_spread" in flags
-                and project["smart_crop"]
-                and not page["crop_override"]
-            ):
-                quad = find_page_quad(image)
-                h, w = image.shape[:2]
-                if quad is None and project["smart_crop"]:
-                    box = bright_page_box(image)
-                    if box is not None:
-                        image = crop_box(image, box, margin_ratio=0.012)
-                        flags.append("smart_crop")
-                        ctx.log(f"Page {page_no}: smart-cropped to page area")
-                        quad = find_page_quad(image)
-                        h, w = image.shape[:2]
-                if quad is None:
-                    # Do not crop blindly: keeping the frame is safer than
-                    # cutting a map or a poster. The flag tells the user to
-                    # review the page.
-                    flags.append("low_edge_confidence")
-                    ctx.log(f"Page {page_no}: page edge not found; keeping full frame")
-                else:
-                    image = warp_page(image, quad)
-
-            if "page_rectified" in flags or "page_warped" in flags:
-                # The four-point warp already squared the page, and Hough
-                # deskew on an illustration-heavy page tends to over-rotate.
-                ctx.log(f"Page {page_no}: page already squared by the four-point warp")
-            elif (
-                "split_spread" in flags
-                and project["smart_crop"]
-                and not page["crop_override"]
-            ):
-                image, angle = deskew(image)
-                if abs(angle) >= 0.25:
-                    flags.append(f"deskewed:{angle:.2f}")
-
-            # Uncertain pages keep their outer margins; manual crops are explicit.
-            if page["rotation_override"]:
-                image = apply_rotation(image, page["rotation_override"])
-                flags.append(f"manual_rotation:{page['rotation_override']}")
-            image, dpi_meta = fit_to_page(
-                image,
-                project["page_size"],
-                int(project["dpi"]),
-                project["page_width_mm"],
-                project["page_height_mm"],
-            )
-            before_dewarp = work_path.with_name(work_path.stem + "_before_dewarp.jpg")
-            report_path = work_path.with_suffix(".dewarp.json")
-            report = {
-                "status": "disabled",
-                "reason": "disabled_in_settings",
-                "metrics": {},
-            }
-            use_curl = curl_enabled(project, page)
-            if use_curl and ("page_rectified" in flags or "page_warped" in flags):
-                try:
-                    correction = smart_dewarp_page(
-                        image, project["ocr_language"] or "deu"
-                    )
-                    report = {
-                        "status": correction.status,
-                        "reason": correction.reason,
-                        "metrics": correction.metrics,
-                    }
-                    if correction.status == "accepted":
-                        save_jpeg(image, before_dewarp, dpi_meta)
-                        report["before_hash"] = file_hash(before_dewarp)
-                        image = correction.image
-                        flags.append("smart_dewarped")
-                    elif correction.status == "review":
-                        flags.append("dewarp_review")
-                    ctx.log(
-                        f"Page {page_no}: automatic curl check {correction.status} — {correction.reason.replace('_', ' ')}"
-                    )
-                except Exception as exc:
-                    # A failed quality check must never drop a book page or
-                    # replace it with an unchecked experimental correction.
-                    report = {
-                        "status": "review",
-                        "reason": "check_failed",
-                        "error": str(exc),
-                        "metrics": {},
-                    }
-                    flags.append("dewarp_review")
-                    ctx.log(
-                        f"Page {page_no}: automatic curl check unavailable; keeping page ({exc})"
-                    )
-            elif use_curl:
-                report = {
-                    "status": "skipped",
-                    "reason": "page_geometry_uncertain",
-                    "metrics": {},
-                }
-            if "smart_dewarped" not in flags:
-                before_dewarp.unlink(missing_ok=True)
-            write_json(report_path, report)
-            if max(image.shape[:2]) < 1500:
-                flags.append("low_resolution")
-            if image.shape[1] > image.shape[0]:
-                flags.append("landscape")
-
-            checkpoint(ctx)
-            save_jpeg(image, work_path, dpi_meta)
-            thumb_path = thumb_dir / work_path.name
-            make_thumb(work_path, thumb_path)
-            db.update_page(
-                page["id"],
-                work_path=str(work_path),
-                thumb_path=str(thumb_path),
-                width=int(image.shape[1]),
-                height=int(image.shape[0]),
-                status="preprocessed",
-                flags=",".join(flags),
-                prep_revision=revision,
-                work_hash=file_hash(work_path),
-            )
-        except JobCancelled:
-            raise
-        except Exception as exc:  # noqa: BLE001 - one bad page must not stop the book
+    def apply_result(outcome: str, page_id: int, update: dict | None, logs: list[str]):
+        nonlocal errors, done
+        for msg in logs:
+            ctx.log(msg)
+        if outcome == "cached":
+            if hasattr(ctx, "metrics"):
+                ctx.metrics["cache_hits"] += 1
+        elif outcome == "ok" and update is not None:
+            db.update_page(page_id, **update)
+        elif outcome == "error" and update is not None:
             errors += 1
-            ctx.log(f"Page {page_no}: ERROR {exc}")
-            ctx.log(traceback.format_exc())
-            db.update_page(page["id"], status="error", flags="error", prep_revision="")
+            db.update_page(page_id, **update)
+        done += 1
+
+    if workers <= 1:
+        for page in todo:
+            page_no = int(page["page_no"])
+            ctx.progress(5 + int(90 * (done + 1) / total), f"Page {page_no}/{total}")
+            outcome, page_id, update, logs = _preprocess_one_page(
+                page,
+                project,
+                calibration_hash,
+                reference,
+                external_reference,
+                wb_gains,
+                work_dir,
+                thumb_dir,
+                use_cache,
+                ctx,
+            )
+            apply_result(outcome, page_id, update, logs)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="prep") as pool:
+            futures = {
+                pool.submit(
+                    _preprocess_one_page,
+                    page,
+                    project,
+                    calibration_hash,
+                    reference,
+                    external_reference,
+                    wb_gains,
+                    work_dir,
+                    thumb_dir,
+                    use_cache,
+                    ctx,
+                ): int(page["page_no"])
+                for page in todo
+            }
+            try:
+                for future in as_completed(futures):
+                    checkpoint(ctx)
+                    page_no = futures[future]
+                    outcome, page_id, update, logs = future.result()
+                    apply_result(outcome, page_id, update, logs)
+                    ctx.progress(5 + int(90 * done / total), f"Page {page_no}/{total}")
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
 
     status = "preprocessed_with_errors" if errors else "preprocessed"
     db.update_project(project_id, status=status)
