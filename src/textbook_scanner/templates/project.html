@@ -99,6 +99,10 @@
                 <span>Neutralize paper (auto WB)</span>
               </label>
               <label class="check">
+                <input type="checkbox" name="level_lighting" {% if project['level_lighting'] %}checked{% endif %}>
+                <span>Level uneven lighting (soft flatbed)</span>
+              </label>
+              <label class="check">
                 <input type="checkbox" name="smart_dewarp" {% if project['smart_dewarp'] %}checked{% endif %}>
                 <span>Automatic curl correction (checked)</span>
               </label>

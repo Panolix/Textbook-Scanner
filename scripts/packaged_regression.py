@@ -178,6 +178,7 @@ def main():
                 "split_spreads": "on",
                 "auto_rotate": "on",
                 "smart_crop": "on",
+                "level_lighting": "on",
                 "smart_dewarp": "on",
                 "ocr_engine": args.engine,
                 "ocr_language": "deu",

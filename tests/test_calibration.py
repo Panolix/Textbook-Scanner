@@ -25,7 +25,11 @@ from textbook_scanner.pipeline.calibration import (
     store_reference,
 )
 from textbook_scanner.pipeline.import_images import import_images
-from textbook_scanner.pipeline.preprocess import apply_flatfield, preprocess_project
+from textbook_scanner.pipeline.preprocess import (
+    apply_flatfield,
+    level_page_lighting,
+    preprocess_project,
+)
 from textbook_scanner.pipeline.build_pdf import build_pdf
 from textbook_scanner.pipeline.spread import warp_spread_page
 from textbook_scanner.pipeline.smart_dewarp import SmartDewarpResult
@@ -445,6 +449,67 @@ class LightCorrectionTests(unittest.TestCase):
                 page_reference(reference, source, True),
                 cv2.rotate(reference, cv2.ROTATE_180)[25:260, 40:190],
             )
+
+    def test_level_page_lighting_reduces_shading_while_preserving_color(self):
+        x = np.linspace(0.65, 1.0, 400, dtype=np.float32)[None, :, None]
+        page = np.broadcast_to(x * 230.0, (500, 400, 3)).astype(np.uint8).copy()
+        page[180:260, 140:260] = (30, 50, 210)
+        leveled = level_page_lighting(page)
+        self.assertLess(
+            float(leveled[50, 20:380].mean(axis=1).std()),
+            float(page[50, 20:380].mean(axis=1).std()) * 0.45,
+        )
+        patch_color = leveled[200:240, 160:240].mean(axis=(0, 1))
+        self.assertGreater(float(patch_color[2]), float(patch_color[0]) + 100)
+        dark = np.zeros((120, 100, 3), np.uint8)
+        np.testing.assert_array_equal(level_page_lighting(dark), dark)
+
+
+class LevelLightingSettingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="textbook-level-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.paths = patch.multiple(
+            settings,
+            APP_ROOT=self.root,
+            DATA_DIR=self.root / "data",
+            PROJECTS_DIR=self.root / "projects",
+            DB_PATH=self.root / "data" / "app.db",
+            LOG_DIR=self.root / "data" / "logs",
+        )
+        self.paths.start()
+        self.addCleanup(self.paths.stop)
+        self.client = self.enterContext(TestClient(app))
+        self.source = self.root / "camera"
+        self.source.mkdir()
+        (self.source / "page.jpg").write_bytes(image_bytes(colour=(210, 205, 195)))
+        self.pid = db.create_project("Level test", "", str(self.source), page_size="auto")
+        db.update_project(self.pid, auto_rotate=0, smart_dewarp=0)
+
+    def test_level_lighting_defaults_on_toggles_and_skips_after_flatfield(self):
+        self.assertEqual(db.get_project(self.pid)["level_lighting"], 1)
+        import_images(self.pid, QuietContext())
+        preprocess_project(self.pid, QuietContext())
+        self.assertIn("leveled_lighting", db.list_pages(self.pid)[0]["flags"])
+
+        # Full matching flatfield skips level_page_lighting to avoid double correction.
+        self.client.post(
+            f"/projects/{self.pid}/calibration",
+            files={"white_sheet": ("ws.png", image_bytes(), "image/png")},
+            follow_redirects=False,
+        )
+        preprocess_project(self.pid, QuietContext())
+        flags = db.list_pages(self.pid)[0]["flags"]
+        self.assertIn("flatfield", flags)
+        self.assertNotIn("leveled_lighting", flags)
+
+        # Unchecking disables it.
+        self.client.post(
+            f"/projects/{self.pid}/settings",
+            data={"source_dir": str(self.source)},
+        )
+        self.assertEqual(db.get_project(self.pid)["level_lighting"], 0)
 
 
 if __name__ == "__main__":

@@ -100,6 +100,68 @@ def auto_white_balance(image: np.ndarray) -> np.ndarray:
     return np.clip(corrected, 0, 255).astype(np.uint8)
 
 
+def level_page_lighting(
+    image: np.ndarray,
+    *,
+    strength: float = 0.75,
+    target_white: float = 242.0,
+    neutralize_cast: float = 0.70,
+) -> np.ndarray:
+    """Soft flatbed lighting: level uneven shading from bright low-chroma paper regions."""
+    h, w = image.shape[:2]
+    if min(h, w) < 32:
+        return image
+    scale = min(1.0, 900.0 / max(h, w))
+    sw, sh = max(32, round(w * scale)), max(32, round(h * scale))
+    small = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    hsv = cv2.cvtColor(small.astype(np.uint8), cv2.COLOR_BGR2HSV)
+    sat = hsv[..., 1].astype(np.float32)
+    val = hsv[..., 2].astype(np.float32)
+
+    local_max = cv2.dilate(val, np.ones((21, 21), np.uint8))
+    sat_thresh = max(38.0, float(np.percentile(sat, 55)) * 1.4)
+    paper = (val >= np.maximum(85.0, local_max * 0.80)) & (sat <= sat_thresh)
+    if int(paper.sum()) < sw * sh * 0.05:
+        paper = val >= np.percentile(val, 75)
+
+    gw, gh = 24, 32
+    cell_x = np.linspace(0, sw, gw + 1, dtype=int)
+    cell_y = np.linspace(0, sh, gh + 1, dtype=int)
+    grid_rgb = np.zeros((gh, gw, 3), dtype=np.float32)
+    grid_w = np.zeros((gh, gw), dtype=np.float32)
+    for iy in range(gh):
+        y0, y1 = cell_y[iy], cell_y[iy + 1]
+        for ix in range(gw):
+            x0, x1 = cell_x[ix], cell_x[ix + 1]
+            mask = paper[y0:y1, x0:x1]
+            if int(mask.sum()) >= 12:
+                pts = small[y0:y1, x0:x1][mask]
+                grid_rgb[iy, ix] = np.percentile(pts, 75, axis=0)
+                grid_w[iy, ix] = 1.0
+
+    if int(grid_w.sum()) == 0:
+        return image
+
+    sigma_g = 2.5
+    w_blur = cv2.GaussianBlur(grid_w, (0, 0), sigmaX=sigma_g, sigmaY=sigma_g)
+    rgb_blur = cv2.GaussianBlur(
+        grid_rgb * grid_w[..., None], (0, 0), sigmaX=sigma_g, sigmaY=sigma_g
+    )
+    bg_grid = rgb_blur / np.maximum(w_blur[..., None], 1e-4)
+    bg_grid = cv2.GaussianBlur(bg_grid, (0, 0), sigmaX=1.2, sigmaY=1.2)
+    bg = cv2.resize(bg_grid, (w, h), interpolation=cv2.INTER_CUBIC)
+    bg = np.maximum(bg, 40.0)
+
+    bg_luma = bg.mean(axis=2, keepdims=True)
+    target_rgb = target_white * (
+        neutralize_cast + (1.0 - neutralize_cast) * (bg / np.maximum(bg_luma, 1.0))
+    )
+    gain = np.clip(target_rgb / bg, 0.88, 1.45)
+    blended_gain = (1.0 - strength) + gain * strength
+    return np.clip(image.astype(np.float32) * blended_gain, 0, 255).astype(np.uint8)
+
+
 def warp_page(image: np.ndarray, points: np.ndarray, margin: int = 12) -> np.ndarray:
     rect = order_points(points)
     tl, tr, br, bl = rect
@@ -430,6 +492,10 @@ def _preprocess_one_page(
             project["page_width_mm"],
             project["page_height_mm"],
         )
+        if project["level_lighting"] and "flatfield" not in flags:
+            image = level_page_lighting(image)
+            flags.append("leveled_lighting")
+            logs.append(f"Page {page_no}: leveled uneven lighting (soft flatbed)")
         before_dewarp = work_path.with_name(work_path.stem + "_before_dewarp.jpg")
         report_path = work_path.with_suffix(".dewarp.json")
         report = {

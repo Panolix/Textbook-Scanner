@@ -1,6 +1,6 @@
 [project]
 name = "textbook-scanner"
-version = "0.2.3"
+version = "0.2.4"
 description = "Local camera-to-searchable-PDF pipeline for textbook pages"
 readme = "README.md"
 authors = [

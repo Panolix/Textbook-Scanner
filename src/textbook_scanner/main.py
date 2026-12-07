@@ -351,6 +351,7 @@ def save_settings(
     ocr_language: str = Form("deu"),
     first_printed_page: str | None = Form(None),
     auto_wb: str = Form(""),
+    level_lighting: str = Form(""),
     auto_rotate: str = Form(""),
     smart_crop: str = Form(""),
     dewarp: str = Form(""),
@@ -410,6 +411,7 @@ def save_settings(
         if ocr_language in ("deu", "deu+eng", "eng")
         else "deu",
         auto_wb=1 if auto_wb == "on" else 0,
+        level_lighting=1 if level_lighting == "on" else 0,
         auto_rotate=1 if auto_rotate == "on" else 0,
         smart_crop=1 if smart_crop == "on" else 0,
         dewarp=1 if dewarp == "on" else 0,
@@ -428,7 +430,14 @@ def save_settings(
             )
         elif any(
             project[key] != updated[key]
-            for key in ("dpi", "auto_wb", "dewarp", "smart_dewarp", "flatfield_page")
+            for key in (
+                "dpi",
+                "auto_wb",
+                "level_lighting",
+                "dewarp",
+                "smart_dewarp",
+                "flatfield_page",
+            )
         ) or (
             any(curl_enabled(updated, page) for page in pages)
             and project["ocr_language"] != updated["ocr_language"]

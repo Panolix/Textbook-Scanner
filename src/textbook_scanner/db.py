@@ -135,6 +135,10 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN smart_dewarp INTEGER NOT NULL DEFAULT 1"
             )
+        if "level_lighting" not in columns:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN level_lighting INTEGER NOT NULL DEFAULT 1"
+            )
         for name, declaration in {
             "original_catalog": "TEXT NOT NULL DEFAULT '[]'",
             "import_source_dir": "TEXT NOT NULL DEFAULT ''",
@@ -250,6 +254,7 @@ def update_project(project_id: int, **fields: Any) -> None:
         "ocr_engine",
         "ocr_language",
         "auto_wb",
+        "level_lighting",
         "auto_rotate",
         "smart_crop",
         "dewarp",

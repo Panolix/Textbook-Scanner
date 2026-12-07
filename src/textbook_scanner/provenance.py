@@ -24,6 +24,7 @@ IMPORT_FIELDS = (
 PREP_FIELDS = (
     "dpi",
     "auto_wb",
+    "level_lighting",
     "dewarp",
     "smart_dewarp",
     "smart_crop",
