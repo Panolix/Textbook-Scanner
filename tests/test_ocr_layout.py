@@ -1,0 +1,223 @@
+"""Tests for general layout-aware multi-column OCR and table/single-column safety."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import img2pdf
+import numpy as np
+import ocrmypdf
+import pypdf
+from PIL import Image, ImageDraw, ImageFont
+
+from textbook_scanner import ocr_layout, settings
+
+
+def _load_font(size: int) -> ImageFont.ImageFont:
+    for candidate in (
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\calibri.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ):
+        if Path(candidate).is_file():
+            return ImageFont.truetype(candidate, size=size)
+    return ImageFont.load_default(size=size)
+
+
+class LayoutSegmentationTests(unittest.TestCase):
+    def test_single_column_block_prose_stays_unsplit(self):
+        img = Image.new("RGB", (1685, 2339), (245, 245, 245))
+        draw = ImageDraw.Draw(img)
+        title_font = _load_font(42)
+        body_font = _load_font(26)
+        draw.text(
+            (160, 180),
+            "Die Verfassung der Republik",
+            fill=(25, 25, 25),
+            font=title_font,
+        )
+        y = 280
+        line = "Im Zentrum der politischen Ordnung stand das Zusammenspiel von Senat und Volk."
+        for _ in range(3):
+            for _ in range(10):
+                draw.text((160, y), line, fill=(30, 30, 30), font=body_font)
+                y += 40
+            y += 36
+        draw.text((1450, 2220), "24", fill=(30, 30, 30), font=body_font)
+        bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        blocks, _, _ = ocr_layout.detect_layout_regions(bgr)
+        has_columns = any((x1 - x0) < bgr.shape[1] * 0.90 for x0, _, x1, _ in blocks)
+        self.assertFalse(has_columns, f"Unexpected column split: {blocks}")
+
+    def test_three_column_prose_with_gutter_numbers_splits_cleanly(self):
+        img = Image.new("RGB", (1685, 2339), (244, 244, 242))
+        draw = ImageDraw.Draw(img)
+        font = _load_font(22)
+        cols = [
+            (90, "Die erste Spalte handelt von Rom und dem Gesetz."),
+            (640, "Die zweite Spalte berichtet vom Forum Romanum."),
+            (1190, "Die dritte Spalte beschreibt die gesamte Stadt."),
+        ]
+        for row in range(24):
+            y = 320 + row * 44
+            for col_idx, (x, text) in enumerate(cols):
+                draw.text((x, y), text, fill=(25, 25, 25), font=font)
+                if row % 5 == 4 and col_idx > 0:
+                    draw.text((x - 32, y + 2), str((col_idx * 25) + row), fill=(50, 50, 50), font=_load_font(16))
+        bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        blocks, words, med_h = ocr_layout.detect_layout_regions(bgr)
+        narrow = [b for b in blocks if (b[2] - b[0]) < bgr.shape[1] * 0.45]
+        self.assertEqual(len(narrow), 3, f"Expected 3 columns, got {blocks}")
+        # Verify strict left-to-right column order
+        self.assertLess(narrow[0][2], narrow[1][2])
+        self.assertLess(narrow[1][2], narrow[2][2])
+        # Seam crop of Column 1 must zero out words belonging to Column 2
+        crop_col1, _, _ = ocr_layout._crop_region_image(bgr, narrow[0], words, med_h)
+        self.assertLess(crop_col1.shape[1], 700)
+
+    def test_pastel_callout_box_is_not_treated_as_opaque_artwork(self):
+        img = Image.new("RGB", (1685, 2339), (248, 248, 248))
+        draw = ImageDraw.Draw(img)
+        font = _load_font(24)
+        # Draw a flat pastel blue callout box across the left side
+        draw.rectangle((80, 300, 820, 1200), fill=(212, 232, 248))
+        for row in range(14):
+            y = 340 + row * 48
+            draw.text(
+                (110, y),
+                "Infobox: Hier stehen wichtige Begriffe zum Thema.",
+                fill=(20, 25, 30),
+                font=font,
+            )
+            draw.text(
+                (900, y),
+                "Der Haupttext auf der rechten Seite laeuft hier weiter.",
+                fill=(20, 25, 30),
+                font=font,
+            )
+        bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        _, art_boxes, _, _ = ocr_layout._analyze_page_elements(bgr)
+        # Ensure the pastel box itself did not become an artwork box covering all text
+        covering_art = [
+            a for a in art_boxes if (a[2] - a[0]) > 500 and (a[3] - a[1]) > 500
+        ]
+        self.assertEqual(covering_art, [], f"Pastel box misread as artwork: {art_boxes}")
+        blocks, _, _ = ocr_layout.detect_layout_regions(bgr)
+        cols = [b for b in blocks if (b[2] - b[0]) < bgr.shape[1] * 0.65]
+        self.assertEqual(len(cols), 2, f"Expected sidebar + main split, got {blocks}")
+
+    def test_borderless_short_cell_table_keeps_row_order(self):
+        img = Image.new("RGB", (1685, 2339), (246, 246, 246))
+        draw = ImageDraw.Draw(img)
+        font = _load_font(24)
+        pairs = [
+            ("senatus", "Senat"),
+            ("plebs", "Volk"),
+            ("consul", "Konsul"),
+            ("lex", "Gesetz"),
+            ("pax", "Frieden"),
+            ("rex", "Koenig"),
+            ("urbs", "Stadt"),
+            ("bellum", "Krieg"),
+        ]
+        for idx, (left, right) in enumerate(pairs):
+            y = 400 + idx * 52
+            draw.text((220, y), left, fill=(25, 25, 25), font=font)
+            draw.text((920, y), right, fill=(25, 25, 25), font=font)
+        bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        blocks, _, _ = ocr_layout.detect_layout_regions(bgr)
+        has_columns = any((x1 - x0) < bgr.shape[1] * 0.90 for x0, _, x1, _ in blocks)
+        self.assertFalse(has_columns, f"Table should not split vertically: {blocks}")
+
+    def test_plugin_selects_matching_layout_wrapper_for_engine(self):
+        tess = ocr_layout.get_ocr_engine(SimpleNamespace(ocr_engine="tesseract"))
+        self.assertIsInstance(tess, ocr_layout.LayoutTesseractEngine)
+        self.assertTrue(tess.supports_generate_ocr())
+        rapid = ocr_layout.get_ocr_engine(SimpleNamespace(ocr_engine="rapidocr"))
+        self.assertEqual(type(rapid).__name__, "LayoutRapidOcrEngine")
+        self.assertTrue(rapid.supports_generate_ocr())
+
+    @unittest.skipUnless(
+        settings.find_tesseract() is not None, "Tesseract not installed"
+    )
+    def test_end_to_end_pdf_reads_column_one_before_column_two(self):
+        img = Image.new("RGB", (1685, 2339), (248, 248, 248))
+        draw = ImageDraw.Draw(img)
+        font = _load_font(26)
+        col1 = [
+            "ALPHA_START Erster Satz in der linken Spalte.",
+            "Zweite Zeile bleibt weiterhin ganz links stehen.",
+            "Dritte Zeile fuehrt den Text sauber weiter.",
+            "Vierte Zeile gehoert noch zur ersten Spalte.",
+            "ALPHA_END Schluss der linken Spalte unten.",
+        ]
+        col2 = [
+            "BETA_START Erster Satz in der rechten Spalte.",
+            "Rechts beginnt der naechste eigenstaendige Block.",
+            "Alle Woerter rechts muessen spaeter folgen.",
+            "Auch die vierte Zeile bleibt sauber rechts.",
+            "BETA_END Schluss der rechten Spalte unten.",
+        ]
+        for idx in range(len(col1)):
+            y = 420 + idx * 48
+            draw.text((110, y), col1[idx], fill=(20, 20, 20), font=font)
+            draw.text((920, y), col2[idx], fill=(20, 20, 20), font=font)
+
+        env = settings.tesseract_env()
+        previous = {k: os.environ.get(k) for k in ("PATH", "TESSDATA_PREFIX")}
+        try:
+            for k, v in env.items():
+                if k in previous:
+                    os.environ[k] = v
+            with tempfile.TemporaryDirectory() as td:
+                td_path = Path(td)
+                jpg = td_path / "two_col.jpg"
+                raw_pdf = td_path / "raw.pdf"
+                out_pdf = td_path / "out.pdf"
+                sidecar = td_path / "out.txt"
+                img.save(jpg, dpi=(200, 200), quality=95)
+                raw_pdf.write_bytes(img2pdf.convert(str(jpg)))
+                lang = "deu" if "deu" in settings.tesseract_languages() else "eng"
+                code = ocrmypdf.ocr(
+                    str(raw_pdf),
+                    str(out_pdf),
+                    language=[lang],
+                    output_type="pdf",
+                    optimize=1,
+                    jobs=1,
+                    use_threads=True,
+                    sidecar=str(sidecar),
+                    progress_bar=False,
+                    plugins=["textbook_scanner.ocr_layout"],
+                )
+                self.assertEqual(int(code), 0)
+                reader = pypdf.PdfReader(out_pdf)
+                stream_chunks: list[str] = []
+                reader.pages[0].extract_text(
+                    visitor_text=lambda text, cm, tm, fd, fs: (
+                        stream_chunks.append(text.strip())
+                        if text and text.strip()
+                        else None
+                    )
+                )
+                joined = "\n".join(stream_chunks)
+                self.assertIn("ALPHA_START", joined)
+                self.assertIn("ALPHA_END", joined)
+                self.assertIn("BETA_START", joined)
+                self.assertIn("BETA_END", joined)
+                self.assertLess(joined.index("ALPHA_END"), joined.index("BETA_START"))
+        finally:
+            for k, v in previous.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+if __name__ == "__main__":
+    unittest.main()

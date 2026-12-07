@@ -5,7 +5,7 @@ import sys
 import traceback
 from pathlib import Path
 import ocrmypdf
-from . import ocr_progress  # noqa: F401 - Included explicitly in frozen builds.
+from . import ocr_layout, ocr_progress  # noqa: F401 - Included explicitly in frozen builds.
 
 
 def main(request_file: str) -> int:
@@ -17,7 +17,10 @@ def main(request_file: str) -> int:
         sys.stdout = sys.stdout or stream
     request = json.loads(Path(request_file).read_text(encoding="utf-8"))
     options = request["options"]
-    options.update(progress_bar=True, plugins=["textbook_scanner.ocr_progress"])
+    options.update(
+        progress_bar=True,
+        plugins=["textbook_scanner.ocr_progress", "textbook_scanner.ocr_layout"],
+    )
     try:
         return int(ocrmypdf.ocr(request["input"], request["output"], **options))
     except Exception:

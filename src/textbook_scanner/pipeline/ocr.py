@@ -15,7 +15,7 @@ from pathlib import Path
 from pypdf import PdfReader, PdfWriter
 from pypdf.constants import PageLabelStyle
 
-from .. import db, settings
+from .. import db, ocr_layout, settings  # noqa: F401 - Register layout plugin for direct OCR calls.
 from ..jobs import JobContext, StageContext
 from ..models import ensure_file
 from ..provenance import (
@@ -158,7 +158,12 @@ def ocr_document(
         try:
             for key in previous:
                 os.environ[key] = env[key]
-            code = ocrmypdf.ocr(str(source), str(output), **kwargs)
+            code = ocrmypdf.ocr(
+                str(source),
+                str(output),
+                plugins=["textbook_scanner.ocr_layout"],
+                **kwargs,
+            )
         finally:
             for key, value in previous.items():
                 if value is None:
@@ -341,7 +346,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
     languages = [part for part in language_value.split("+") if part] or ["deu"]
     revision = fingerprint(
         {
-            "pipeline": 3,
+            "pipeline": 4,
             "runtime": runtime_versions(),
             "models": model_identity(),
             "raw": project["raw_hash"],
