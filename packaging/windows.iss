@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "0.2.5"
+  #define AppVersion "0.3.0"
 #endif
 #ifndef AppExe
   #error Supply /DAppExe with the verified single-file release executable

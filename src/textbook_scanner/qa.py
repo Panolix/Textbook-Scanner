@@ -6,7 +6,13 @@ from statistics import median
 
 
 _WRAPPED_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\r?\n[ \t]*(?=[^\W\d_])")
+_SOFT_DEHYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\r?\n[ \t]*(?=[a-zäöüß])")
 _BETWEEN_LETTERS = re.compile(r"(?<=[^\W\d_])(?=[^\W\d_])")
+
+
+def dehyphenate_text(text: str) -> str:
+    """Join wrapped word-break hyphens when the next line continues lowercase."""
+    return _SOFT_DEHYPHEN.sub("", text)
 
 
 def normalize(text: str) -> str:

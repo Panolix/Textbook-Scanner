@@ -11,7 +11,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +19,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from .. import settings
+from .. import gpu, settings
 
 ANALYSIS_LONG_EDGE = 1600
 
@@ -111,20 +110,46 @@ def text_lines(image: np.ndarray) -> list[TextLine]:
         points = np.asarray(points)
         gx = points[:, 0] / max(w - 1, 1) * 2 - 1
         yy = points[:, 1]
-        polynomial = np.polyfit(gx, yy, 2)
+        poly2 = np.polyfit(gx, yy, 2)
         for _ in range(2):
-            errors = yy - np.polyval(polynomial, gx)
+            errors = yy - np.polyval(poly2, gx)
             good = np.abs(errors) <= max(1.5, float(np.median(np.abs(errors))) * 2.5)
             if int(good.sum()) < 7:
                 break
-            polynomial = np.polyfit(gx[good], yy[good], 2)
-        residual = float(np.median(np.abs(yy - np.polyval(polynomial, gx))))
+            poly2 = np.polyfit(gx[good], yy[good], 2)
+        res2 = float(np.median(np.abs(yy - np.polyval(poly2, gx))))
+        c3 = 0.0
+        if len(points) >= 10 and (gx.max() - gx.min()) >= 1.1:
+            poly3 = np.polyfit(gx, yy, 3)
+            for _ in range(2):
+                err3 = yy - np.polyval(poly3, gx)
+                good3 = np.abs(err3) <= max(1.5, float(np.median(np.abs(err3))) * 2.5)
+                if int(good3.sum()) < 8:
+                    break
+                poly3 = np.polyfit(gx[good3], yy[good3], 3)
+            res3 = float(np.median(np.abs(yy - np.polyval(poly3, gx))))
+            # Only attribute asymmetric cubic curl when degree-3 genuinely improves fit
+            # beyond degree-2, keeping poly2[0] uncorrupted on symmetric/local curves.
+            if res3 < res2 * 0.75 and abs(poly3[0]) <= 35.0:
+                c3 = float(poly3[0])
+                residual = res3
+                polynomial = poly3
+            else:
+                residual = res2
+                polynomial = np.r_[0.0, poly2]
+        else:
+            residual = res2
+            polynomial = np.r_[0.0, poly2]
         if residual > max(1.5, glyph_height * 0.25):
             continue
+        sample_gx = np.linspace(float(gx.min()), float(gx.max()), 25)
+        curve_y = np.polyval(polynomial, sample_gx)
         chord = np.interp(
-            gx, [gx.min(), gx.max()], np.polyval(polynomial, [gx.min(), gx.max()])
+            sample_gx, [sample_gx[0], sample_gx[-1]], [curve_y[0], curve_y[-1]]
         )
-        curvature = float(np.max(np.abs(np.polyval(polynomial, gx) - chord)))
+        curvature = float(np.max(np.abs(curve_y - chord)))
+        if c3 == 0.0:
+            polynomial = np.r_[0.0, poly2]
         result.append(
             TextLine(
                 points[:, 0],
@@ -148,32 +173,66 @@ def curl_score(lines: list[TextLine]) -> float:
     return float(np.median(values[max(0, len(values) * 3 // 4) :]))
 
 
-def baseline_mesh(lines: list[TextLine], shape: tuple[int, int]) -> np.ndarray | None:
-    """A low-dimensional smooth vertical field, fitted across multiple text lines."""
-    h, w = shape
-    if len(lines) < 12:
-        return None
-    yy = np.array([line.middle_y * 2 - 1 for line in lines])
-    coefficients = np.array([line.polynomial[0] for line in lines])
-    weights = np.array([line.width for line in lines])
+def _fit_vertical_field(
+    yy: np.ndarray,
+    coefficients: np.ndarray,
+    base_weights: np.ndarray,
+    ridge: float = 0.15,
+) -> np.ndarray:
     basis = np.column_stack([np.ones(len(yy)), yy, yy * yy])
+    weights = base_weights.copy()
     fit = np.zeros(3)
     for _ in range(4):
         weighted = basis * np.sqrt(weights[:, None])
         fit = np.linalg.lstsq(
-            np.vstack([weighted, np.eye(3) * 0.15]),
+            np.vstack([weighted, np.eye(3) * ridge]),
             np.r_[coefficients * np.sqrt(weights), np.zeros(3)],
             rcond=None,
         )[0]
         error = coefficients - basis @ fit
         scale = max(1.0, float(np.median(np.abs(error))) * 1.5)
-        weights = np.array([line.width for line in lines]) / np.maximum(
-            1, np.abs(error) / (scale * 2)
-        )
+        weights = base_weights / np.maximum(1, np.abs(error) / (scale * 2))
+    return fit
+
+
+def baseline_mesh(
+    lines: list[TextLine], shape: tuple[int, int], side: str = "single"
+) -> np.ndarray | None:
+    """Smooth asymmetric vertical field fitted across multiple text lines.
+
+    Combines symmetric quadratic (gx**2 - 1) and antisymmetric cubic (gx**3 - gx)
+    bases so steep binding-fold curl on either spine edge flattens cleanly while
+    both left and right page margins remain anchored.
+    """
+    h, w = shape
+    if len(lines) < 12:
+        return None
+    yy = np.array([line.middle_y * 2 - 1 for line in lines])
+    quad_coeffs = np.array([line.polynomial[-3] for line in lines])
+    cubic_coeffs = np.array(
+        [line.polynomial[-4] if len(line.polynomial) >= 4 else 0.0 for line in lines]
+    )
+    weights = np.array([line.width for line in lines])
+    fit_quad = _fit_vertical_field(yy, quad_coeffs, weights, ridge=0.15)
+
+    # Only accept asymmetric cubic correction when enough lines genuinely exhibit
+    # non-zero cubic curl (i.e. degree-3 substantially beat degree-2).
+    cubic_active = np.abs(cubic_coeffs) > 1e-6
+    if int(np.sum(cubic_active & (weights >= 0.55))) >= 6:
+        cubic_weights = np.where(cubic_active & (weights >= 0.55), weights, 0.0)
+        fit_cubic = _fit_vertical_field(yy, cubic_coeffs, cubic_weights, ridge=1.2)
+    else:
+        fit_cubic = np.zeros(3)
+
     gx = np.linspace(-1, 1, w)
     gy = np.linspace(-1, 1, h)
-    vertical = fit[0] + fit[1] * gy + fit[2] * gy * gy
-    dy = vertical[:, None] * (gx[None, :] ** 2 - 1)
+    vertical_quad = fit_quad[0] + fit_quad[1] * gy + fit_quad[2] * gy * gy
+    vertical_cubic = fit_cubic[0] + fit_cubic[1] * gy + fit_cubic[2] * gy * gy
+
+    dy = (
+        vertical_quad[:, None] * (gx[None, :] ** 2 - 1.0)
+        + vertical_cubic[:, None] * (gx[None, :] ** 3 - gx[None, :])
+    )
     # Preserve all four frame edges, not a model's guessed inward crop.
     edge_depth = max(h * 0.06, float(np.abs(dy).max()) * 4.5, 12)
     protected = max(2, round(min(h, w) * 0.0125))
@@ -181,8 +240,8 @@ def baseline_mesh(lines: list[TextLine], shape: tuple[int, int]) -> np.ndarray |
     edge = np.clip((distance - protected) / edge_depth, 0, 1)
     dy *= (edge * edge * (3 - 2 * edge))[:, None]
     side_distance = np.minimum(np.arange(w), np.arange(w)[::-1])
-    side = np.clip((side_distance - protected) / max(8, w * 0.025), 0, 1)
-    dy *= (side * side * (3 - 2 * side))[None, :]
+    side_taper = np.clip((side_distance - protected) / max(8, w * 0.025), 0, 1)
+    dy *= (side_taper * side_taper * (3 - 2 * side_taper))[None, :]
     if not np.isfinite(dy).all() or float(np.abs(dy).max()) > h * 0.035:
         return None
     return np.stack([np.zeros_like(dy), dy], axis=-1).astype(np.float32)
@@ -197,13 +256,18 @@ def warp_with_mesh(
     field[..., 0] *= (w - 1) / max(dw - 1, 1) * strength
     field[..., 1] *= (h - 1) / max(dh - 1, 1) * strength
     yy, xx = np.indices((h, w), dtype=np.float32)
-    return cv2.remap(
+    warped = cv2.remap(
         image,
         xx + field[..., 0],
         yy + field[..., 1],
         cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
+    if strength > 0.0 and min(h, w) >= 1200:
+        # Counteract mild bicubic softening on full-resolution camera text strokes.
+        blurred = cv2.GaussianBlur(warped, (0, 0), sigmaX=0.75, sigmaY=0.75)
+        warped = cv2.addWeighted(warped, 1.24, blurred, -0.24, 0)
+    return warped
 
 
 def mesh_is_safe(displacement: np.ndarray) -> bool:
@@ -237,11 +301,14 @@ class Readability:
     backend: str = "tesseract"
 
 
-_rapid_guard = threading.local()
+_RAPID_GUARD_LOCK = gpu.execution_lock()
+_RAPID_GUARD_KEY: tuple | None = None
+_RAPID_GUARD_ENGINE = None
 
 
 def _rapid_readability(image: np.ndarray) -> Readability | None:
     """Use bundled offline OCR when an external Tesseract binary is unavailable."""
+    global _RAPID_GUARD_KEY, _RAPID_GUARD_ENGINE
     directory = settings.RAPIDOCR_DIR
     if not all(
         (directory / name).is_file()
@@ -251,27 +318,34 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
     try:
         import rapidocr
 
-        key = getattr(_rapid_guard, "key", None)
         long_edge = max(image.shape[:2])
-        if key is None or key[0] != directory or long_edge > key[1]:
-            key = (directory, max(4096, long_edge))
-            _rapid_guard.engine = rapidocr.RapidOCR(
-                params={
+        providers = tuple(gpu.onnx_providers())
+        with _RAPID_GUARD_LOCK:
+            key = _RAPID_GUARD_KEY
+            if (
+                _RAPID_GUARD_ENGINE is None
+                or key is None
+                or key[0] != directory
+                or long_edge > key[1]
+                or key[2] != providers
+            ):
+                next_max = max(4096, long_edge)
+                params = {
                     "Global.model_root_dir": str(directory),
-                    "Global.max_side_len": key[1],
+                    "Global.max_side_len": next_max,
                     "Global.use_cls": False,
                     "Global.log_level": "error",
                     "Det.ocr_version": rapidocr.OCRVersion("PP-OCRv6"),
                     "Det.model_type": rapidocr.ModelType("small"),
+                    "Det.box_thresh": 0.3,
                     "Rec.ocr_version": rapidocr.OCRVersion("PP-OCRv6"),
                     "Rec.model_type": rapidocr.ModelType("small"),
                     "Rec.lang_type": rapidocr.LangRec("ch"),
-                    "EngineConfig.onnxruntime.intra_op_num_threads": 1,
-                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                    **gpu.rapidocr_provider_params(),
                 }
-            )
-            _rapid_guard.key = key
-        result = _rapid_guard.engine(image)
+                _RAPID_GUARD_ENGINE = rapidocr.RapidOCR(params=params)
+                _RAPID_GUARD_KEY = (directory, next_max, providers)
+            result = _RAPID_GUARD_ENGINE(image)
         texts = result.txts if result.txts is not None else []
         scores = result.scores if result.scores is not None else []
         weighted = 0.0
@@ -407,6 +481,7 @@ def smart_dewarp_page(
     image: np.ndarray,
     language: str = "deu",
     scorer: Callable[[np.ndarray, str], Readability | None] | None = None,
+    side: str = "single",
 ) -> SmartDewarpResult:
     """Try a smooth baseline warp; accept only regular, measurable, readable results."""
     sample = analysis_image(image)
@@ -416,6 +491,7 @@ def smart_dewarp_page(
         "analysis_long_edge": max(sample.shape[:2]),
         "lines_before": len(before_lines),
         "curl_before": round(before_score, 4),
+        "side": side,
     }
     if len(before_lines) < 12:
         return SmartDewarpResult(
@@ -426,7 +502,7 @@ def smart_dewarp_page(
     curved = [line for line in before_lines if line.curvature >= 1.2]
     if len(curved) < 6 or np.ptp([line.middle_y for line in before_lines]) < 0.30:
         return SmartDewarpResult(image, "review", "curl_evidence_too_local", metrics)
-    mesh = baseline_mesh(before_lines, sample.shape[:2])
+    mesh = baseline_mesh(before_lines, sample.shape[:2], side=side)
     if mesh is None:
         return SmartDewarpResult(image, "review", "no_restrained_mesh", metrics)
     scorer = scorer or readability_score

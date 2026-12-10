@@ -5,6 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from .. import settings
 from .spread import page_aspect, quad_aspect
 
 
@@ -63,3 +64,49 @@ def single_page_aspect(
     if page_size != "custom" and measured < 1:
         return 1.0 / aspect
     return aspect
+
+
+def measure_page_quality(
+    bgr: np.ndarray,
+    page_size: str,
+    width_mm: float | None = None,
+    height_mm: float | None = None,
+    quad: np.ndarray | None = None,
+) -> dict[str, float | bool]:
+    """Estimate effective capture DPI and focus sharpness for review flagging."""
+    if quad is not None:
+        w_px = (
+            float(np.linalg.norm(quad[1] - quad[0]))
+            + float(np.linalg.norm(quad[2] - quad[3]))
+        ) * 0.5
+        h_px = max(
+            float(np.linalg.norm(quad[3] - quad[0])),
+            float(np.linalg.norm(quad[2] - quad[1])),
+        )
+        long_px = max(w_px, h_px)
+    else:
+        long_px = float(max(bgr.shape[:2]))
+    long_mm = settings.page_long_edge_mm(page_size, width_mm, height_mm)
+    effective_dpi = long_px / max(1e-6, long_mm / 25.4)
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    y0, y1 = int(h * 0.1), max(int(h * 0.9), int(h * 0.1) + 1)
+    x0, x1 = int(w * 0.1), max(int(w * 0.9), int(w * 0.1) + 1)
+    roi = gray[y0:y1, x0:x1]
+    scale = min(1.0, 1600.0 / max(1, max(roi.shape[:2])))
+    if scale < 0.99:
+        roi = cv2.resize(
+            roi,
+            (max(1, round(roi.shape[1] * scale)), max(1, round(roi.shape[0] * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    dyn_range = float(np.percentile(roi, 99) - np.percentile(roi, 1)) if roi.size else 0.0
+    lap_var = float(cv2.Laplacian(roi, cv2.CV_64F).var()) if roi.size else 0.0
+    blurry = bool(dyn_range >= 25.0 and lap_var < 80.0)
+    return {
+        "effective_dpi": round(effective_dpi, 1),
+        "sharpness": round(lap_var, 1),
+        "low_dpi": bool(dyn_range >= 25.0 and effective_dpi < 180.0),
+        "blurry": blurry,
+    }

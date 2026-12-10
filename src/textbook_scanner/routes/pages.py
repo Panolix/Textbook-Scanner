@@ -1,0 +1,309 @@
+"""Page metadata, edits, approvals, image serving, and dewarp reports."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+from .. import db
+from ..jobs import ProjectBusy, manager
+from ..pipeline.calibration import geometry_path
+from ..pipeline.import_images import load_rgb
+from ..provenance import dewarp_paths, parse_json, read_json
+from .shared import PageEdit, _save_manifest, published_ocr_checks, templates
+
+router = APIRouter()
+
+
+@router.get("/projects/{project_id}/pages", response_class=HTMLResponse)
+def pages_partial(request: Request, project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return templates.TemplateResponse(
+        request,
+        "partials/pages.html",
+        {
+            "project": project,
+            "pages": db.list_pages(project_id),
+            "ocr_checks": published_ocr_checks(project),
+        },
+    )
+
+
+@router.get("/api/projects/{project_id}/pages/{page_no}")
+def page_metadata(project_id: int, page_no: int):
+    page = db.get_page(project_id, page_no)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    base = f"/projects/{project_id}/page/{page_no}"
+    project = db.get_project(project_id)
+    root = Path(project["root_dir"])
+    before, report_file = dewarp_paths(root, page)
+    report = read_json(report_file) if report_file.is_file() else None
+    crop = parse_json(page["crop_override"], [0, 0, 1, 1])
+    if not isinstance(crop, list) or len(crop) != 4:
+        crop = [0, 0, 1, 1]
+    phrases = parse_json(page["expected_phrases"], [])
+    if not isinstance(phrases, list):
+        phrases = []
+    return {
+        "page_no": page_no,
+        "name": page["source_name"],
+        "status": page["status"],
+        "flags": page["flags"].split(","),
+        "excluded": bool(page["excluded"]),
+        "approved": bool(page["approved"]),
+        "rotation": page["rotation_override"],
+        "crop": crop,
+        "expected_phrases": phrases,
+        "curl": page["curl_override"],
+        "ocr_check": published_ocr_checks(project).get(page_no, {}),
+        "side": page["side"],
+        "dewarp": report,
+        "images": {
+            "original": base + "/original",
+            "source": base + "/source",
+            "work": base + "/work",
+            "camera": base + "/camera" if page["original_path"] else None,
+            "before": base + "/before_dewarp"
+            if before.is_file() and "smart_dewarped" in page["flags"]
+            else None,
+        },
+    }
+
+
+@router.post("/api/projects/{project_id}/pages/approve-all")
+def approve_all_pages(project_id: int):
+    warning = None
+    try:
+        with manager.edit(project_id):
+            if db.get_project(project_id) is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            updated = 0
+            for page in db.list_pages(project_id):
+                if (
+                    not page["excluded"]
+                    and page["status"] == "preprocessed"
+                    and not page["approved"]
+                ):
+                    db.update_page(page["id"], approved=1)
+                    updated += 1
+            try:
+                _save_manifest(project_id)
+            except Exception as exc:  # noqa: BLE001 - approvals are committed
+                warning = (
+                    "Approvals saved, but project metadata could not be updated: "
+                    + str(exc)[:300]
+                )
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    result = {"approved_count": updated}
+    if warning:
+        result["warning"] = warning
+    return result
+
+
+@router.post("/api/projects/{project_id}/pages/{page_no}")
+def edit_page(project_id: int, page_no: int, edit: PageEdit):
+    warning = None
+    try:
+        with manager.edit(project_id):
+            page = db.get_page(project_id, page_no)
+            if page is None:
+                raise HTTPException(status_code=404, detail="Page not found")
+            updates = {}
+            status = None
+            if edit.rotation is not None or edit.reset:
+                updates["rotation_override"] = edit.rotation or 0
+                status = "needs_preprocess"
+            if edit.curl is not None and edit.curl != page["curl_override"]:
+                updates["curl_override"] = edit.curl
+                status = "needs_preprocess"
+            if "crop" in edit.model_fields_set or edit.reset:
+                crop = edit.crop
+                if crop is not None and (
+                    len(crop) != 4
+                    or not 0 <= crop[0] < crop[2] <= 1
+                    or not 0 <= crop[1] < crop[3] <= 1
+                    or min(crop[2] - crop[0], crop[3] - crop[1]) < 0.02
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Crop needs left/top/right/bottom fractions between 0 and 1, with at least 2% width and height",
+                    )
+                updates["crop_override"] = json.dumps(crop) if crop is not None else ""
+                status = "needs_preprocess"
+            if edit.excluded is not None:
+                updates["excluded"] = int(edit.excluded)
+                status = status or "needs_pdf"
+            if edit.approved is not None:
+                if edit.approved and page["status"] != "preprocessed":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Fix or exclude this failed page instead of approving it",
+                    )
+                updates["approved"] = int(edit.approved)
+            if edit.expected_phrases is not None:
+                phrases = [
+                    text.strip() for text in edit.expected_phrases if text.strip()
+                ]
+                if len(phrases) > 32 or any(len(text) > 500 for text in phrases):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Use up to 32 expected phrases, at most 500 characters each",
+                    )
+                updates["expected_phrases"] = json.dumps(phrases, ensure_ascii=False)
+                status = status or "needs_ocr"
+            if edit.split is not None:
+                if (
+                    not 0.05 <= edit.split <= 0.95
+                    or not page["original_hash"]
+                    or page["side"] == "single"
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Split override needs an imported spread and a fold position between 5% and 95%",
+                    )
+                project = db.get_project(project_id)
+                splits = parse_json(project["split_overrides"], {})
+                if not isinstance(splits, dict):
+                    splits = {}
+                splits[page["original_hash"]] = edit.split
+                db.update_project(project_id, split_overrides=json.dumps(splits))
+                for sibling in db.list_pages(project_id):
+                    if sibling["original_hash"] == page["original_hash"]:
+                        db.update_page(
+                            sibling["id"],
+                            crop_override="",
+                            approved=0,
+                            prep_revision="",
+                        )
+                status = "needs_import"
+            if edit.move:
+                pages = db.list_pages(project_id)
+                order = [p["id"] for p in pages]
+                index = order.index(page["id"])
+                other = index + (-1 if edit.move == "up" else 1)
+                if 0 <= other < len(order):
+                    order[index], order[other] = order[other], order[index]
+                    db.reorder_pages(project_id, order)
+                status = status or "needs_pdf"
+            if status == "needs_preprocess":
+                updates.update(
+                    prep_revision="",
+                    approved=0,
+                    status="imported",
+                    flags=page["flags"] + ",manual_pending",
+                )
+            if updates:
+                db.update_page(page["id"], **updates)
+            if status:
+                db.update_project(project_id, status=status)
+            try:
+                _save_manifest(project_id)
+            except Exception as exc:  # noqa: BLE001 - page edit is committed
+                warning = (
+                    "Changes saved, but project metadata could not be updated: "
+                    + str(exc)[:300]
+                )
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    payload = page_metadata(project_id, page_no)
+    if warning:
+        payload["warning"] = warning
+    return payload
+
+
+@router.get("/projects/{project_id}/page/{page_no}/{kind}")
+def page_image(project_id: int, page_no: int, kind: str):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    page = db.get_page(project_id, page_no)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    if kind == "camera":
+        if not page["original_path"]:
+            raise HTTPException(
+                status_code=404,
+                detail="Re-import camera photos to archive the original capture",
+            )
+        original = (
+            Path(page["original_path"])
+            if page["original_path"]
+            else Path(page["source_path"])
+        )
+        rotation = 0
+        metadata = geometry_path(Path(page["source_path"]))
+        if page["original_path"] and metadata.is_file():
+            geometry = read_json(metadata, {})
+            if isinstance(geometry, dict) and geometry.get("rotation") in (
+                0,
+                90,
+                180,
+                270,
+            ):
+                rotation = geometry["rotation"]
+        path = (
+            Path(project["root_dir"])
+            / "thumbs"
+            / f"camera_{page['original_hash']}_{rotation}.jpg"
+        )
+        if not path.is_file():
+            image = load_rgb(original)
+            if rotation:
+                image = image.rotate(-rotation, expand=True)
+            image.thumbnail((1800, 1800))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
+            try:
+                image.save(temporary, "JPEG", quality=90)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    elif kind == "original":
+        path = (
+            Path(page["original_path"])
+            if page["original_path"]
+            else Path(page["source_path"])
+        )
+    elif kind == "source":
+        path = Path(page["source_path"])
+    elif kind == "work":
+        path = (
+            Path(page["work_path"]) if page["work_path"] else Path(page["source_path"])
+        )
+    elif kind == "thumb":
+        path = (
+            Path(page["thumb_path"])
+            if page["thumb_path"]
+            else Path(page["source_path"])
+        )
+    elif kind == "before_dewarp":
+        path = dewarp_paths(Path(project["root_dir"]), page)[0]
+    else:
+        raise HTTPException(status_code=404, detail="Unknown image kind")
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(path)
+
+
+@router.get("/api/projects/{project_id}/pages/{page_no}/dewarp")
+def dewarp_report(project_id: int, page_no: int):
+    project = db.get_project(project_id)
+    if project is None or db.get_page(project_id, page_no) is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    path = dewarp_paths(Path(project["root_dir"]), db.get_page(project_id, page_no))[1]
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No curl correction report")
+    data = read_json(path)
+    if data is None:
+        raise HTTPException(
+            status_code=422, detail="Curl correction report is unreadable"
+        )
+    return JSONResponse(data)

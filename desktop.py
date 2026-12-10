@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import ctypes
 import logging
+from logging.handlers import RotatingFileHandler
 import multiprocessing
 import os
 import socket
@@ -11,26 +13,40 @@ import sys
 import threading
 import time
 import traceback
-from pathlib import Path
 
 import requests
 import uvicorn
 
-from textbook_scanner import settings
-from textbook_scanner.main import app
+from textbook_scanner import db, settings
 from textbook_scanner.desktop_bridge import DesktopAPI
-from textbook_scanner.app_lock import AppLock
-from textbook_scanner import db
 from textbook_scanner.jobs import manager
 
 LOG_PATH = settings.DATA_DIR / "desktop.log"
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_BACKUPS = 2
 _STREAM = None
+
+
+def _rotate_log_if_oversized() -> None:
+    """Rotate oversized desktop.log before pythonw opens it as stdout/stderr."""
+    try:
+        if LOG_PATH.is_file() and LOG_PATH.stat().st_size >= _LOG_MAX_BYTES:
+            oldest = LOG_PATH.with_name(f"{LOG_PATH.name}.{_LOG_BACKUPS}")
+            oldest.unlink(missing_ok=True)
+            for idx in range(_LOG_BACKUPS - 1, 0, -1):
+                src = LOG_PATH.with_name(f"{LOG_PATH.name}.{idx}")
+                if src.is_file():
+                    src.replace(LOG_PATH.with_name(f"{LOG_PATH.name}.{idx + 1}"))
+            LOG_PATH.replace(LOG_PATH.with_name(f"{LOG_PATH.name}.1"))
+    except OSError:
+        pass
 
 
 def _ensure_streams() -> None:
     """pythonw has no stdout/stderr; uvicorn's logging would crash on them."""
     global _STREAM
     settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _rotate_log_if_oversized()
     if sys.stdout is None or sys.stderr is None:
         _STREAM = LOG_PATH.open("a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
@@ -39,13 +55,35 @@ def _ensure_streams() -> None:
             sys.stderr = _STREAM
 
 
-def _log(message: str) -> None:
+def _configure_logging() -> None:
     settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        LOG_PATH,
+        maxBytes=_LOG_MAX_BYTES,
+        backupCount=_LOG_BACKUPS,
+        encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    for existing in list(root_logger.handlers):
+        root_logger.removeHandler(existing)
+    root_logger.addHandler(handler)
+
+
+def _log(message: str) -> None:
+    if logging.getLogger().handlers:
+        logging.info("%s", message.rstrip())
+        return
+    settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _rotate_log_if_oversized()
     with LOG_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(message.rstrip() + "\n")
+        fh.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {message.rstrip()}\n")
 
 
 def _message_box(message: str) -> None:
+    if sys.platform != "win32":
+        return
     try:
         ctypes.windll.user32.MessageBoxW(0, message, "Textbook Scanner", 0x10)
     except Exception:
@@ -58,9 +96,18 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_server(url: str, timeout: float = 30.0) -> None:
+def _wait_for_server(
+    url: str,
+    server_done: threading.Event,
+    server_errors: list[BaseException],
+    timeout: float = 30.0,
+) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if server_errors:
+            raise RuntimeError(str(server_errors[0])) from server_errors[0]
+        if server_done.is_set():
+            raise RuntimeError("The local server exited before becoming ready.")
         try:
             response = requests.get(url, timeout=1)
             if response.status_code < 500:
@@ -75,22 +122,21 @@ def main() -> None:
     try:
         _ensure_streams()
         settings.ensure_dirs()
-        with AppLock(settings.DATA_DIR):
-            pass  # Preflight; the server holds the lock for its full lifetime.
+        _configure_logging()
     except (OSError, RuntimeError) as exc:
         _message_box(
             f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
         )
         return
-    logging.basicConfig(
-        filename=str(LOG_PATH),
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
+    from textbook_scanner.main import app
+
     configured_port = os.environ.get("TEXTBOOK_SCANNER_PORT")
     port = int(configured_port) if configured_port else _free_port()
     url = f"http://127.0.0.1:{port}"
     _log(f"starting local server on {url}")
+
+    server_done = threading.Event()
+    server_errors: list[BaseException] = []
 
     def serve() -> None:
         try:
@@ -102,12 +148,15 @@ def main() -> None:
                 access_log=False,
                 log_config=None,
             )
-        except Exception:
+        except BaseException as exc:  # noqa: BLE001
+            server_errors.append(exc)
             _log("server crashed:\n" + traceback.format_exc())
+        finally:
+            server_done.set()
 
     threading.Thread(target=serve, name="textbook-server", daemon=True).start()
     try:
-        _wait_for_server(url)
+        _wait_for_server(url, server_done, server_errors)
         import webview
 
         api = DesktopAPI(url)
@@ -128,15 +177,20 @@ def main() -> None:
                     "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
                 ).fetchone()
             if active:
-                answer = ctypes.windll.user32.MessageBoxW(
-                    0,
-                    "A book job is still running. Cancel it safely and close?\n\nCompleted pages and the previous PDF will be kept.",
-                    "Textbook Scanner",
-                    0x34,
-                )
-                if answer != 6:
-                    return False
+                if sys.platform == "win32":
+                    try:
+                        answer = ctypes.windll.user32.MessageBoxW(
+                            0,
+                            "A book job is still running. Cancel it safely and close?\n\nCompleted pages and the previous PDF will be kept.",
+                            "Textbook Scanner",
+                            0x34,
+                        )
+                        if answer != 6:
+                            return False
+                    except Exception:
+                        pass
                 manager.cancel_all()
+                manager.wait_idle(timeout=5.0)
             return True
 
         window.events.closing += closing

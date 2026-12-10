@@ -1,6 +1,6 @@
 [project]
 name = "textbook-scanner"
-version = "0.2.5"
+version = "0.3.0"
 description = "Local camera-to-searchable-PDF pipeline for textbook pages"
 readme = "README.md"
 authors = [
@@ -13,7 +13,8 @@ dependencies = [
     "jinja2>=3.1.6",
     "numpy>=2.5.5",
     "ocrmypdf[rapidocr]>=17.14.2",
-    "onnxruntime>=1.32.0",
+    "onnxruntime-directml>=1.24.4; sys_platform == 'win32'",
+    "onnxruntime>=1.32.0; sys_platform != 'win32'",
     "opencv-python-headless>=5.1.0.95",
     "pillow>=13.0.0",
     "pypdf>=7.1.1",
@@ -36,3 +37,12 @@ dev = [
     "httpx2>=2.16.2",
     "pyinstaller>=6.22.3",
 ]
+
+[tool.uv]
+override-dependencies = [
+    "onnxruntime>=1.32.0; sys_platform != 'win32'",
+]
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501"]

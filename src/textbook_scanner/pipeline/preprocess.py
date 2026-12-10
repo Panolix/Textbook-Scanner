@@ -103,19 +103,21 @@ def auto_white_balance(image: np.ndarray) -> np.ndarray:
 def level_page_lighting(
     image: np.ndarray,
     *,
+    side: str = "single",
     strength: float = 0.75,
     target_white: float = 242.0,
     neutralize_cast: float = 0.70,
 ) -> np.ndarray:
-    """Soft flatbed lighting: level uneven shading from bright low-chroma paper regions."""
+    """Soft flatbed lighting leveling + 1D inner-spine shadow recovery without artwork halos."""
     h, w = image.shape[:2]
     if min(h, w) < 32:
         return image
     scale = min(1.0, 900.0 / max(h, w))
     sw, sh = max(32, round(w * scale)), max(32, round(h * scale))
-    small = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    small_bgr = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
+    small = small_bgr.astype(np.float32)
 
-    hsv = cv2.cvtColor(small.astype(np.uint8), cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
     sat = hsv[..., 1].astype(np.float32)
     val = hsv[..., 2].astype(np.float32)
 
@@ -150,14 +152,50 @@ def level_page_lighting(
     )
     bg_grid = rgb_blur / np.maximum(w_blur[..., None], 1e-4)
     bg_grid = cv2.GaussianBlur(bg_grid, (0, 0), sigmaX=1.2, sigmaY=1.2)
-    bg = cv2.resize(bg_grid, (w, h), interpolation=cv2.INTER_CUBIC)
+    bg_small = cv2.resize(bg_grid, (sw, sh), interpolation=cv2.INTER_CUBIC)
+
+    # 1D horizontal illumination recovery strictly near the narrow inner spine edge
+    # so binding shadows brighten smoothly without altering center paper or creating photo halos.
+    gutter_cols = max(8, int(round(sw * 0.12)))
+    col_indices: list[int] = []
+    if side in ("left", "single"):
+        col_indices.extend(range(max(0, sw - gutter_cols), sw))
+    if side in ("right", "single"):
+        col_indices.extend(range(0, min(sw, gutter_cols)))
+    if col_indices:
+        col_rgb = np.full((sw, 3), np.nan, dtype=np.float32)
+        for cx in col_indices:
+            col_paper = paper[:, cx]
+            if int(col_paper.sum()) >= max(16, int(sh * 0.08)):
+                col_rgb[cx] = np.percentile(small[col_paper, cx], 80, axis=0)
+        valid = np.flatnonzero(np.isfinite(col_rgb[:, 0]))
+        if len(valid) >= 4:
+            smooth_1d = np.zeros((sw, 3), dtype=np.float32)
+            for ch in range(3):
+                interp_vals = np.interp(
+                    np.arange(sw, dtype=np.float32),
+                    valid.astype(np.float32),
+                    col_rgb[valid, ch],
+                )
+                smooth_1d[:, ch] = cv2.GaussianBlur(
+                    interp_vals.reshape(1, -1), (0, 0), sigmaX=max(2.0, sw * 0.008)
+                ).ravel()
+            for cx in col_indices:
+                dist = (sw - 1 - cx) if (side == "left" or cx >= sw // 2) else cx
+                blend_1d = max(0.0, 1.0 - dist / max(1.0, float(gutter_cols)))
+                target_col = np.minimum(bg_small[:, cx, :], smooth_1d[None, cx, :])
+                bg_small[:, cx, :] = (
+                    bg_small[:, cx, :] * (1.0 - blend_1d) + target_col * blend_1d
+                )
+
+    bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
     bg = np.maximum(bg, 40.0)
 
     bg_luma = bg.mean(axis=2, keepdims=True)
     target_rgb = target_white * (
         neutralize_cast + (1.0 - neutralize_cast) * (bg / np.maximum(bg_luma, 1.0))
     )
-    gain = np.clip(target_rgb / bg, 0.88, 1.45)
+    gain = np.clip(target_rgb / bg, 0.88, 1.48)
     blended_gain = (1.0 - strength) + gain * strength
     return np.clip(image.astype(np.float32) * blended_gain, 0, 255).astype(np.uint8)
 
@@ -315,6 +353,8 @@ def _preprocess_one_page(
                     "orientation_attempted",
                     "orientation_review",
                     "orientation_unavailable",
+                    "low_dpi",
+                    "blurry",
                 )
             )
         ]
@@ -492,8 +532,9 @@ def _preprocess_one_page(
             project["page_width_mm"],
             project["page_height_mm"],
         )
+        side = page["side"] if "side" in page.keys() and page["side"] else "single"
         if project["level_lighting"] and "flatfield" not in flags:
-            image = level_page_lighting(image)
+            image = level_page_lighting(image, side=side)
             flags.append("leveled_lighting")
             logs.append(f"Page {page_no}: leveled uneven lighting (soft flatbed)")
         before_dewarp = work_path.with_name(work_path.stem + "_before_dewarp.jpg")
@@ -507,7 +548,7 @@ def _preprocess_one_page(
         if use_curl and ("page_rectified" in flags or "page_warped" in flags):
             try:
                 correction = smart_dewarp_page(
-                    image, project["ocr_language"] or "deu"
+                    image, project["ocr_language"] or "deu", None, side
                 )
                 report = {
                     "status": correction.status,

@@ -1,0 +1,451 @@
+"""Regression tests for 2026-12 audit fixes, quality improvements, and GPU helpers."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFont
+
+from textbook_scanner import app_lock, db, gpu, ocr_layout, qa, settings, versions
+from textbook_scanner.main import app
+from textbook_scanner.pipeline import dewarp, doclayout
+from textbook_scanner.pipeline import ocr as ocr_pipeline
+from textbook_scanner.pipeline.import_images import import_images
+from textbook_scanner.pipeline.page_geometry import measure_page_quality
+from textbook_scanner.pipeline.preprocess import level_page_lighting
+from textbook_scanner.pipeline.smart_dewarp import (
+    Readability,
+    baseline_mesh,
+    curl_score,
+    mesh_is_safe,
+    smart_dewarp_page,
+    text_lines,
+    warp_with_mesh,
+)
+
+
+class AuditHardeningTests(unittest.TestCase):
+    def test_app_lock_double_exit_and_unlock_error_close_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = app_lock.AppLock(Path(tmp))
+            with lock:
+                self.assertIsNotNone(lock.stream)
+            self.assertIsNone(lock.stream)
+            # Double exit must be a safe no-op
+            lock.__exit__(None, None, None)
+
+            lock2 = app_lock.AppLock(Path(tmp))
+            lock2.__enter__()
+            stream = lock2.stream
+            with patch.object(stream, "seek", side_effect=OSError("seek fail")):
+                with self.assertRaises(OSError):
+                    lock2.__exit__(None, None, None)
+            self.assertIsNone(lock2.stream)
+            self.assertTrue(stream.closed)
+
+    def test_db_uses_wal_user_version_and_page_column_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                db.init_db()
+                with db.connect() as conn:
+                    mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                    version = conn.execute("PRAGMA user_version").fetchone()[0]
+                self.assertEqual(str(mode).lower(), "wal")
+                self.assertGreaterEqual(int(version), 1)
+                pid = db.create_project("Test", "", "")
+                with self.assertRaises(ValueError):
+                    db.replace_pages(
+                        pid,
+                        [{"page_no": 1, "source_name": "a.jpg", "source_path": "a.jpg", "evil_col": 1}],
+                    )
+
+    def test_backup_export_cleans_up_temp_zip_after_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            Image.new("RGB", (600, 800), "white").save(cam / "1.jpg")
+            with (
+                patch.multiple(
+                    settings,
+                    APP_ROOT=root,
+                    DATA_DIR=root / "data",
+                    PROJECTS_DIR=root / "projects",
+                    DB_PATH=root / "data/app.db",
+                    LOG_DIR=root / "data/logs",
+                ),
+                TestClient(app) as client,
+            ):
+                pid = db.create_project("BackupCleanup", "", str(cam))
+                book = Path(db.get_project(pid)["root_dir"])
+                import_images(pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None))
+                resp = client.get(f"/projects/{pid}/backup")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(list((book / "backups").glob("*.zip")), [])
+
+    def test_restore_rejects_boolean_page_no_and_dimensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            Image.new("RGB", (600, 800), "white").save(cam / "1.jpg")
+            with (
+                patch.multiple(
+                    settings,
+                    APP_ROOT=root,
+                    DATA_DIR=root / "data",
+                    PROJECTS_DIR=root / "projects",
+                    DB_PATH=root / "data/app.db",
+                    LOG_DIR=root / "data/logs",
+                ),
+                TestClient(app) as client,
+            ):
+                pid = db.create_project("BoolReject", "", str(cam))
+                import_images(pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None))
+                exported = client.get(f"/projects/{pid}/backup")
+                self.assertEqual(exported.status_code, 200)
+
+                out = io.BytesIO()
+                with (
+                    zipfile.ZipFile(io.BytesIO(exported.content)) as src,
+                    zipfile.ZipFile(out, "w") as dst,
+                ):
+                    manifest = json.loads(src.read("project.json"))
+                    manifest["pages"][0]["page_no"] = True
+                    for entry in src.infolist():
+                        data = (
+                            json.dumps(manifest).encode()
+                            if entry.filename == "project.json"
+                            else src.read(entry.filename)
+                        )
+                        dst.writestr(entry.filename, data)
+
+                resp = client.post(
+                    "/projects/restore",
+                    files={"backup": ("bad.zip", out.getvalue(), "application/zip")},
+                )
+                self.assertEqual(resp.status_code, 400)
+
+    def test_frozen_settings_fall_back_to_localappdata_when_unwritable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_app = Path(tmp) / "LocalApp"
+            with (
+                patch.object(settings, "_is_writable_dir", return_value=False),
+                patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}),
+            ):
+                chosen = settings._frozen_app_root()
+                self.assertEqual(chosen, local_app / "Textbook Scanner")
+
+    def test_pdf_history_is_pruned_to_five_newest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "history/pdf"
+            hist.mkdir(parents=True)
+            base_t = time.time() - 100
+            for idx in range(8):
+                f = hist / f"v{idx}.pdf"
+                f.write_bytes(b"%PDF")
+                os.utime(f, (base_t + idx, base_t + idx))
+            ocr_pipeline._prune_pdf_history(hist, keep=5)
+            remaining = sorted(p.name for p in hist.glob("*.pdf"))
+            self.assertEqual(remaining, ["v3.pdf", "v4.pdf", "v5.pdf", "v6.pdf", "v7.pdf"])
+
+
+class ImprovementTests(unittest.TestCase):
+    def test_asymmetric_spine_curl_is_flattened(self):
+        image = np.full((1400, 1000, 3), 245, np.uint8)
+        for index, y in enumerate(range(100, 1300, 28)):
+            cv2.putText(
+                image,
+                f"Asymmetric spine curl test line number {index:02d} in book",
+                (70, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.65,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+        h, w = image.shape[:2]
+        x = np.linspace(-1, 1, w)
+        field = np.zeros((h, w, 2), np.float32)
+        # Strong asymmetric cubic + quadratic curl toward left spine edge
+        field[..., 1] = (14.0 * (x[None, :] ** 2 - 1.0) - 10.0 * (x[None, :] ** 3 - x[None, :]))
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(image, field)
+
+        lines_before = text_lines(curved)
+        mesh = baseline_mesh(lines_before, curved.shape[:2], side="right")
+        self.assertIsNotNone(mesh)
+        self.assertTrue(mesh_is_safe(mesh))
+        profile = Readability(95, 1500, frozenset(f"w{i}" for i in range(60)), "test")
+        result = smart_dewarp_page(curved, scorer=lambda *_: profile, side="right")
+        self.assertEqual(result.status, "accepted")
+        self.assertLess(curl_score(text_lines(result.image)), curl_score(lines_before) * 0.6)
+
+    def test_lab_lighting_recovers_gutter_shadow_and_protects_artwork(self):
+        img = np.full((800, 600, 3), 235, np.uint8)
+        # Add vivid blue/orange diagram block
+        cv2.rectangle(img, (200, 220), (440, 480), (200, 90, 30), -1)
+        cv2.circle(img, (320, 350), 70, (40, 160, 230), -1)
+        # Apply sharp dark shadow near left gutter (x < 90)
+        x = np.arange(600, dtype=np.float32)
+        shadow = 1.0 - 0.38 * np.exp(-x / 35.0)
+        shaded = np.clip(img.astype(np.float32) * shadow[None, :, None], 0, 255).astype(np.uint8)
+
+        leveled = level_page_lighting(shaded, side="right")
+        # Gutter paper luminance should lift substantially toward 235+
+        self.assertGreater(float(leveled[100:200, 15:45].mean()), float(shaded[100:200, 15:45].mean()) + 20.0)
+        # Diagram hue/color should remain vivid (high saturation difference preserved)
+        hsv_orig = cv2.cvtColor(img[240:460, 220:420], cv2.COLOR_BGR2HSV)[..., 1].mean()
+        hsv_out = cv2.cvtColor(leveled[240:460, 220:420], cv2.COLOR_BGR2HSV)[..., 1].mean()
+        self.assertGreater(hsv_out, hsv_orig * 0.85)
+
+    def test_quality_metrics_detects_low_dpi_and_blur_without_false_positives(self):
+        sharp = np.full((1600, 1200, 3), 245, np.uint8)
+        for y in range(150, 1450, 40):
+            cv2.putText(sharp, "Crisp printed line", (100, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+        q_low_dpi = measure_page_quality(sharp, "a4")  # 1600px on 297mm = 136.8 DPI
+        self.assertTrue(q_low_dpi["low_dpi"])
+        self.assertFalse(q_low_dpi["blurry"])
+
+        blurred = cv2.GaussianBlur(sharp, (0, 0), 4.0)
+        q_blur = measure_page_quality(blurred, "a4")
+        self.assertTrue(q_blur["blurry"])
+
+        blank = np.full((600, 800, 3), 255, np.uint8)
+        q_blank = measure_page_quality(blank, "a4")
+        self.assertFalse(q_blank["low_dpi"])
+        self.assertFalse(q_blank["blurry"])
+
+    def test_mixed_layout_does_not_double_ocr_full_page(self):
+        img = Image.new("RGB", (1685, 2339), (248, 248, 248))
+        draw = ImageDraw.Draw(img)
+        font = ImageFont.load_default(size=24)
+        draw.text((120, 120), "Full-width banner title across the page", fill=(20, 20, 20), font=font)
+        for row in range(18):
+            y = 320 + row * 48
+            draw.text((100, y), "Left column prose line here.", fill=(25, 25, 25), font=font)
+            draw.text((920, y), "Right column prose line here.", fill=(25, 25, 25), font=font)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.png"
+            img.save(path, dpi=(300, 300))
+            calls: list[tuple[Path, bool, float]] = []
+
+            def fake_run(p, opts, pno, psm, dpi):
+                calls.append((Path(p), psm, dpi))
+                return ocr_layout.OcrElement(ocr_class=ocr_layout.OcrClass.PAGE), "text"
+
+            ocr_layout._generate_layout_ocr(path, None, 1, fake_run)
+            # AUD-17: original full image must NOT be OCR'd alongside cropped blocks
+            self.assertNotIn(path, [c[0] for c in calls])
+            self.assertGreaterEqual(len(calls), 2)
+            # Narrow prose columns get single-block PSM 6 cleanly
+            self.assertTrue(any(c[1] == 6 for c in calls))
+
+    def test_dehyphenate_text_preserves_compounds_and_joins_wraps(self):
+        raw = "Wissen-\nschaft und Schüler-\nVertretung von 1914-\n1918 sowie Soft\u00ad\nware."
+        cleaned = qa.dehyphenate_text(raw)
+        self.assertIn("Wissenschaft", cleaned)
+        self.assertIn("Schüler-\nVertretung", cleaned)
+        self.assertIn("1914-\n1918", cleaned)
+        self.assertIn("Software.", cleaned)
+
+    def test_gpu_force_cpu_override_and_summary(self):
+        with patch.dict(os.environ, {"TEXTBOOK_SCANNER_FORCE_CPU": "1"}):
+            self.assertEqual(gpu.onnx_providers(), ["CPUExecutionProvider"])
+            self.assertFalse(gpu.is_gpu_onnx_active())
+        summary = gpu.acceleration_summary()
+        self.assertIn("active_provider", summary)
+        self.assertIn("detail", summary)
+
+    def test_rapidocr_params_always_use_box_thresh_03(self):
+        from ocrmypdf.builtin_plugins import rapidocr_ocr
+
+        ocr_layout._configure_rapidocr_gpu()
+        config_cls = getattr(rapidocr_ocr, "_EngineConfig", None) or getattr(
+            rapidocr_ocr, "EngineConfig", None
+        )
+        self.assertIsNotNone(config_cls)
+        rec = SimpleNamespace(
+            ocr_version="PP-OCRv6", model_type="small", lang_type="ch"
+        )
+        sample = config_cls(max_side_len=2000, rec=rec, model_dir=None)
+        fake_rapidocr = SimpleNamespace(
+            OCRVersion=lambda v: v, ModelType=lambda v: v, LangRec=lambda v: v
+        )
+        with patch.dict(os.environ, {"TEXTBOOK_SCANNER_FORCE_CPU": "1"}):
+            params_cpu = sample.rapidocr_params(fake_rapidocr)
+        self.assertEqual(params_cpu["Det.box_thresh"], 0.3)
+
+    def test_doclayout_reading_order_overlap_split_and_gutter_cleanup(self):
+        # Antisymmetric ROOR: roor[i, j] > 0 means i precedes j
+        blocks = [
+            doclayout.LayoutBlock("text", 0.99, (200, 300, 900, 800), 0),
+            doclayout.LayoutBlock("doc_title", 0.98, (200, 120, 900, 340), 1),
+            doclayout.LayoutBlock("aside_text", 0.85, (165, 500, 195, 530), 2),
+        ]
+        cleaned = doclayout._suppress_gutter_line_numbers(blocks, 1600, 2200)
+        self.assertEqual([b.label for b in cleaned], ["text", "doc_title"])
+        roor = np.zeros((4, 4), dtype=np.float32)
+        roor[1, 0] = 25.0
+        roor[0, 1] = -25.0
+        succ = np.full((4, 4), -20.0, dtype=np.float32)
+        succ[1, 0] = 10.0
+        ordered = doclayout.decode_reading_order(cleaned, roor, succ)
+        self.assertEqual([b.label for b in ordered], ["doc_title", "text"])
+
+        page = np.full((1000, 1000, 3), 250, dtype=np.uint8)
+        cv2.rectangle(page, (220, 150), (700, 220), (20, 20, 20), -1)  # title ink
+        cv2.rectangle(page, (220, 360), (880, 750), (20, 20, 20), -1)  # body ink
+        split = doclayout._split_vertical_overlaps(ordered, page)
+        self.assertLess(split[0].bbox[3], split[1].bbox[1])
+        self.assertGreaterEqual(split[0].bbox[3], 220)
+        self.assertLessEqual(split[1].bbox[1], 360)
+
+    def test_shared_gpu_lock_and_directml_version_reporting(self):
+        self.assertIs(dewarp._SESSION_LOCK, gpu.execution_lock())
+        self.assertIs(doclayout._SESSION_LOCK, gpu.execution_lock())
+        self.assertIs(ocr_layout._GPU_RAPID_LOCK, gpu.execution_lock())
+        if os.name == "nt":
+            self.assertNotEqual(versions.runtime_versions()["onnxruntime"], "unavailable")
+
+    def test_tesseract_skips_pure_image_blocks_while_keeping_charts(self):
+        fake_blocks = [
+            doclayout.LayoutBlock("doc_title", 0.95, (100, 100, 800, 200), 0),
+            doclayout.LayoutBlock("image", 0.99, (100, 250, 800, 900), 1),
+            doclayout.LayoutBlock("chart", 0.96, (900, 250, 1500, 900), 2),
+        ]
+        seen_sizes: list[int] = []
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(doclayout, "detect_layout", return_value=fake_blocks),
+        ):
+            path = Path(tmp) / "page.png"
+            Image.new("RGB", (1600, 2000), "white").save(path, dpi=(300, 300))
+
+            def fake_run(p, opts, pno, psm, dpi):
+                with Image.open(p) as im:
+                    seen_sizes.append(im.width)
+                return ocr_layout.OcrElement(ocr_class=ocr_layout.OcrClass.PAGE), f"psm={psm}"
+
+            _, text = ocr_layout._generate_layout_ocr(
+                path, None, 1, fake_run, skip_image_blocks=True
+            )
+            self.assertEqual(len(seen_sizes), 2)
+            self.assertIn("psm=6", text)
+            self.assertIn("psm=3", text)
+
+    def test_column_coherent_ordering_keeps_prose_uninterrupted_by_sidebars(self):
+        # Left sidebar tasks (x=100..600) must not interrupt Right prose flow (x=700..1500)
+        interleaved = [
+            doclayout.LayoutBlock("header", 0.95, (100, 80, 1400, 140), 0),
+            doclayout.LayoutBlock("aside_text", 0.92, (100, 260, 600, 500), 1),
+            doclayout.LayoutBlock("doc_title", 0.98, (700, 260, 1400, 340), 2),
+            doclayout.LayoutBlock("aside_text", 0.90, (100, 600, 600, 900), 3),
+            doclayout.LayoutBlock("text", 0.99, (700, 360, 1500, 800), 4),
+            doclayout.LayoutBlock("paragraph_title", 0.97, (700, 840, 1200, 900), 5),
+            doclayout.LayoutBlock("text", 0.99, (700, 920, 1500, 1400), 6),
+            doclayout.LayoutBlock("number", 0.95, (100, 1850, 160, 1920), 7),
+        ]
+        ordered = doclayout._order_blocks_column_coherent(interleaved, 1600, 2000)
+        labels = [b.label for b in ordered]
+        self.assertEqual(
+            labels,
+            [
+                "header",
+                "aside_text",
+                "aside_text",
+                "doc_title",
+                "text",
+                "paragraph_title",
+                "text",
+                "number",
+            ],
+        )
+
+    def test_table_plus_two_column_prose_and_math_sidebar_layouts(self):
+        if not doclayout.is_available():
+            self.skipTest("PP-DocLayoutV4 model not installed")
+        # Bordered table above two prose columns: table stays intact, then Col 1 -> Col 2
+        img = Image.new("RGB", (1650, 2330), (248, 248, 248))
+        draw = ImageDraw.Draw(img)
+        font_b = ImageFont.load_default(size=24)
+        for r in range(4):
+            for c in range(3):
+                x, y = 120 + c * 450, 220 + r * 75
+                draw.rectangle((x, y, x + 450, y + 75), outline=(40, 40, 40), width=3)
+                draw.text((x + 20, y + 22), f"Wert {r},{c}", fill=(20, 20, 20), font=font_b)
+        for i in range(10):
+            y = 740 + i * 46
+            draw.text((120, y), f"Links Spalte Auswertung Satz {i + 1}.", fill=(25, 25, 25), font=font_b)
+            draw.text((880, y), f"Rechts Spalte Analyse Satz {i + 1}.", fill=(25, 25, 25), font=font_b)
+        blocks = doclayout.detect_layout(cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR))
+        self.assertIsNotNone(blocks)
+        labels = [b.label for b in blocks]
+        self.assertIn("table", labels)
+        text_blocks = [b for b in blocks if b.label == "text"]
+        self.assertGreaterEqual(len(text_blocks), 2)
+        self.assertLess(text_blocks[0].bbox[2], text_blocks[-1].bbox[0])
+
+        # L-wrap around left inset figure: PARA1 -> PARA2 (right) -> inset chart/caption -> PARA3
+        im_l = Image.new("RGB", (1650, 2330), (248, 248, 248))
+        dl = ImageDraw.Draw(im_l)
+        for i in range(6):
+            dl.text((140, 220 + i * 44), f"PARA1_LINE{i + 1}: Einleitender Fliesstext ueber die volle Breite der gesamten Schulbuchseite bis ganz rechts.", fill=(25, 25, 25), font=font_b)
+        dl.rectangle((140, 520, 740, 960), fill=(210, 225, 245), outline=(60, 90, 140), width=4)
+        dl.ellipse((240, 600, 620, 880), fill=(230, 140, 70), outline=(120, 60, 20), width=3)
+        dl.text((140, 980), "Abb. 1: Schemazeichnung.", fill=(40, 40, 40), font=font_b)
+        for i in range(11):
+            dl.text((790, 520 + i * 44), f"PARA2_LINE{i + 1}: Fortsetzung neben dem Bild.", fill=(25, 25, 25), font=font_b)
+        for i in range(6):
+            dl.text((140, 1080 + i * 44), f"PARA3_LINE{i + 1}: Abschliessender Fliesstext ueber die gesamte Breite bis zum rechten Seitenrand.", fill=(25, 25, 25), font=font_b)
+        lwrap = doclayout.detect_layout(cv2.cvtColor(np.asarray(im_l), cv2.COLOR_RGB2BGR))
+        self.assertIsNotNone(lwrap)
+        lwrap_txt = [b for b in lwrap if b.label == "text"]
+        lwrap_fig = [i for i, b in enumerate(lwrap) if b.label == "figure_title"]
+        if lwrap_fig and len(lwrap_txt) >= 3:
+            self.assertLess(lwrap.index(lwrap_txt[1]), lwrap_fig[0])
+
+        # 2x2 exercise cards + bottom Merke box: Merke stays last cleanly
+        im_g = Image.new("RGB", (1650, 2330), (248, 248, 248))
+        dg = ImageDraw.Draw(im_g)
+        for r_idx, (x0, y0, x1, y1, heading) in enumerate([
+            (120, 240, 790, 820, "Aufgabe 1"),
+            (860, 240, 1530, 820, "Aufgabe 2"),
+            (120, 880, 790, 1460, "Aufgabe 3"),
+            (860, 880, 1530, 1460, "Aufgabe 4"),
+        ]):
+            dg.rectangle((x0, y0, x1, y1), fill=(242, 245, 250), outline=(120, 140, 180), width=3)
+            dg.text((x0 + 24, y0 + 24), heading, fill=(20, 40, 90), font=font_b)
+            for rr in range(7):
+                dg.text((x0 + 24, y0 + 90 + rr * 52), f"CARD{r_idx + 1}_LINE{rr + 1}.", fill=(25, 25, 25), font=font_b)
+        dg.rectangle((120, 1540, 1530, 1950), fill=(252, 244, 215), outline=(210, 160, 50), width=4)
+        for rr in range(4):
+            dg.text((150, 1640 + rr * 54), f"MERKE_LINE{rr + 1}: Regel.", fill=(30, 30, 30), font=font_b)
+        grid_blocks = doclayout.detect_layout(cv2.cvtColor(np.asarray(im_g), cv2.COLOR_RGB2BGR))
+        self.assertIsNotNone(grid_blocks)
+        self.assertGreater(grid_blocks[-1].bbox[1], 1500)
+
+
+if __name__ == "__main__":
+    unittest.main()

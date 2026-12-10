@@ -45,8 +45,10 @@ jobs:
         run: uv sync --locked
 
       - name: Validate tag and version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          $tag = "${{ github.event.inputs.tag }}".Trim()
+          $tag = "$env:INPUT_TAG".Trim()
           if (-not $tag) {
             $tag = $env:GITHUB_REF_NAME
           }
@@ -102,6 +104,10 @@ jobs:
           Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $bootstrapper -UseBasicParsing
           if (-not (Test-Path -LiteralPath $bootstrapper)) {
             throw "WebView2 bootstrapper download failed"
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $bootstrapper
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
+            throw "WebView2 bootstrapper Authenticode verification failed: $($sig.Status)"
           }
           "WEBVIEW2_BOOTSTRAPPER=$bootstrapper" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 

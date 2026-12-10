@@ -35,13 +35,18 @@ class AppLock:
 
     def __exit__(self, *args):
         if self.stream:
-            self.stream.seek(0)
-            if os.name == "nt":
-                import msvcrt
+            try:
+                self.stream.seek(0)
+                if os.name == "nt":
+                    import msvcrt
 
-                msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
+                    msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
 
-                fcntl.flock(self.stream.fileno(), fcntl.LOCK_UN)
-            self.stream.close()
+                    fcntl.flock(self.stream.fileno(), fcntl.LOCK_UN)
+            finally:
+                try:
+                    self.stream.close()
+                finally:
+                    self.stream = None

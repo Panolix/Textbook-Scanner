@@ -88,97 +88,115 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(settings.DB_PATH, timeout=30, factory=_Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
+
+
+_V1_PROJECT_COLUMNS = {
+    "dewarp": "INTEGER NOT NULL DEFAULT 0",
+    "ocr_language": "TEXT NOT NULL DEFAULT 'deu'",
+    "auto_wb": "INTEGER NOT NULL DEFAULT 0",
+    "auto_rotate": "INTEGER NOT NULL DEFAULT 1",
+    "smart_crop": "INTEGER NOT NULL DEFAULT 1",
+    "page_width_mm": "REAL",
+    "page_height_mm": "REAL",
+    "flatfield_path": "TEXT NOT NULL DEFAULT ''",
+    "flatfield_name": "TEXT NOT NULL DEFAULT ''",
+    "flatfield_hash": "TEXT NOT NULL DEFAULT ''",
+    "smart_dewarp": "INTEGER NOT NULL DEFAULT 1",
+    "level_lighting": "INTEGER NOT NULL DEFAULT 1",
+    "original_catalog": "TEXT NOT NULL DEFAULT '[]'",
+    "import_source_dir": "TEXT NOT NULL DEFAULT ''",
+    "import_config": "TEXT NOT NULL DEFAULT ''",
+    "pdf_revision": "TEXT NOT NULL DEFAULT ''",
+    "ocr_revision": "TEXT NOT NULL DEFAULT ''",
+    "split_overrides": "TEXT NOT NULL DEFAULT '{}'",
+    "raw_hash": "TEXT NOT NULL DEFAULT ''",
+    "output_hash": "TEXT NOT NULL DEFAULT ''",
+    "first_printed_page": "INTEGER",
+}
+
+_V1_PAGE_COLUMNS = {
+    "original_path": "TEXT NOT NULL DEFAULT ''",
+    "original_hash": "TEXT NOT NULL DEFAULT ''",
+    "side": "TEXT NOT NULL DEFAULT 'single'",
+    "sort_order": "REAL NOT NULL DEFAULT 0",
+    "excluded": "INTEGER NOT NULL DEFAULT 0",
+    "approved": "INTEGER NOT NULL DEFAULT 0",
+    "rotation_override": "INTEGER NOT NULL DEFAULT 0",
+    "crop_override": "TEXT NOT NULL DEFAULT ''",
+    "prep_revision": "TEXT NOT NULL DEFAULT ''",
+    "work_hash": "TEXT NOT NULL DEFAULT ''",
+    "expected_phrases": "TEXT NOT NULL DEFAULT '[]'",
+    "curl_override": "TEXT NOT NULL DEFAULT 'inherit'",
+}
+
+_V1_JOB_COLUMNS = {
+    "cancel_requested": "INTEGER NOT NULL DEFAULT 0",
+    "config_snapshot": "TEXT NOT NULL DEFAULT '{}'",
+}
+
+ALLOWED_PAGE_COLUMNS = {
+    "project_id",
+    "page_no",
+    "source_name",
+    "source_path",
+    "work_path",
+    "thumb_path",
+    "width",
+    "height",
+    "status",
+    "flags",
+    "created_at",
+    "original_path",
+    "original_hash",
+    "side",
+    "sort_order",
+    "excluded",
+    "approved",
+    "rotation_override",
+    "crop_override",
+    "prep_revision",
+    "work_hash",
+    "expected_phrases",
+    "curl_override",
+}
+
+UPDATABLE_PAGE_COLUMNS = ALLOWED_PAGE_COLUMNS - {"project_id", "created_at"}
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str, specs: dict[str, str]) -> None:
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, declaration in specs.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+
+
+def _migrate_v1(conn: sqlite3.Connection) -> None:
+    _ensure_columns(conn, "projects", _V1_PROJECT_COLUMNS)
+    _ensure_columns(conn, "pages", _V1_PAGE_COLUMNS)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS jobs_project_status ON jobs(project_id, status)"
+    )
+    _ensure_columns(conn, "jobs", _V1_JOB_COLUMNS)
+
+
+MIGRATIONS = {
+    1: _migrate_v1,
+}
 
 
 def init_db() -> None:
     with connect() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
-        if "dewarp" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN dewarp INTEGER NOT NULL DEFAULT 0"
-            )
-        if "ocr_language" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN ocr_language TEXT NOT NULL DEFAULT 'deu'"
-            )
-        if "auto_wb" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN auto_wb INTEGER NOT NULL DEFAULT 0"
-            )
-        if "auto_rotate" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN auto_rotate INTEGER NOT NULL DEFAULT 1"
-            )
-        if "smart_crop" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN smart_crop INTEGER NOT NULL DEFAULT 1"
-            )
-        if "page_width_mm" not in columns:
-            conn.execute("ALTER TABLE projects ADD COLUMN page_width_mm REAL")
-        if "page_height_mm" not in columns:
-            conn.execute("ALTER TABLE projects ADD COLUMN page_height_mm REAL")
-        if "flatfield_path" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN flatfield_path TEXT NOT NULL DEFAULT ''"
-            )
-        if "flatfield_name" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN flatfield_name TEXT NOT NULL DEFAULT ''"
-            )
-        if "flatfield_hash" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN flatfield_hash TEXT NOT NULL DEFAULT ''"
-            )
-        if "smart_dewarp" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN smart_dewarp INTEGER NOT NULL DEFAULT 1"
-            )
-        if "level_lighting" not in columns:
-            conn.execute(
-                "ALTER TABLE projects ADD COLUMN level_lighting INTEGER NOT NULL DEFAULT 1"
-            )
-        for name, declaration in {
-            "original_catalog": "TEXT NOT NULL DEFAULT '[]'",
-            "import_source_dir": "TEXT NOT NULL DEFAULT ''",
-            "import_config": "TEXT NOT NULL DEFAULT ''",
-            "pdf_revision": "TEXT NOT NULL DEFAULT ''",
-            "ocr_revision": "TEXT NOT NULL DEFAULT ''",
-            "split_overrides": "TEXT NOT NULL DEFAULT '{}'",
-            "raw_hash": "TEXT NOT NULL DEFAULT ''",
-            "output_hash": "TEXT NOT NULL DEFAULT ''",
-            "first_printed_page": "INTEGER",
-        }.items():
-            if name not in columns:
-                conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {declaration}")
-        page_columns = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
-        for name, declaration in {
-            "original_path": "TEXT NOT NULL DEFAULT ''",
-            "original_hash": "TEXT NOT NULL DEFAULT ''",
-            "side": "TEXT NOT NULL DEFAULT 'single'",
-            "sort_order": "REAL NOT NULL DEFAULT 0",
-            "excluded": "INTEGER NOT NULL DEFAULT 0",
-            "approved": "INTEGER NOT NULL DEFAULT 0",
-            "rotation_override": "INTEGER NOT NULL DEFAULT 0",
-            "crop_override": "TEXT NOT NULL DEFAULT ''",
-            "prep_revision": "TEXT NOT NULL DEFAULT ''",
-            "work_hash": "TEXT NOT NULL DEFAULT ''",
-            "expected_phrases": "TEXT NOT NULL DEFAULT '[]'",
-            "curl_override": "TEXT NOT NULL DEFAULT 'inherit'",
-        }.items():
-            if name not in page_columns:
-                conn.execute(f"ALTER TABLE pages ADD COLUMN {name} {declaration}")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS jobs_project_status ON jobs(project_id, status)"
-        )
-        job_columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
-        for name, declaration in {
-            "cancel_requested": "INTEGER NOT NULL DEFAULT 0",
-            "config_snapshot": "TEXT NOT NULL DEFAULT '{}'",
-        }.items():
-            if name not in job_columns:
-                conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        for target_version in sorted(MIGRATIONS):
+            if version < target_version:
+                MIGRATIONS[target_version](conn)
+                conn.execute(f"PRAGMA user_version = {target_version}")
+                version = target_version
 
 
 def slugify(text: str) -> str:
@@ -314,6 +332,9 @@ def replace_pages(project_id: int, pages: list[dict], **project_fields) -> None:
     with connect() as conn:
         conn.execute("DELETE FROM pages WHERE project_id = ?", (project_id,))
         for page in pages:
+            invalid = set(page) - ALLOWED_PAGE_COLUMNS
+            if invalid:
+                raise ValueError(f"Unsupported page columns: {sorted(invalid)}")
             values = {"project_id": project_id, "created_at": now(), **page}
             columns = ", ".join(values)
             placeholders = ", ".join("?" for _ in values)
@@ -367,30 +388,7 @@ def add_page(
 
 
 def update_page(page_id: int, **fields: Any) -> None:
-    allowed = {
-        "work_path",
-        "thumb_path",
-        "width",
-        "height",
-        "status",
-        "flags",
-        "source_path",
-        "source_name",
-        "page_no",
-        "original_path",
-        "original_hash",
-        "side",
-        "sort_order",
-        "excluded",
-        "approved",
-        "rotation_override",
-        "crop_override",
-        "prep_revision",
-        "work_hash",
-        "expected_phrases",
-        "curl_override",
-    }
-    values = {k: v for k, v in fields.items() if k in allowed}
+    values = {k: v for k, v in fields.items() if k in UPDATABLE_PAGE_COLUMNS}
     if not values:
         return
     assignments = ", ".join(f"{key} = ?" for key in values)

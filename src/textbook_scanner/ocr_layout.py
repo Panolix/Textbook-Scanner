@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import tempfile
 from pathlib import Path
+from typing import Sequence
 
 import cv2
 import numpy as np
@@ -18,6 +19,9 @@ from ocrmypdf import hookimpl
 from ocrmypdf.builtin_plugins.tesseract_ocr import TesseractOcrEngine
 from ocrmypdf.hocrtransform import BoundingBox, HocrParser, OcrClass, OcrElement
 from PIL import Image
+
+from . import gpu
+from .pipeline import doclayout
 
 
 def _analyze_page_elements(
@@ -453,10 +457,15 @@ def _coalesce_blocks(
     return merged
 
 
-def detect_layout_regions(
+def _detect_layout_plan(
     full_bgr: np.ndarray,
-) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, int, int, int]], float]:
-    """Return ordered (x0, y0, x1, y1) layout blocks and word boxes in full-image pixels."""
+) -> tuple[
+    list[doclayout.LayoutBlock] | None,
+    list[tuple[int, int, int, int]],
+    list[tuple[int, int, int, int]],
+    float,
+]:
+    """Detect semantic (PP-DocLayoutV4) or geometric (XY-cut) regions cleanly."""
     fh, fw = full_bgr.shape[:2]
     target_w = 1685.0
     scale = min(1.0, target_w / max(1, fw))
@@ -470,23 +479,7 @@ def detect_layout_regions(
         else full_bgr
     )
     words, art_boxes, rules_y, med_h = _analyze_page_elements(small)
-    elements = [(w0, w1, w2, w3, "word") for (w0, w1, w2, w3) in words] + [
-        (a0, a1, a2, a3, "art") for (a0, a1, a2, a3) in art_boxes
-    ]
-    sh, sw = small.shape[:2]
-    raw_blocks = _split_xy(elements, (0, 0, sw, sh), med_h, rules_y)
-    blocks_s = _coalesce_blocks(raw_blocks, elements, med_h)
-
     inv = 1.0 / scale
-    blocks = []
-    for x0, y0, x1, y1 in blocks_s:
-        fx0 = max(0, min(fw, int(round(x0 * inv))))
-        fy0 = max(0, min(fh, int(round(y0 * inv))))
-        fx1 = max(0, min(fw, int(round(x1 * inv))))
-        fy1 = max(0, min(fh, int(round(y1 * inv))))
-        if fx1 - fx0 >= 16 and fy1 - fy0 >= 16:
-            blocks.append((fx0, fy0, fx1, fy1))
-
     words_full = [
         (
             int(round(w0 * inv)),
@@ -496,7 +489,75 @@ def detect_layout_regions(
         )
         for (w0, w1, w2, w3) in words
     ]
-    return blocks, words_full, float(med_h * inv)
+    med_h_full = float(med_h * inv)
+
+    dl_blocks = doclayout.detect_layout(full_bgr)
+    if dl_blocks:
+        expanded: list[doclayout.LayoutBlock] = []
+        elements_full = [
+            (w0, w1, w2, w3, "word") for (w0, w1, w2, w3) in words_full
+        ]
+        rules_full = [
+            (
+                int(round(r0 * inv)),
+                int(round(r1 * inv)),
+                int(round(r2 * inv)),
+                int(round(r3 * inv)),
+            )
+            for (r0, r1, r2, r3) in rules_y
+        ]
+        for blk in dl_blocks:
+            bw = blk.bbox[2] - blk.bbox[0]
+            if (
+                blk.label == "table"
+                and bw >= fw * 0.55
+                and not _is_tabular_block(blk.bbox, words_full, med_h_full)
+            ):
+                sub_raw = _split_xy(elements_full, blk.bbox, med_h_full, rules_full)
+                sub_cols = _coalesce_blocks(sub_raw, elements_full, med_h_full)
+                if len(sub_cols) > 1:
+                    for sb in sub_cols:
+                        expanded.append(
+                            doclayout.LayoutBlock(
+                                label="text",
+                                score=blk.score,
+                                bbox=sb,
+                                query_idx=blk.query_idx,
+                            )
+                        )
+                    continue
+            expanded.append(blk)
+
+        if not doclayout.has_complex_layout(expanded, fw, fh):
+            return None, [(0, 0, fw, fh)], words_full, med_h_full
+        blocks = [b.bbox for b in expanded]
+        return expanded, blocks, words_full, med_h_full
+
+    elements = [(w0, w1, w2, w3, "word") for (w0, w1, w2, w3) in words] + [
+        (a0, a1, a2, a3, "art") for (a0, a1, a2, a3) in art_boxes
+    ]
+    sh, sw = small.shape[:2]
+    raw_blocks = _split_xy(elements, (0, 0, sw, sh), med_h, rules_y)
+    blocks_s = _coalesce_blocks(raw_blocks, elements, med_h)
+
+    blocks = []
+    for x0, y0, x1, y1 in blocks_s:
+        fx0 = max(0, min(fw, int(round(x0 * inv))))
+        fy0 = max(0, min(fh, int(round(y0 * inv))))
+        fx1 = max(0, min(fw, int(round(x1 * inv))))
+        fy1 = max(0, min(fh, int(round(y1 * inv))))
+        if fx1 - fx0 >= 16 and fy1 - fy0 >= 16:
+            blocks.append((fx0, fy0, fx1, fy1))
+
+    return None, blocks, words_full, med_h_full
+
+
+def detect_layout_regions(
+    full_bgr: np.ndarray,
+) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, int, int, int]], float]:
+    """Return ordered (x0, y0, x1, y1) layout blocks and word boxes in full-image pixels."""
+    _, blocks, words_full, med_h_full = _detect_layout_plan(full_bgr)
+    return blocks, words_full, med_h_full
 
 
 def _paper_fill_color(crop: np.ndarray) -> tuple[int, int, int]:
@@ -518,23 +579,36 @@ def _crop_region_image(
     block: tuple[int, int, int, int],
     words_full: list[tuple[int, int, int, int]],
     med_h_full: float,
-    pad: int = 24,
+    dpi: float = 300.0,
+    pad: int | None = None,
+    min_canvas: int = 420,
+    sibling_blocks: Sequence[tuple[int, int, int, int, bool]] | None = None,
+    mask_interior: bool = False,
 ) -> tuple[np.ndarray, float, float]:
-    """Crop a layout region with word-center seam protection and paper-matched padding."""
+    """Crop a layout region with word-center seam protection and DPI-scaled padding."""
+    dpi_scale = max(0.5, min(2.5, float(dpi) / 300.0))
+    if pad is None:
+        pad = max(12, int(round(24 * dpi_scale)))
+    v_margin = max(4, int(round(8 * dpi_scale)))
+    seam_margin = max(1, int(round(2 * dpi_scale)))
+
     fh, fw = full_bgr.shape[:2]
     bx0, by0, bx1, by1 = block
-    reach = max(12, min(36, int(round(med_h_full * 1.1))))
+    reach = max(12, min(int(round(36 * dpi_scale)), int(round(med_h_full * 1.1))))
     cx0 = max(0, bx0 - reach)
-    cy0 = max(0, by0 - 8)
+    cy0 = max(0, by0 - v_margin)
     cx1 = min(fw, bx1 + reach)
-    cy1 = min(fh, by1 + 8)
+    cy1 = min(fh, by1 + v_margin)
     crop = full_bgr[cy0:cy1, cx0:cx1].copy()
     bg_bgr = _paper_fill_color(crop)
 
-    # Keep track of X extent actually claimed by belonging words (wcx inside [bx0, bx1])
+    # Keep track of X extent claimed by belonging words (wcx inside [bx0, bx1])
     # so neighbor fragments or gutter numbers outside [bx0, bx1] never bleed into the crop.
+    # Never trim inside [bx0, bx1] itself, because initial letters at the margin may be
+    # filtered out of words_full while still valid on the image.
     left_keep = bx0
     right_keep = bx1
+    belonging_x: list[tuple[int, int]] = []
     masked_outside: list[tuple[int, int, int, int]] = []
     for wx0, wy0, wx1, wy1 in words_full:
         if wy1 < cy0 or wy0 > cy1 or wx1 < cx0 or wx0 > cx1:
@@ -543,29 +617,88 @@ def _crop_region_image(
         if bx0 <= wcx <= bx1:
             left_keep = min(left_keep, wx0)
             right_keep = max(right_keep, wx1)
+            belonging_x.append((wx0, wx1))
         else:
             masked_outside.append((wx0, wy0, wx1, wy1))
 
     for wx0, wy0, wx1, wy1 in masked_outside:
-        mx0 = max(0, wx0 - cx0 - 2)
-        my0 = max(0, wy0 - cy0 - 2)
-        mx1 = min(crop.shape[1], wx1 - cx0 + 2)
-        my1 = min(crop.shape[0], wy1 - cy0 + 2)
+        mx0 = max(0, wx0 - cx0 - seam_margin)
+        my0 = max(0, wy0 - cy0 - seam_margin)
+        mx1 = min(crop.shape[1], wx1 - cx0 + seam_margin)
+        my1 = min(crop.shape[0], wy1 - cy0 + seam_margin)
         if mx1 > mx0 and my1 > my0:
             crop[my0:my1, mx0:mx1] = bg_bgr
 
-    # Trim outer reach stripes beyond any belonging word.
-    trim_left = max(0, left_keep - 2 - cx0)
-    trim_right = max(0, cx1 - (right_keep + 2))
-    if trim_left > 0:
-        crop[:, :trim_left] = bg_bgr
-    if trim_right > 0:
-        crop[:, crop.shape[1] - trim_right :] = bg_bgr
+    # Tighten isolated sparse header/footer strips (e.g., standalone page numbers)
+    # so detectors don't run on panoramic empty strips; otherwise only trim outer reach.
+    is_narrow_isolated = False
+    if belonging_x and (bx1 - bx0) >= fw * 0.90 and (by1 - by0) < max(260, med_h_full * 10.0) and len(belonging_x) <= 4:
+        words_left = min(x0 for x0, _ in belonging_x)
+        words_right = max(x1 for _, x1 in belonging_x)
+        if (words_right - words_left) < (bx1 - bx0) * 0.45:
+            tight_x0 = max(0, words_left - reach)
+            tight_x1 = min(fw, words_right + reach)
+            if tight_x1 > tight_x0 + 4:
+                crop = full_bgr[cy0:cy1, tight_x0:tight_x1].copy()
+                bg_bgr = _paper_fill_color(crop)
+                cx0, cx1 = tight_x0, tight_x1
+                is_narrow_isolated = True
+    if not is_narrow_isolated:
+        trim_left = max(0, left_keep - seam_margin - cx0)
+        trim_right = max(0, cx1 - (right_keep + seam_margin))
+        if trim_left > 0:
+            crop[:, :trim_left] = bg_bgr
+        if trim_right > 0:
+            crop[:, crop.shape[1] - trim_right :] = bg_bgr
+
+    if sibling_blocks:
+        own_x0 = max(0, bx0 - cx0)
+        own_y0 = max(0, by0 - cy0)
+        own_x1 = min(crop.shape[1], bx1 - cx0)
+        own_y1 = min(crop.shape[0], by1 - cy0)
+        erase_mask = np.zeros(crop.shape[:2], dtype=bool)
+        for sx0, sy0, sx1, sy1, sx_is_visual in sibling_blocks:
+            if mask_interior and sx_is_visual:
+                continue
+            mx0 = max(0, sx0 - cx0 - seam_margin)
+            my0 = max(0, sy0 - cy0 - seam_margin)
+            mx1 = min(crop.shape[1], sx1 - cx0 + seam_margin)
+            my1 = min(crop.shape[0], sy1 - cy0 + seam_margin)
+            if mx1 > mx0 and my1 > my0:
+                erase_mask[my0:my1, mx0:mx1] = True
+        if not mask_interior and own_x1 > own_x0 and own_y1 > own_y0:
+            # Never clip pixels belonging strictly to the target block's core box.
+            erase_mask[own_y0:own_y1, own_x0:own_x1] = False
+        if np.any(erase_mask):
+            crop[erase_mask] = bg_bgr
+
+    pad_x = pad
+    pad_y = pad
+    if min_canvas > 0:
+        if crop.shape[1] + 2 * pad_x < min_canvas:
+            pad_x = max(pad_x, (min_canvas - crop.shape[1] + 1) // 2)
+        if crop.shape[0] + 2 * pad_y < min_canvas:
+            pad_y = max(pad_y, (min_canvas - crop.shape[0] + 1) // 2)
 
     padded = cv2.copyMakeBorder(
-        crop, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=bg_bgr
+        crop, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT, value=bg_bgr
     )
-    return padded, float(cx0 - pad), float(cy0 - pad)
+    return padded, float(cx0 - pad_x), float(cy0 - pad_y)
+
+
+def _scale_element(node: OcrElement, factor: float) -> OcrElement:
+    if node.bbox is not None:
+        node.bbox = BoundingBox(
+            left=node.bbox.left * factor,
+            top=node.bbox.top * factor,
+            right=node.bbox.right * factor,
+            bottom=node.bbox.bottom * factor,
+        )
+    if node.poly is not None:
+        node.poly = [(px * factor, py * factor) for px, py in node.poly]
+    for child in node.children:
+        _scale_element(child, factor)
+    return node
 
 
 def _shift_element(
@@ -587,38 +720,6 @@ def _shift_element(
     return node
 
 
-def _filter_tree_to_band(
-    tree: OcrElement, y0: float, y1: float
-) -> tuple[list[OcrElement], str]:
-    kept_nodes: list[OcrElement] = []
-    kept_lines: list[str] = []
-    for child in tree.children:
-        if child.ocr_class in (OcrClass.PARAGRAPH, OcrClass.CAREA):
-            new_children: list[OcrElement] = []
-            for sub in child.children:
-                if sub.ocr_class in OcrClass.LINE_TYPES:
-                    if sub.bbox and y0 <= 0.5 * (sub.bbox.top + sub.bbox.bottom) <= y1:
-                        new_children.append(sub)
-                        kept_lines.append(sub.get_text_recursive())
-                elif sub.ocr_class == OcrClass.PARAGRAPH:
-                    lines_in = [
-                        ln
-                        for ln in sub.children
-                        if ln.bbox and y0 <= 0.5 * (ln.bbox.top + ln.bbox.bottom) <= y1
-                    ]
-                    if lines_in:
-                        sub.children = lines_in
-                        new_children.append(sub)
-                        kept_lines.extend(ln.get_text_recursive() for ln in lines_in)
-            if new_children:
-                child.children = new_children
-                kept_nodes.append(child)
-        elif child.bbox and y0 <= 0.5 * (child.bbox.top + child.bbox.bottom) <= y1:
-            kept_nodes.append(child)
-            kept_lines.append(child.get_text_recursive())
-    return kept_nodes, "\n".join(kept_lines)
-
-
 def _read_page_image(input_file: Path) -> tuple[np.ndarray, float]:
     with Image.open(input_file) as pil_im:
         dpi_info = pil_im.info.get("dpi", (300.0, 300.0))
@@ -627,48 +728,107 @@ def _read_page_image(input_file: Path) -> tuple[np.ndarray, float]:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), dpi
 
 
+def _is_tabular_block(
+    block: tuple[int, int, int, int],
+    words_full: list[tuple[int, int, int, int]],
+    med_h_full: float,
+) -> bool:
+    bx0, by0, bx1, by1 = block
+    sub_words = [
+        (wx0, wy0, wx1, wy1, "word")
+        for wx0, wy0, wx1, wy1 in words_full
+        if min(bx1, wx1) - max(bx0, wx0) > 0.5 * (wx1 - wx0)
+        and min(by1, wy1) - max(by0, wy0) > 0.5 * (wy1 - wy0)
+    ]
+    if len(sub_words) < 4:
+        return False
+    rows = _cluster_rows(sub_words, med_h_full)
+    segs = _row_segments(rows, med_h_full)
+    return _looks_tabular(segs, rows, [], med_h_full)
+
+
+def _psm_for_block(
+    label: str | None,
+    block: tuple[int, int, int, int],
+    fw: int,
+    words_full: list[tuple[int, int, int, int]],
+    med_h_full: float,
+) -> int | None:
+    if label == "chart":
+        return 3
+    if label in {"image", "seal"}:
+        return None
+    if label is not None:
+        return 6
+    bx0, _, bx1, _ = block
+    is_narrow_prose = (bx1 - bx0) < fw * 0.90 and not _is_tabular_block(
+        block, words_full, med_h_full
+    )
+    return 6 if is_narrow_prose else None
+
+
 def _generate_layout_ocr(
     input_file: Path,
     options,
     page_number: int,
     run_single,
+    *,
+    skip_image_blocks: bool = False,
 ) -> tuple[OcrElement, str]:
-    """Run OCR using layout-aware column cropping for multi-column pages."""
+    """Run OCR using semantic (PP-DocLayoutV4) or geometric region cropping."""
     full_bgr, dpi = _read_page_image(input_file)
     fh, fw = full_bgr.shape[:2]
-    blocks, words_full, med_h_full = detect_layout_regions(full_bgr)
-    has_columns = any((bx1 - bx0) < fw * 0.90 for (bx0, _, bx1, _) in blocks)
-    has_fullwidth = any((bx1 - bx0) >= fw * 0.90 for (bx0, _, bx1, _) in blocks)
+    dl_blocks, blocks, words_full, med_h_full = _detect_layout_plan(full_bgr)
+    has_columns = (
+        bool(dl_blocks)
+        or any((bx1 - bx0) < fw * 0.90 for (bx0, _, bx1, _) in blocks)
+    )
 
     if not has_columns or len(blocks) <= 1:
-        return run_single(input_file, options, page_number)
+        return run_single(input_file, options, page_number, None, dpi)
+
+    all_siblings = (
+        [(b.bbox[0], b.bbox[1], b.bbox[2], b.bbox[3], b.is_visual) for b in dl_blocks]
+        if dl_blocks
+        else None
+    )
 
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
-        full_tree: OcrElement | None = None
-        if has_fullwidth:
-            full_tree, _ = run_single(input_file, options, page_number)
-
         page_children: list[OcrElement] = []
         text_parts: list[str] = []
-        for idx, (bx0, by0, bx1, by1) in enumerate(blocks):
-            if (bx1 - bx0) >= fw * 0.90 and full_tree is not None:
-                nodes, band_txt = _filter_tree_to_band(
-                    copy.deepcopy(full_tree), float(by0), float(by1)
-                )
-                page_children.extend(nodes)
-                if band_txt.strip():
-                    text_parts.append(band_txt.strip())
+        for idx, block in enumerate(blocks):
+            dl_blk = dl_blocks[idx] if dl_blocks else None
+            if skip_image_blocks and dl_blk and dl_blk.label in {
+                "image",
+                "seal",
+                "header_image",
+                "footer_image",
+            }:
                 continue
-
+            siblings = (
+                [s for j, s in enumerate(all_siblings) if j != idx]
+                if all_siblings is not None
+                else None
+            )
+            is_art_crop = bool(dl_blk and dl_blk.label in {"image", "chart", "seal"})
             padded, dx, dy = _crop_region_image(
-                full_bgr, (bx0, by0, bx1, by1), words_full, med_h_full
+                full_bgr,
+                block,
+                words_full,
+                med_h_full,
+                dpi=dpi,
+                sibling_blocks=siblings,
+                mask_interior=is_art_crop,
             )
             crop_img = td_path / f"blk_{idx}.png"
             Image.fromarray(cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)).save(
                 crop_img, dpi=(dpi, dpi)
             )
-            region_tree, blk_txt = run_single(crop_img, options, page_number)
+            psm = _psm_for_block(
+                dl_blk.label if dl_blk else None, block, fw, words_full, med_h_full
+            )
+            region_tree, blk_txt = run_single(crop_img, options, page_number, psm, dpi)
             for child in region_tree.children:
                 _shift_element(child, dx, dy, float(fw), float(fh))
                 page_children.append(child)
@@ -685,13 +845,53 @@ def _generate_layout_ocr(
     return root, "\n\n".join(text_parts)
 
 
+def _with_tesseract_psm(options, psm: int):
+    if options is None or not hasattr(options, "tesseract"):
+        return options
+    if getattr(options.tesseract, "pagesegmode", None) is not None:
+        return options
+    if hasattr(options, "model_copy") and hasattr(options.tesseract, "model_copy"):
+        tess = options.tesseract.model_copy(update={"pagesegmode": psm})
+        return options.model_copy(update={"tesseract": tess})
+    cloned = copy.copy(options)
+    cloned.tesseract = copy.copy(options.tesseract)
+    cloned.tesseract.pagesegmode = psm
+    return cloned
+
+
 def _run_tesseract_single(
-    image_path: Path, options, page_number: int = 0
+    image_path: Path,
+    options,
+    page_number: int = 0,
+    psm_override: int | bool | None = None,
+    dpi: float = 300.0,
 ) -> tuple[OcrElement, str]:
+    if psm_override is True:
+        effective_opts = _with_tesseract_psm(options, 6)
+    elif psm_override:
+        effective_opts = _with_tesseract_psm(options, int(psm_override))
+    else:
+        effective_opts = options
+    upscale = min(2.5, 300.0 / max(72.0, dpi)) if 0 < dpi < 220.0 else 1.0
     with tempfile.TemporaryDirectory() as td:
-        hocr_p, txt_p = Path(td) / "page.hocr", Path(td) / "page.txt"
-        TesseractOcrEngine.generate_hocr(image_path, hocr_p, txt_p, options)
+        td_path = Path(td)
+        target_image = image_path
+        if upscale > 1.05:
+            with Image.open(image_path) as im:
+                new_size = (
+                    max(1, int(round(im.width * upscale))),
+                    max(1, int(round(im.height * upscale))),
+                )
+                up_im = im.resize(new_size, Image.Resampling.BICUBIC)
+                target_image = td_path / "upscaled.png"
+                up_im.save(target_image, dpi=(dpi * upscale, dpi * upscale))
+        hocr_p, txt_p = td_path / "page.hocr", td_path / "page.txt"
+        TesseractOcrEngine.generate_hocr(target_image, hocr_p, txt_p, effective_opts)
         tree = HocrParser(hocr_p).parse()
+        if upscale > 1.05:
+            inv = 1.0 / upscale
+            _scale_element(tree, inv)
+            tree.dpi = dpi
         return tree, txt_p.read_text(encoding="utf-8", errors="replace")
 
 
@@ -707,12 +907,72 @@ class LayoutTesseractEngine(TesseractOcrEngine):
         input_file: Path, options, page_number: int = 0
     ) -> tuple[OcrElement, str]:
         return _generate_layout_ocr(
-            input_file, options, page_number, _run_tesseract_single
+            input_file,
+            options,
+            page_number,
+            _run_tesseract_single,
+            skip_image_blocks=True,
         )
+
+
+_RAPID_PATCHED = False
+_GPU_RAPID_LOCK = gpu.execution_lock()
+_GPU_RAPID_ENGINES: dict[object, object] = {}
+
+
+def _configure_rapidocr_gpu() -> None:
+    """Tune RapidOCR thresholds and inject GPU execution providers when available."""
+    global _RAPID_PATCHED
+    if _RAPID_PATCHED:
+        return
+    from ocrmypdf.builtin_plugins import rapidocr_ocr
+
+    config_cls = getattr(rapidocr_ocr, "_EngineConfig", None) or getattr(
+        rapidocr_ocr, "EngineConfig", None
+    )
+    if config_cls is None:
+        return
+    original_params = config_cls.rapidocr_params
+    original_get_engine = rapidocr_ocr._get_engine
+
+    def patched_rapidocr_params(self, rapidocr):
+        params = original_params(self, rapidocr)
+        # Default PP-OCRv6 Det.box_thresh (0.5) drops curled/low-contrast
+        # margin/prose lines near textbook spines; 0.3 recovers them cleanly.
+        params["Det.box_thresh"] = 0.3
+        if gpu.is_gpu_onnx_active():
+            params.pop("EngineConfig.onnxruntime.intra_op_num_threads", None)
+            params.pop("EngineConfig.onnxruntime.inter_op_num_threads", None)
+            params.update(gpu.rapidocr_provider_params())
+        return params
+
+    def shared_gpu_engine(config):
+        if not gpu.is_gpu_onnx_active():
+            return original_get_engine(config)
+        with _GPU_RAPID_LOCK:
+            engine = _GPU_RAPID_ENGINES.get(config)
+            if engine is None:
+                engine = rapidocr_ocr._create_engine(config)
+                _GPU_RAPID_ENGINES[config] = engine
+            return engine
+
+    config_cls.rapidocr_params = patched_rapidocr_params
+    rapidocr_ocr._get_engine = shared_gpu_engine
+    _RAPID_PATCHED = True
 
 
 def _make_rapidocr_wrapper():
     from ocrmypdf.builtin_plugins.rapidocr_ocr import RapidOcrEngine
+
+    _configure_rapidocr_gpu()
+
+    def _run_rapid_single(
+        p: Path, opts, pno: int, _is_prose_column: bool, _dpi: float
+    ):
+        if gpu.is_gpu_onnx_active():
+            with _GPU_RAPID_LOCK:
+                return RapidOcrEngine.generate_ocr(p, opts, page_number=pno)
+        return RapidOcrEngine.generate_ocr(p, opts, page_number=pno)
 
     class LayoutRapidOcrEngine(RapidOcrEngine):
         """Layout-aware wrapper around RapidOcrEngine for OCRmyPDF."""
@@ -725,9 +985,7 @@ def _make_rapidocr_wrapper():
                 input_file,
                 options,
                 page_number,
-                lambda p, opts, pno: RapidOcrEngine.generate_ocr(
-                    p, opts, page_number=pno
-                ),
+                _run_rapid_single,
             )
 
     return LayoutRapidOcrEngine()

@@ -26,7 +26,7 @@ from ..provenance import (
 )
 from .calibration import save_geometry
 from .orientation import apply_rotation, detect_rotation
-from .page_geometry import find_page_quad, single_page_aspect
+from .page_geometry import find_page_quad, measure_page_quality, single_page_aspect
 from .spread import (
     bright_page_box,
     crop_box,
@@ -330,6 +330,30 @@ def _generate_one_image(
                 )
             ]
         for side, (part, geometry) in enumerate(zip(pages, geometries, strict=True)):
+            part_bgr = cv2.cvtColor(np.asarray(part), cv2.COLOR_RGB2BGR)
+            quad_arg = quads[side] if quads is not None else None
+            quality = measure_page_quality(
+                part_bgr,
+                project["page_size"],
+                project["page_width_mm"],
+                project["page_height_mm"],
+                quad=quad_arg,
+            )
+            geometry.update(
+                effective_dpi=quality["effective_dpi"],
+                sharpness=quality["sharpness"],
+            )
+            page_flags = list(flags)
+            if quality["low_dpi"]:
+                page_flags.append("low_dpi")
+                logs.append(
+                    f"{path.name} ({'left' if side == 0 else 'right'}): low effective DPI ({quality['effective_dpi']:.0f} DPI)"
+                )
+            if quality["blurry"]:
+                page_flags.append("blurry")
+                logs.append(
+                    f"{path.name} ({'left' if side == 0 else 'right'}): image looks blurry (sharpness {quality['sharpness']:.0f})"
+                )
             filename = f"page_{page_no:04d}.jpg"
             destination = source_out / filename
             part.save(
@@ -346,7 +370,7 @@ def _generate_one_image(
                     width=part.width,
                     height=part.height,
                     thumb_path=str(thumb),
-                    flags=",".join(flags),
+                    flags=",".join(page_flags),
                     original_path=str(path),
                     original_hash=original_hash,
                     side="left" if side == 0 else "right",
@@ -394,6 +418,23 @@ def _generate_one_image(
                 logs.append(
                     f"{path.name}: paper edge not found; keeping full frame for review"
                 )
+        quality = measure_page_quality(
+            bgr,
+            project["page_size"],
+            project["page_width_mm"],
+            project["page_height_mm"],
+            quad=quad,
+        )
+        geometry.update(
+            effective_dpi=quality["effective_dpi"],
+            sharpness=quality["sharpness"],
+        )
+        if quality["low_dpi"]:
+            flags.append("low_dpi")
+            logs.append(f"{path.name}: low effective DPI ({quality['effective_dpi']:.0f} DPI)")
+        if quality["blurry"]:
+            flags.append("blurry")
+            logs.append(f"{path.name}: image looks blurry (sharpness {quality['sharpness']:.0f})")
         filename = f"page_{page_no:04d}.jpg"
         destination = source_out / filename
         if (

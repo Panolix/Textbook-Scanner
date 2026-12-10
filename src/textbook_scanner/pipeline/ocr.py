@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from ..provenance import (
     save_manifest_safe,
     write_json,
 )
-from ..qa import ocr_page_warnings, phrase_check
+from ..qa import dehyphenate_text, ocr_page_warnings, phrase_check
 from ..versions import model_identity, runtime_versions
 from .build_pdf import write_image_pdf
 
@@ -124,6 +125,25 @@ def ocr_options(
     return options
 
 
+_DIRECT_ENV_LOCK = threading.Lock()
+_MAX_PDF_HISTORY = 5
+
+
+def _prune_pdf_history(history_dir: Path, keep: int = _MAX_PDF_HISTORY) -> None:
+    if keep < 1 or not history_dir.is_dir():
+        return
+    pdfs = sorted(
+        (p for p in history_dir.glob("*.pdf") if p.is_file() and not p.is_symlink()),
+        key=lambda p: p.stat().st_mtime_ns,
+        reverse=True,
+    )
+    for stale in pdfs[keep:]:
+        try:
+            stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def ocr_document(
     source: Path, output: Path, sidecar: Path, engine: str, languages: list[str], ctx
 ) -> None:
@@ -132,6 +152,11 @@ def ocr_document(
     if engine == "rapidocr":
         for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx"):
             ensure_file("rapidocr", name, getattr(ctx, "check_cancelled", None))
+    if not (settings.LAYOUT_DIR / "PP-DocLayoutV4.onnx").is_file():
+        try:
+            ensure_file("layout", "PP-DocLayoutV4.onnx", getattr(ctx, "check_cancelled", None))
+        except Exception as exc:  # noqa: BLE001 - fall back to geometric XY-cut offline
+            ctx.log(f"Layout model unavailable ({exc}); using geometric layout fallback")
     if engine == "tesseract":
         _ensure_tessdata()
         if not settings.find_tesseract():
@@ -152,24 +177,26 @@ def ocr_document(
     checkpoint(ctx)
     if not hasattr(ctx, "check_cancelled"):
         # Direct pipeline callers can supply a minimal context, without a job manager.
+        # Serialize process-global env mutation for thread safety (single-threaded fallback).
         import ocrmypdf
 
-        previous = {key: os.environ.get(key) for key in ("PATH", "TESSDATA_PREFIX")}
-        try:
-            for key in previous:
-                os.environ[key] = env[key]
-            code = ocrmypdf.ocr(
-                str(source),
-                str(output),
-                plugins=["textbook_scanner.ocr_layout"],
-                **kwargs,
-            )
-        finally:
-            for key, value in previous.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+        with _DIRECT_ENV_LOCK:
+            previous = {key: os.environ.get(key) for key in ("PATH", "TESSDATA_PREFIX")}
+            try:
+                for key in previous:
+                    os.environ[key] = env[key]
+                code = ocrmypdf.ocr(
+                    str(source),
+                    str(output),
+                    plugins=["textbook_scanner.ocr_layout"],
+                    **kwargs,
+                )
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
         if int(code):
             raise RuntimeError(f"OCR failed with exit code {code}")
         return
@@ -426,14 +453,20 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             )
         checkpoint(ctx)
         if replacements or not sidecar.is_file():
-            sidecar.write_text("\n\f\n".join(texts), encoding="utf-8")
-        # Keep a versioned copy before publishing a complete replacement.
+            sidecar.write_text(
+                dehyphenate_text("\n\f\n".join(texts)), encoding="utf-8"
+            )
+        else:
+            raw_sidecar = sidecar.read_text(encoding="utf-8", errors="replace")
+            sidecar.write_text(dehyphenate_text(raw_sidecar), encoding="utf-8")
+        # Keep a bounded history of prior published PDFs before replacing.
         if output_pdf.is_file():
             history = root / "history/pdf"
             history.mkdir(parents=True, exist_ok=True)
             previous = history / f"{file_hash(output_pdf)}.pdf"
             if not previous.exists():
                 shutil.copy2(output_pdf, previous)
+            _prune_pdf_history(history, _MAX_PDF_HISTORY)
         report_file = temporary / "report.json"
         write_json(
             report_file,

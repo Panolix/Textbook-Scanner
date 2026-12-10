@@ -1,0 +1,432 @@
+"""Project, settings, calibration, backup/restore, and output routes."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.background import BackgroundTask
+
+from .. import db, settings
+from ..backups import export_project, restore_project
+from ..doctor import doctor_status
+from ..jobs import manager
+from ..pipeline import calibration as calibration_mod
+from ..pipeline.calibration import geometry_path, store_reference
+from ..pipeline.import_images import import_images
+from ..provenance import (
+    curl_enabled,
+    import_config,
+    ocr_comparison_key,
+    output_pages,
+    read_json,
+)
+from ..versions import runtime_versions
+from .shared import (
+    guarded_edit,
+    page_shape,
+    published_ocr_checks,
+    redirect_project,
+    templates,
+)
+
+router = APIRouter()
+
+
+def _max_upload_bytes() -> int:
+    main_mod = sys.modules.get("textbook_scanner.main")
+    value = getattr(main_mod, "MAX_UPLOAD_BYTES", None) if main_mod is not None else None
+    return int(value) if value is not None else calibration_mod.MAX_UPLOAD_BYTES
+
+
+def _cleanup_temp_backup(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@router.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    projects = db.list_projects()
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "projects": projects,
+            "checks": doctor_status(),
+            "page_sizes": settings.PAGE_SIZES,
+        },
+    )
+
+
+@router.post("/projects")
+def create_project_route(
+    title: str = Form(...),
+    author: str = Form(""),
+    source_dir: str = Form(""),
+    language: str = Form("de-DE"),
+    page_size: str = Form("auto"),
+    split_spreads: str = Form(""),
+):
+    title = title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Title is required")
+    page_size = (
+        page_size if page_size in settings.PAGE_SIZES or page_size == "auto" else "a4"
+    )
+    project_id = db.create_project(
+        title=title,
+        author=author,
+        source_dir=source_dir,
+        language=language,
+        page_size=page_size,
+    )
+    ocr_language = "deu+eng" if language == "de-DE+en-US" else "deu"
+    db.update_project(
+        project_id,
+        split_spreads=1 if split_spreads == "on" else 0,
+        ocr_language=ocr_language,
+    )
+    return redirect_project(project_id, "Project created")
+
+
+@router.post("/projects/restore")
+def restore_book(backup: UploadFile = File(...)):
+    try:
+        with manager._lock:
+            pid = restore_project(backup.file)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        backup.file.close()
+    return redirect_project(pid, "Backup verified and restored as a new book")
+
+
+@router.get("/projects/{project_id}/backup")
+@guarded_edit
+def backup_book(project_id: int):
+    if db.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        backup = export_project(project_id)
+    except (OSError, ValueError) as exc:
+        return redirect_project(project_id, str(exc), "error")
+    return FileResponse(
+        backup,
+        media_type="application/zip",
+        filename="textbook-backup.zip",
+        background=BackgroundTask(_cleanup_temp_backup, backup),
+    )
+
+
+@router.get("/projects/{project_id}", response_class=HTMLResponse)
+def project_detail(request: Request, project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    pages = db.list_pages(project_id)
+    job = db.latest_job(project_id)
+    out_dir = Path(project["root_dir"]) / "out"
+    report_data = read_json(out_dir / "report.json", {})
+    report_runtime = (
+        report_data.get("runtime") if isinstance(report_data, dict) else None
+    )
+    ocr_checks = published_ocr_checks(project, report_data)
+    comparison = read_json(out_dir / "ocr-comparison.json")
+    comparison_current = (
+        isinstance(comparison, dict)
+        and project["status"] in ("done", "needs_ocr", "pdf_built")
+        and comparison.get("comparison_key")
+        == ocr_comparison_key(project, output_pages(project, pages))
+    )
+    return templates.TemplateResponse(
+        request,
+        "project.html",
+        {
+            "project": project,
+            "pages": pages,
+            "job": job,
+            "checks": doctor_status(),
+            "max_page": max((p["page_no"] for p in pages), default=0),
+            "page_sizes": settings.PAGE_SIZES,
+            "pdf_exists": (out_dir / "book.pdf").exists(),
+            "raw_exists": (out_dir / "book_raw.pdf").exists(),
+            "txt_exists": (out_dir / "book.txt").exists(),
+            "stale_output": project["status"] != "done"
+            or not project["ocr_revision"]
+            or report_runtime != runtime_versions(),
+            "comparison": comparison
+            if isinstance(comparison, dict)
+            and isinstance(comparison.get("engines"), dict)
+            else None,
+            "comparison_current": comparison_current,
+            "ocr_checks": ocr_checks,
+            "included_count": sum(not p["excluded"] for p in pages),
+            "flagged_count": sum(
+                not p["excluded"]
+                and (
+                    ocr_checks.get(p["page_no"], {}).get("warning")
+                    in ("no_text", "low_text")
+                    or (
+                        not p["approved"]
+                        and (
+                            p["status"] == "error"
+                            or templates.env.tests["attention"](p["flags"])
+                        )
+                    )
+                )
+                for p in pages
+            ),
+            "reference_wb_only_count": sum(
+                "reference_wb_only" in page["flags"] for page in pages
+            ),
+            "calibration_needs_reimport": bool(project["flatfield_path"])
+            and any(
+                ("split_spread" in page["flags"] or "single_page" in page["flags"])
+                and not geometry_path(Path(page["source_path"])).exists()
+                for page in pages
+            ),
+        },
+    )
+
+
+@router.post("/projects/{project_id}/settings")
+@guarded_edit
+def save_settings(
+    project_id: int,
+    ajax: bool = False,
+    source_dir: str = Form(""),
+    flatfield_page: str | None = Form(None),
+    split_spreads: str = Form(""),
+    page_size: str = Form("auto"),
+    page_width_mm: str = Form(""),
+    page_height_mm: str = Form(""),
+    dpi: int = Form(300),
+    ocr_engine: str = Form("auto"),
+    ocr_language: str = Form("deu"),
+    first_printed_page: str | None = Form(None),
+    auto_wb: str = Form(""),
+    level_lighting: str = Form(""),
+    auto_rotate: str = Form(""),
+    smart_crop: str = Form(""),
+    dewarp: str = Form(""),
+    smart_dewarp: str = Form(""),
+    start_import: str = Form(""),
+):
+    def fail(message: str, status_code: int = 400):
+        if ajax:
+            raise HTTPException(status_code=status_code, detail=message)
+        return redirect_project(project_id, message, "error")
+
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return fail("Wait for the current job before changing settings", 409)
+    page_size, width_mm, height_mm = page_shape(
+        page_size, page_width_mm, page_height_mm
+    )
+    if page_size == "custom" and (width_mm is None or height_mm is None):
+        return fail("Custom size needs a width and height between 100 and 500 mm")
+    pages = db.list_pages(project_id)
+    if flatfield_page is None:
+        flatfield_value = project["flatfield_page"]
+    elif flatfield_page.strip():
+        try:
+            flatfield_value = int(flatfield_page)
+        except ValueError:
+            return fail("Flat-field page must be a number")
+    else:
+        flatfield_value = None
+    if flatfield_value is not None:
+        if flatfield_value < 1:
+            return fail("Flat-field page must be a positive page number")
+        if pages and not any(page["page_no"] == flatfield_value for page in pages):
+            return fail("That flat-field page does not exist")
+    printed = project["first_printed_page"]
+    if first_printed_page is not None:
+        value = first_printed_page.strip()
+        if value and (not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1):
+            return fail("First printed page must be between 1 and 999999")
+        printed = int(value) if value else None
+    db.update_project(
+        project_id,
+        source_dir=source_dir.strip(),
+        flatfield_page=flatfield_value,
+        split_spreads=1 if split_spreads == "on" else 0,
+        page_size=page_size,
+        page_width_mm=width_mm,
+        page_height_mm=height_mm,
+        dpi=max(150, min(600, dpi)),
+        first_printed_page=printed,
+        ocr_engine=ocr_engine
+        if ocr_engine in ("auto", "tesseract", "rapidocr")
+        else "auto",
+        ocr_language=ocr_language
+        if ocr_language in ("deu", "deu+eng", "eng")
+        else "deu",
+        auto_wb=1 if auto_wb == "on" else 0,
+        level_lighting=1 if level_lighting == "on" else 0,
+        auto_rotate=1 if auto_rotate == "on" else 0,
+        smart_crop=1 if smart_crop == "on" else 0,
+        dewarp=1 if dewarp == "on" else 0,
+        smart_dewarp=1 if smart_dewarp == "on" else 0,
+    )
+    updated = db.get_project(project_id)
+    if pages:
+        if (
+            import_config(project) != import_config(updated)
+            or project["source_dir"] != updated["source_dir"]
+        ):
+            db.update_project(
+                project_id,
+                status="needs_import",
+                import_config=project["import_config"] or import_config(project),
+            )
+        elif any(
+            project[key] != updated[key]
+            for key in (
+                "dpi",
+                "auto_wb",
+                "level_lighting",
+                "dewarp",
+                "smart_dewarp",
+                "flatfield_page",
+            )
+        ) or (
+            any(curl_enabled(updated, page) for page in pages)
+            and project["ocr_language"] != updated["ocr_language"]
+        ):
+            db.update_project(project_id, status="needs_preprocess")
+        elif any(
+            project[key] != updated[key]
+            for key in ("ocr_engine", "ocr_language", "first_printed_page")
+        ):
+            db.update_project(project_id, status="needs_ocr")
+    if start_import == "1":
+        if not source_dir.strip():
+            return fail("Set a source folder first")
+        job_id = manager.start(project_id, "import", import_images)
+        if ajax:
+            return JSONResponse({"ok": True, "job_id": job_id})
+        return redirect_project(project_id, "Import started")
+    if ajax:
+        current = db.get_project(project_id)
+        return JSONResponse({"ok": True, "status": current["status"] if current else ""})
+    return redirect_project(project_id, "Settings saved")
+
+
+@router.post("/projects/{project_id}/calibration")
+@guarded_edit
+def upload_calibration(
+    project_id: int,
+    white_sheet: UploadFile | None = File(default=None),
+):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return redirect_project(
+            project_id,
+            "Wait for the current job to finish before changing the reference",
+            "error",
+        )
+    if white_sheet is None or not white_sheet.filename:
+        return redirect_project(project_id, "Choose a white-sheet photo first", "error")
+    max_bytes = _max_upload_bytes()
+    try:
+        contents = white_sheet.file.read(max_bytes + 1)
+        if len(contents) > max_bytes:
+            raise ValueError("Choose a white-sheet photo smaller than 64 MB")
+        path = store_reference(Path(project["root_dir"]), contents)
+    except ValueError as exc:
+        return redirect_project(project_id, str(exc), "error")
+    finally:
+        white_sheet.file.close()
+    filename = Path(white_sheet.filename.replace("\\", "/")).name
+    db.update_project(
+        project_id,
+        flatfield_path=str(path),
+        flatfield_name=filename,
+        flatfield_hash=hashlib.sha256(contents).hexdigest(),
+        flatfield_page=None,
+        status="calibration_changed",
+    )
+    return redirect_project(
+        project_id,
+        "White-sheet reference saved separately. Process the book to apply it",
+    )
+
+
+@router.post("/projects/{project_id}/calibration/remove")
+@guarded_edit
+def remove_calibration(project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return redirect_project(
+            project_id,
+            "Wait for the current job to finish before changing the reference",
+            "error",
+        )
+    db.update_project(
+        project_id,
+        flatfield_path="",
+        flatfield_name="",
+        flatfield_hash="",
+        flatfield_page=None,
+        status="calibration_changed",
+    )
+    (Path(project["root_dir"]) / "calibration" / "white-sheet.jpg").unlink(
+        missing_ok=True
+    )
+    return redirect_project(
+        project_id, "Reference removed. Process the book to update the PDF"
+    )
+
+
+@router.get("/projects/{project_id}/calibration/preview")
+def calibration_preview(project_id: int):
+    project = db.get_project(project_id)
+    if project is None or not project["flatfield_path"]:
+        raise HTTPException(status_code=404, detail="No white-sheet reference")
+    path = Path(project["root_dir"]) / "calibration" / "white-sheet.jpg"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Reference image not found")
+    return FileResponse(path)
+
+
+@router.get("/api/projects/{project_id}/status")
+def project_status(project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    job = db.latest_job(project_id)
+    return {
+        "status": project["status"],
+        "pages": len(db.list_pages(project_id)),
+        "job": {
+            key: job[key] for key in ("id", "status", "kind", "progress", "message")
+        }
+        if job
+        else None,
+    }
+
+
+@router.get("/projects/{project_id}/output/{filename}")
+def output_file(project_id: int, filename: str):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    root = Path(project["root_dir"]).resolve()
+    out_dir = (root / "out").resolve()
+    path = (out_dir / filename).resolve()
+    if not path.is_relative_to(out_dir) or not path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path)

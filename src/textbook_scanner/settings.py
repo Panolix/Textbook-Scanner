@@ -8,9 +8,34 @@ import subprocess
 import sys
 from pathlib import Path
 
+def _is_writable_dir(path: Path) -> bool:
+    probe_dir = path / "data" if (path / "data").is_dir() else path
+    try:
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        probe = probe_dir / f".write-check-{os.getpid()}"
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _frozen_app_root() -> Path:
+    exe_dir = Path(sys.executable).resolve().parent
+    if _is_writable_dir(exe_dir):
+        return exe_dir
+    local_app_data = Path(
+        os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
+    )
+    return local_app_data / "Textbook Scanner"
+
+
 if getattr(sys, "frozen", False):
-    # PyInstaller: keep user data/projects next to the .exe.
-    APP_ROOT = Path(sys.executable).resolve().parent
+    # PyInstaller: keep user data/projects next to the .exe when writable,
+    # falling back to %LOCALAPPDATA%\Textbook Scanner if installed in Program Files.
+    APP_ROOT = Path(
+        os.environ.get("TEXTBOOK_SCANNER_HOME") or _frozen_app_root()
+    )
 else:
     APP_ROOT = Path(
         os.environ.get("TEXTBOOK_SCANNER_HOME", Path(__file__).resolve().parents[2])
@@ -42,6 +67,11 @@ UVDOC_DIR = (
     BUNDLED_DATA_DIR / "uvdoc"
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "uvdoc").is_dir()
     else MODEL_ROOT / "uvdoc"
+)
+LAYOUT_DIR = (
+    BUNDLED_DATA_DIR / "layout"
+    if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "layout").is_dir()
+    else MODEL_ROOT / "layout"
 )
 
 PACKAGE_DIR = Path(__file__).resolve().parent

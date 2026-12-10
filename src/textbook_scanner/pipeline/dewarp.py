@@ -7,14 +7,13 @@ Input: 1x3x720x496 RGB, output: 1x2x45x31 coordinate grid.
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .. import settings
+from .. import gpu, settings
 from ..models import ensure_file
 
 MODEL_DIR = settings.UVDOC_DIR
@@ -23,7 +22,7 @@ MODEL_FILES = {
     "UVDoc_grid.onnx.data": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/main/UVDoc_grid.onnx.data",
 }
 _SESSION: ort.InferenceSession | None = None
-_SESSION_LOCK = threading.Lock()
+_SESSION_LOCK = gpu.execution_lock()
 
 
 def ensure_model() -> Path:
@@ -38,9 +37,10 @@ def _session() -> ort.InferenceSession:
         with _SESSION_LOCK:
             if _SESSION is None:
                 model = ensure_model()
-                _SESSION = ort.InferenceSession(
-                    str(model), providers=["CPUExecutionProvider"]
-                )
+                opts = ort.SessionOptions()
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.log_severity_level = 3
+                _SESSION = gpu.create_inference_session(model, sess_options=opts)
     return _SESSION
 
 

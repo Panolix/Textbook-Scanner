@@ -24,7 +24,15 @@ def runtime_versions() -> dict:
         try:
             result[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
-            result[name] = "unavailable"
+            if name == "onnxruntime":
+                try:
+                    result[name] = "directml-" + importlib.metadata.version(
+                        "onnxruntime-directml"
+                    )
+                except importlib.metadata.PackageNotFoundError:
+                    result[name] = "unavailable"
+            else:
+                result[name] = "unavailable"
     return result
 
 

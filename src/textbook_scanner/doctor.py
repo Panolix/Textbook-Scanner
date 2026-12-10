@@ -7,7 +7,7 @@ import sys
 import tempfile
 from functools import lru_cache
 
-from . import settings
+from . import gpu, settings
 from .models import status as model_status
 
 
@@ -45,9 +45,18 @@ def doctor_status() -> list[dict[str, object]]:
         add("OCRmyPDF", False, str(exc))
     try:
         importlib.import_module("rapidocr")
-        add("RapidOCR", True, "Installed (CPU fallback)")
+        accel = gpu.acceleration_summary()
+        add(
+            "RapidOCR",
+            True,
+            "Installed (GPU accelerated)"
+            if accel["gpu_active"]
+            else "Installed (CPU fallback)",
+        )
     except Exception:
         add("RapidOCR", False, "Not installed")
+    accel = gpu.acceleration_summary()
+    add("Accelerator", True, str(accel["detail"]))
     try:
         import img2pdf
 

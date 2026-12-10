@@ -240,7 +240,7 @@ def restore_project(stream) -> int:
                     )
             page_numbers = [p["page_no"] for p in pages]
             if len(set(page_numbers)) != len(page_numbers) or any(
-                not isinstance(n, int) or n < 1 for n in page_numbers
+                type(n) is not int or n < 1 for n in page_numbers
             ):
                 raise ValueError("Backup page numbering is invalid")
             if (
@@ -320,7 +320,7 @@ def restore_project(stream) -> int:
                     width, height = data["frame_size"]
                     if (
                         not all(
-                            isinstance(value, int) and value > 0
+                            type(value) is int and value > 0
                             for value in (width, height)
                         )
                         or width * height > 80_000_000

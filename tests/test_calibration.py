@@ -22,7 +22,6 @@ from textbook_scanner.pipeline.calibration import (
     reference_covers_page,
     reference_wb_gains,
     save_geometry,
-    store_reference,
 )
 from textbook_scanner.pipeline.import_images import import_images
 from textbook_scanner.pipeline.preprocess import (

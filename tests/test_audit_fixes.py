@@ -49,6 +49,7 @@ class AuditFixTests(unittest.TestCase):
                 TESSDATA_DIR=self.root / "data/tessdata",
                 RAPIDOCR_DIR=self.root / "data/rapidocr",
                 UVDOC_DIR=self.root / "data/uvdoc",
+                LAYOUT_DIR=self.root / "data/layout",
             )
         )
         self.client = self.enterContext(TestClient(app))
@@ -368,6 +369,7 @@ class DoctorCacheTests(unittest.TestCase):
                 TESSDATA_DIR=root / "data/tessdata",
                 RAPIDOCR_DIR=root / "data/rapidocr",
                 UVDOC_DIR=root / "data/uvdoc",
+                LAYOUT_DIR=root / "data/layout",
             ):
                 settings.ensure_dirs()
                 with patch.object(

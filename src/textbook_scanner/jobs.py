@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -98,6 +99,20 @@ class JobManager:
             conn.execute(
                 "UPDATE jobs SET cancel_requested = 1 WHERE status IN ('queued', 'running')"
             )
+
+    def wait_idle(self, timeout: float = 5.0, poll_interval: float = 0.1) -> bool:
+        """Wait briefly for queued/running jobs to observe cancellation and exit cleanly."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            with db.connect() as conn:
+                active = conn.execute(
+                    "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+                ).fetchone()
+            if not active:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll_interval)
 
     def start(
         self,
