@@ -55,11 +55,18 @@ def _cleanup_temp_backup(path: Path) -> None:
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request):
     projects = db.list_projects()
+    raw_covers = db.list_cover_thumbs()
+    cover_thumbs = {
+        pid: page_no
+        for pid, (page_no, thumb_path) in raw_covers.items()
+        if Path(thumb_path).is_file()
+    }
     return templates.TemplateResponse(
         request,
         "index.html",
         {
             "projects": projects,
+            "cover_thumbs": cover_thumbs,
             "checks": doctor_status(),
             "page_sizes": settings.PAGE_SIZES,
             "default_output_dir": db.get_setting("default_output_dir", ""),
@@ -75,6 +82,7 @@ def app_settings_page(request: Request):
         {
             "default_output_dir": db.get_setting("default_output_dir", ""),
             "projects_dir": str(settings.PROJECTS_DIR.resolve()),
+            "checks": doctor_status(),
         },
     )
 

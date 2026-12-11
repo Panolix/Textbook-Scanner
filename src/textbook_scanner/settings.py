@@ -52,7 +52,20 @@ _MEIPASS = Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "frozen", False) e
 BUNDLED_DATA_DIR = (
     _MEIPASS / "data" if _MEIPASS is not None and (_MEIPASS / "data").is_dir() else None
 )
-MODEL_ROOT = Path(os.environ.get("TEXTBOOK_SCANNER_MODELS", DATA_DIR))
+_SOURCE_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+
+
+def _default_model_root() -> Path:
+    if (DATA_DIR / "uvdoc" / "UVDoc_grid.onnx").is_file():
+        return DATA_DIR
+    if not getattr(sys, "frozen", False) and (
+        _SOURCE_DATA_DIR / "uvdoc" / "UVDoc_grid.onnx"
+    ).is_file():
+        return _SOURCE_DATA_DIR
+    return DATA_DIR
+
+
+MODEL_ROOT = Path(os.environ.get("TEXTBOOK_SCANNER_MODELS") or _default_model_root())
 TESSDATA_DIR = (
     BUNDLED_DATA_DIR / "tessdata"
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "tessdata").is_dir()

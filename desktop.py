@@ -118,6 +118,30 @@ def _wait_for_server(
     raise RuntimeError("The local server did not start in time.")
 
 
+_SPLASH_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { height: 100%; margin: 0; background: #0a0d12; color: #e8edf3; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; }
+  .wrap { text-align: center; }
+  .mark { width: 46px; height: 46px; margin: 0 auto 14px; border-radius: 12px; background: #2563eb; display: grid; place-items: center; }
+  .spin { width: 22px; height: 22px; border: 2.5px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: s .75s linear infinite; }
+  h1 { margin: 0 0 4px; font-size: 1.05rem; font-weight: 600; }
+  p { margin: 0; color: #94a1b0; font-size: .84rem; }
+  @keyframes s { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="mark"><div class="spin"></div></div>
+    <h1>Textbook Scanner</h1>
+    <p>Starting local OCR engine…</p>
+  </div>
+</body>
+</html>"""
+
+
 def main() -> None:
     try:
         _ensure_streams()
@@ -156,13 +180,12 @@ def main() -> None:
 
     threading.Thread(target=serve, name="textbook-server", daemon=True).start()
     try:
-        _wait_for_server(url, server_done, server_errors)
         import webview
 
         api = DesktopAPI(url)
         window = webview.create_window(
             "Textbook Scanner",
-            url,
+            html=_SPLASH_HTML,
             width=1440,
             height=1000,
             min_size=(1000, 700),
@@ -196,18 +219,30 @@ def main() -> None:
         window.events.closing += closing
 
         autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
-        if autoclose:
 
-            def close_later() -> None:
+        def boot_ui() -> None:
+            try:
+                _wait_for_server(url, server_done, server_errors)
+                window.load_url(url)
+            except Exception as exc:  # noqa: BLE001
+                _log("desktop server wait failed:\n" + traceback.format_exc())
+                _message_box(
+                    "Textbook Scanner could not start its local service.\n\n"
+                    f"{exc}\n\nDetails: {LOG_PATH}"
+                )
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+                return
+            if autoclose:
                 time.sleep(float(autoclose))
                 try:
-                    webview.windows[0].destroy()
+                    window.destroy()
                 except Exception:
                     pass
 
-            webview.start(func=close_later)
-        else:
-            webview.start()
+        webview.start(func=boot_ui)
     except Exception as exc:  # noqa: BLE001
         _log("desktop startup failed:\n" + traceback.format_exc())
         _message_box(

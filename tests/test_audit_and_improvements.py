@@ -698,6 +698,99 @@ class ImprovementTests(unittest.TestCase):
                 with Image.open(before) as bim:
                     self.assertEqual(bim.size, (2480, 3508))
 
+    def test_book_wide_orientation_consensus_prevents_stray_flip_on_review_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            for idx in range(3):
+                Image.new("RGB", (600, 800), (240, 240, 240)).save(cam / f"{idx:02d}.jpg")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Consensus Book", "", str(cam))
+                db.update_project(pid, auto_rotate=1, smart_crop=0)
+                calls = 0
+
+                def mock_orient(_bgr, **_kw):
+                    nonlocal calls
+                    calls += 1
+                    # Third photo mimics an illustration spread whose noisy text votes 90 review
+                    if calls == 3:
+                        return {"angle": 90, "status": "review"}
+                    return {"angle": 0, "status": "checked"}
+
+                logs = []
+                ctx = SimpleNamespace(log=logs.append, progress=lambda *_: None, check_cancelled=lambda: None)
+                with patch("textbook_scanner.pipeline.import_images.detect_rotation", side_effect=mock_orient):
+                    import_images(pid, ctx)
+
+                pages = db.list_pages(pid)
+                self.assertEqual(len(pages), 3)
+                # Ambiguous page must keep consensus 0 deg and portrait orientation instead of being rotated 90 deg
+                self.assertEqual((pages[2]["width"], pages[2]["height"]), (600, 800))
+                self.assertNotIn("orientation_review", pages[2]["flags"])
+                self.assertTrue(any("consensus" in msg for msg in logs))
+
+    def test_polished_ui_routes_settings_and_no_low_quality_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            Image.new("RGB", (600, 800), "white").save(cam / "01.jpg")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Polish Check", "", str(cam))
+                client = TestClient(app)
+
+                # Before first import/process: Step 2 & reprocess tools are hidden
+                fresh_html = client.get(f"/projects/{pid}").text
+                self.assertIn('id="step-process" class="card hidden"', fresh_html)
+                self.assertNotIn("Reprocess all pages from scratch", fresh_html)
+
+                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None)
+                import_images(pid, ctx)
+
+                # UI polish checks after pages exist
+                home_html = client.get("/").text
+                self.assertIn("Model integrity", home_html)
+                self.assertIn(f"/projects/{pid}/page/1/thumb", home_html)
+                self.assertNotIn("D:\\Fotos\\Weimarer-Republik", home_html)
+                settings_html = client.get("/settings").text
+                self.assertIn("System health &amp; models", settings_html)
+                self.assertNotIn("Compact file", settings_html)
+                detail_html = client.get(f"/projects/{pid}").text
+                self.assertIn('id="step-process" class="card">', detail_html)
+                self.assertIn("Reprocess all pages from scratch", detail_html)
+                self.assertIn("Polish Check.pdf", detail_html)
+                self.assertNotIn("builds searchable book.pdf", detail_html)
+
+    def test_custom_home_falls_back_to_source_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_data = Path(tmp) / "data"
+            custom_data.mkdir()
+            with patch.object(settings, "DATA_DIR", custom_data):
+                resolved = settings._default_model_root()
+                if (settings._SOURCE_DATA_DIR / "uvdoc" / "UVDoc_grid.onnx").is_file():
+                    self.assertEqual(resolved, settings._SOURCE_DATA_DIR)
+                else:
+                    self.assertEqual(resolved, custom_data)
+
 
 if __name__ == "__main__":
     unittest.main()

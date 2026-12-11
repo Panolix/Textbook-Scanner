@@ -1,6 +1,12 @@
 (() => {
   const modal = document.getElementById('preview-modal');
   const host = document.getElementById('preview-image-host');
+  const stage = document.getElementById('preview-stage') || host;
+  const spinner = document.getElementById('preview-spinner');
+  const compareHoldBtn = document.getElementById('compare-hold-btn');
+  const zoomResetBtn = document.getElementById('zoom-reset-btn');
+  const cropDetails = document.getElementById('crop-details');
+  const splitDetails = document.getElementById('split-controls');
   const sourceSelect = document.getElementById('preview-source');
   const zoom = document.getElementById('preview-zoom');
   const feedback = document.getElementById('review-feedback');
@@ -13,6 +19,7 @@
   const approveAllBtn = document.getElementById('approve-all-btn');
   const cards = () => [...document.querySelectorAll('.page-card')];
   let currentCard = null, currentData = null, image = null, returnFocus = null;
+  let cropOverlay = null, splitOverlay = null, compareSavedSource = null;
   let viewToken = 0, filter = 'all', changing = false, busy = false, settingsDirty = false;
   let activeJob = null, pollTimer = null, retries = 0;
   const warnings = /low_|error|failed|mismatch|review|unavailable|pending/;
@@ -60,15 +67,115 @@
   function applyZoom() {
     if (!image || !zoom) return;
     const value = Number(zoom.value);
-    image.style.width = value === 100 ? 'auto' : `${value}%`;
+    if (stage && stage !== host) {
+      stage.style.width = value === 100 ? 'auto' : `${value}%`;
+    }
+    image.style.width = value === 100 ? 'auto' : '100%';
     image.style.maxWidth = value === 100 ? '100%' : 'none';
     image.style.maxHeight = value === 100 ? '60vh' : 'none';
+    syncOverlays();
+  }
+
+  function syncOverlays() {
+    if (cropOverlay) {
+      const showCrop = Boolean(cropDetails?.open && currentData && sourceSelect?.value !== 'camera');
+      cropOverlay.classList.toggle('hidden', !showCrop);
+      if (showCrop) {
+        const l = Math.max(0, Math.min(98, Number(document.getElementById('crop-left')?.value || 0)));
+        const t = Math.max(0, Math.min(98, Number(document.getElementById('crop-top')?.value || 0)));
+        const r = Math.max(l + 2, Math.min(100, Number(document.getElementById('crop-right')?.value || 100)));
+        const b = Math.max(t + 2, Math.min(100, Number(document.getElementById('crop-bottom')?.value || 100)));
+        cropOverlay.style.left = `${l}%`;
+        cropOverlay.style.top = `${t}%`;
+        cropOverlay.style.width = `${r - l}%`;
+        cropOverlay.style.height = `${b - t}%`;
+      }
+    }
+    if (splitOverlay) {
+      const showSplit = Boolean(splitDetails?.open && currentData && currentData.side !== 'single');
+      splitOverlay.classList.toggle('hidden', !showSplit);
+      if (showSplit) {
+        const pos = Math.max(5, Math.min(95, Number(document.getElementById('split-position')?.value || 50)));
+        splitOverlay.style.left = `${pos}%`;
+      }
+    }
+  }
+
+  function ensureOverlays() {
+    if (!stage || stage === host) return;
+    if (!cropOverlay) {
+      cropOverlay = document.createElement('div');
+      cropOverlay.className = 'crop-overlay hidden';
+      for (const edge of ['left', 'top', 'right', 'bottom']) {
+        const handle = document.createElement('div');
+        handle.className = `crop-handle crop-handle-${edge}`;
+        handle.addEventListener('pointerdown', e => {
+          e.preventDefault();
+          handle.setPointerCapture(e.pointerId);
+          const onMove = ev => {
+            const rect = stage.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const px = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
+            const py = Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100));
+            const inpL = document.getElementById('crop-left');
+            const inpR = document.getElementById('crop-right');
+            const inpT = document.getElementById('crop-top');
+            const inpB = document.getElementById('crop-bottom');
+            if (edge === 'left') inpL.value = Math.min(Number(inpR.value) - 2, px).toFixed(1);
+            if (edge === 'right') inpR.value = Math.max(Number(inpL.value) + 2, px).toFixed(1);
+            if (edge === 'top') inpT.value = Math.min(Number(inpB.value) - 2, py).toFixed(1);
+            if (edge === 'bottom') inpB.value = Math.max(Number(inpT.value) + 2, py).toFixed(1);
+            syncOverlays();
+          };
+          const onUp = () => {
+            handle.removeEventListener('pointermove', onMove);
+            handle.removeEventListener('pointerup', onUp);
+            handle.removeEventListener('pointercancel', onUp);
+          };
+          handle.addEventListener('pointermove', onMove);
+          handle.addEventListener('pointerup', onUp);
+          handle.addEventListener('pointercancel', onUp);
+        });
+        cropOverlay.appendChild(handle);
+      }
+    }
+    if (!splitOverlay) {
+      splitOverlay = document.createElement('div');
+      splitOverlay.className = 'split-overlay hidden';
+      splitOverlay.title = 'Drag fold line';
+      splitOverlay.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        splitOverlay.setPointerCapture(e.pointerId);
+        const onMove = ev => {
+          const rect = stage.getBoundingClientRect();
+          if (!rect.width) return;
+          const px = Math.max(5, Math.min(95, ((ev.clientX - rect.left) / rect.width) * 100));
+          const inp = document.getElementById('split-position');
+          if (inp) inp.value = (Math.round(px * 2) / 2).toFixed(1);
+          syncOverlays();
+        };
+        const onUp = () => {
+          splitOverlay.removeEventListener('pointermove', onMove);
+          splitOverlay.removeEventListener('pointerup', onUp);
+          splitOverlay.removeEventListener('pointercancel', onUp);
+        };
+        splitOverlay.addEventListener('pointermove', onMove);
+        splitOverlay.addEventListener('pointerup', onUp);
+        splitOverlay.addEventListener('pointercancel', onUp);
+      });
+    }
+    stage.append(cropOverlay, splitOverlay);
+    syncOverlays();
   }
 
   function setSource() {
     if (!image || !currentData) return;
     const url = currentData.images[sourceSelect.value] || currentData.images.source;
-    image.src = url;
+    if (image.dataset.loadedUrl !== url) {
+      spinner?.classList.remove('hidden');
+      image.dataset.loadedUrl = url;
+      image.src = url;
+    }
     image.alt = `Page ${currentData.page_no}, ${sourceSelect.selectedOptions[0].textContent}`;
     applyZoom();
   }
@@ -115,6 +222,12 @@
     document.querySelector('[data-review-edit="exclude"]').textContent = data.excluded ? 'Include in PDF' : 'Exclude from PDF';
     sourceSelect.querySelector('[value="before"]').disabled = !data.images.before;
     sourceSelect.querySelector('[value="camera"]').disabled = !data.images.camera;
+    if (compareHoldBtn) {
+      const hasCompare = Boolean(data.images.before || data.images.camera);
+      compareHoldBtn.classList.toggle('hidden', !hasCompare);
+      compareHoldBtn.textContent = data.images.before ? 'Hold to compare before curve' : 'Hold to compare original';
+    }
+    syncOverlays();
     reviewButtons();
   }
 
@@ -126,14 +239,21 @@
     }
     currentCard = card;
     currentData = null;
+    compareSavedSource = null;
+    compareHoldBtn?.classList.remove('compare-active');
     document.getElementById('preview-title').textContent = card.dataset.title;
     feedback.textContent = 'Loading page details…';
     reason.textContent = '';
-    host.replaceChildren();
+    spinner?.classList.remove('hidden');
+    stage.replaceChildren();
     image = document.createElement('img');
     image.alt = card.dataset.title;
+    image.addEventListener('load', () => { spinner?.classList.add('hidden'); syncOverlays(); });
+    image.addEventListener('error', () => { spinner?.classList.add('hidden'); });
+    image.dataset.loadedUrl = card.dataset.full;
     image.src = card.dataset.full;
-    host.appendChild(image);
+    stage.appendChild(image);
+    ensureOverlays();
     zoom.value = '100';
     sourceSelect.value = 'work';
     reviewButtons();
@@ -144,7 +264,7 @@
       if (data.status !== 'preprocessed') sourceSelect.value = 'source';
       else if (data.ocr_check?.used_before_curl && data.images.before) sourceSelect.value = 'before';
       setSource();
-      feedback.textContent = busy ? 'A job is running; previews are read-only until it finishes.' : 'Original photos are always kept. Saved edits apply on the next Process book run.';
+      feedback.textContent = busy ? 'A job is running; previews are read-only until it finishes.' : 'Original photos stay safe. Edits apply on your next Process book run.';
     } catch (error) {
       if (token === viewToken) feedback.textContent = error.message;
     }
@@ -154,7 +274,10 @@
     if (!modal?.open) return;
     ++viewToken;
     modal.close();
-    host.replaceChildren();
+    stage.replaceChildren();
+    cropOverlay = null;
+    splitOverlay = null;
+    spinner?.classList.add('hidden');
     image = null;
     currentData = null;
     const target = returnFocus?.isConnected && !returnFocus.closest('.hidden') ? returnFocus :
@@ -178,13 +301,17 @@
   }
 
   function showStaleOutput() {
-    const link = document.querySelector('.output-primary');
-    if (link && !document.getElementById('output-stale')) {
-      const notice = document.createElement('p');
+    const hero = document.querySelector('.output-hero');
+    const kicker = document.querySelector('.output-hero-kicker');
+    if ((hero || kicker) && !document.getElementById('output-stale')) {
+      const notice = document.createElement('span');
       notice.id = 'output-stale';
       notice.className = 'calibration-notice';
-      notice.textContent = 'This PDF is from the previous run. Process the book to apply your changes.';
-      link.before(notice);
+      notice.textContent = 'This PDF is from the previous run. Process again to apply your changes.';
+      if (kicker) kicker.replaceChildren(notice);
+      else hero?.prepend(notice);
+      hero?.classList.remove('is-ready');
+      hero?.classList.add('is-stale');
     }
   }
 
@@ -235,11 +362,13 @@
     document.querySelectorAll('[data-job-kind], [data-use-engine], .settings-form input, .settings-form select, .settings-form button, .calibration-upload input, .calibration-upload button').forEach(button => button.disabled = value);
     reviewButtons();
     cancel?.classList.toggle('hidden', !value);
+    document.querySelector('.job-footer-row')?.classList.toggle('hidden', !value);
   }
 
   function setStatus(status) {
     const badge = document.getElementById('job-status');
-    if (badge) { badge.textContent = status; badge.className = `badge badge-${status}`; }
+    const labels = {done: 'Ready', preprocessed_with_errors: 'Needs review'};
+    if (badge) { badge.textContent = labels[status] || status.replaceAll('_', ' '); badge.className = `badge badge-${status}`; }
     if (panel) {
       panel.classList.remove('hidden', 'is-running', 'is-queued', 'is-done', 'is-error', 'is-idle', 'is-cancelled');
       panel.classList.add(`is-${status}`);
@@ -311,6 +440,12 @@
     if (pollTimer) window.clearTimeout(pollTimer);
     setBusy(true);
     setStatus('queued');
+    const stepSetup = document.getElementById('step-setup');
+    const stepProcess = document.getElementById('step-process');
+    if (stepSetup && kind === 'process') stepSetup.open = false;
+    stepProcess?.classList.remove('hidden');
+    document.querySelector('.job-footer-row')?.classList.remove('hidden');
+    stepProcess?.scrollIntoView({behavior: 'smooth', block: 'start'});
     if (message) message.textContent = pendingSettings ? 'Saving settings…' : 'Starting…';
     try {
       if (pendingSettings) {
@@ -382,6 +517,7 @@
     if (event.key === 'Escape' && modal?.open) { event.preventDefault(); closePreview(); return; }
     if (/INPUT|SELECT|TEXTAREA/.test(event.target.tagName)) return;
     if (modal?.open) {
+      if (event.key.toLowerCase() === 'c' && !event.repeat) { event.preventDefault(); beginCompare(); return; }
       const shortcuts = {ArrowLeft: () => navigate('previous'), ArrowRight: () => navigate('next'), a: () => editPage('approve'), r: () => editPage('rotate'), f: () => navigate('flagged')};
       const action = shortcuts[event.key] || shortcuts[event.key.toLowerCase()];
       if (action) { event.preventDefault(); action(); }
@@ -389,6 +525,39 @@
       const card = event.target.closest('.page-card');
       if (card && ['Enter', ' '].includes(event.key)) { event.preventDefault(); openCard(card); }
     }
+  });
+  document.addEventListener('keyup', event => {
+    if (modal?.open && event.key.toLowerCase() === 'c') endCompare();
+  });
+  function beginCompare() {
+    if (!currentData || !sourceSelect || compareSavedSource !== null) return;
+    const alt = currentData.images.before ? 'before' : currentData.images.camera ? 'camera' : null;
+    if (!alt || sourceSelect.value === alt) return;
+    compareSavedSource = sourceSelect.value;
+    sourceSelect.value = alt;
+    compareHoldBtn?.classList.add('compare-active');
+    setSource();
+  }
+  function endCompare() {
+    if (compareSavedSource === null || !sourceSelect) return;
+    sourceSelect.value = compareSavedSource;
+    compareSavedSource = null;
+    compareHoldBtn?.classList.remove('compare-active');
+    setSource();
+  }
+  compareHoldBtn?.addEventListener('pointerdown', beginCompare);
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => compareHoldBtn?.addEventListener(ev, endCompare));
+  zoomResetBtn?.addEventListener('click', () => { if (zoom) { zoom.value = '100'; applyZoom(); } });
+  cropDetails?.addEventListener('toggle', syncOverlays);
+  splitDetails?.addEventListener('toggle', () => {
+    if (splitDetails.open && currentData && sourceSelect?.value !== 'camera' && currentData.images.camera) {
+      sourceSelect.value = 'camera';
+      setSource();
+    }
+    syncOverlays();
+  });
+  ['crop-left', 'crop-top', 'crop-right', 'crop-bottom', 'split-position'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', syncOverlays);
   });
   modal?.addEventListener('cancel', event => { event.preventDefault(); closePreview(); });
   sourceSelect?.addEventListener('change', setSource);
@@ -454,9 +623,39 @@
       }
     }
   }));
+  const flashToast = document.getElementById('flash-toast');
+  if (flashToast) {
+    if (window.location.search.includes('msg=')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('msg');
+      url.searchParams.delete('level');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    }
+    const dismissFlash = () => {
+      flashToast.classList.add('is-dismissing');
+      window.setTimeout(() => flashToast.remove(), 220);
+    };
+    flashToast.querySelector('[data-close-flash]')?.addEventListener('click', dismissFlash);
+    if (flashToast.classList.contains('ok')) window.setTimeout(dismissFlash, 5500);
+  }
+  const deleteDialog = document.getElementById('confirm-delete-dialog');
+  const deleteBody = document.getElementById('delete-dialog-body');
+  let pendingDeleteForm = null;
+  document.getElementById('delete-cancel-btn')?.addEventListener('click', () => { pendingDeleteForm = null; deleteDialog?.close(); });
+  document.getElementById('delete-confirm-btn')?.addEventListener('click', () => {
+    const form = pendingDeleteForm;
+    pendingDeleteForm = null;
+    deleteDialog?.close();
+    form?.submit();
+  });
   document.querySelectorAll('[data-confirm-delete]').forEach(form => form.addEventListener('submit', event => {
     const title = form.dataset.confirmDelete || 'this book';
-    if (!window.confirm(`Delete "${title}" and its generated files? Original camera photos will not be deleted.`)) {
+    if (deleteDialog?.showModal && deleteBody) {
+      event.preventDefault();
+      pendingDeleteForm = form;
+      deleteBody.textContent = `Delete "${title}" and its generated files? Your original camera photos will not be deleted.`;
+      deleteDialog.showModal();
+    } else if (!window.confirm(`Delete "${title}" and its generated files? Original camera photos will not be deleted.`)) {
       event.preventDefault();
     }
   }));

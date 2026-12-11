@@ -3,306 +3,63 @@
 {% block content %}
 {% set job_state = job['status'] if job else 'idle' %}
 {% set head_state = 'error' if job_state == 'error' else project['status'] %}
+{% set is_running = job_state in ['queued', 'running'] %}
+{% set setup_open = (not pages or project['status'] in ['new', 'needs_import', 'calibration_changed']) and not is_running %}
+{% set has_workspace = pages or job or pdf_exists or comparison %}
+
 <div class="page-head project-head">
   <div>
     <a class="back-link" href="/">← All books</a>
     <h1>{{ project['title'] }}</h1>
     <p class="muted">
-      {{ project['author'] or 'No author' }} · {{ project['language'] }} ·
+      {{ project['author'] or 'No publisher' }} ·
+      {{ 'Double-page spreads' if project['split_spreads'] else 'Single pages' }} ·
       {% if project['page_size'] == 'custom' and project['page_width_mm'] and project['page_height_mm'] %}
         {{ project['page_width_mm']|int }}×{{ project['page_height_mm']|int }} mm
       {% elif project['page_size'] == 'auto' %}
-        auto size
+        Auto size
       {% else %}
         {{ project['page_size']|upper }}
-      {% endif %} · {{ project['dpi'] }} dpi
+      {% endif %} · {{ project['dpi'] }} DPI
     </p>
   </div>
-  <span class="badge badge-{{ head_state }}">{{ head_state|replace('_', ' ') }}</span>
+  <span id="head-status-badge" class="badge badge-{{ head_state }}">
+    {{ 'Ready' if head_state == 'done' else ('Needs review' if head_state == 'preprocessed_with_errors' else head_state|replace('_', ' ')) }}
+  </span>
 </div>
 
-<div class="project-layout">
-  <div class="project-main">
-    <details class="card settings-panel" {% if not pages or project['status'] in ('new', 'needs_import') %}open{% endif %}>
-      <summary class="panel-summary">
-        <span>1. Book setup &amp; options</span>
-        <span class="summary-meta">
-          <span class="pill">{{ 'Split spreads' if project['split_spreads'] else 'Single pages' }} · {{ project['dpi'] }} dpi</span>
-          <span id="settings-dirty-badge" class="badge badge-queued hidden">Unsaved</span>
-        </span>
-      </summary>
-      <div class="card-head">
+<div class="project-workspace">
+  {# ---------- Step 3 Hero Result (shown cleanly at top whenever PDF exists) ---------- #}
+  {% if pdf_exists %}
+    <section id="step-output" class="card output-hero {{ 'is-stale' if stale_output else 'is-ready' }}">
+      <div class="output-hero-main">
         <div>
-          <h2>Import &amp; page layout</h2>
-          <p class="card-sub">Changes here are saved automatically when you click Process book.</p>
-        </div>
-      </div>
-      <form method="post" action="/projects/{{ project['id'] }}/settings" class="settings-form">
-        <div class="field-grid field-grid-2">
-          <label class="field">
-            <span class="field-label">Title (PDF name)</span>
-            <input name="title" value="{{ project['title'] }}" required>
-          </label>
-          <label class="field">
-            <span class="field-label">Author / publisher</span>
-            <input name="author" value="{{ project['author'] }}" placeholder="Optional, e.g. Klett">
-          </label>
-        </div>
-        <div class="field">
-          <label class="field-label" for="book-source-dir">Source folder</label>
-          <div class="folder-field">
-            <input id="book-source-dir" name="source_dir" value="{{ project['source_dir'] }}" placeholder="D:\Fotos\Weimarer-Republik">
-            <button type="button" class="btn hidden" data-folder-picker="book-source-dir">Choose folder…</button>
+          <div class="output-hero-kicker">
+            {% if stale_output %}
+              <span class="calibration-notice" id="output-stale">This PDF is from the previous run. Process again to apply recent changes.</span>
+            {% else %}
+              <span class="badge badge-done">Step 3 · Ready</span>
+            {% endif %}
           </div>
-          <span class="hint">Originals are archived untouched; previous outputs are preserved.</span>
+          <a class="output-hero-title" href="/projects/{{ project['id'] }}/output/{{ pdf_filename }}" target="_blank">{{ pdf_filename }}</a>
+          <p class="hint output-hero-meta">
+            {{ included_count }} page{{ '' if included_count == 1 else 's' }} · searchable OCR text layer included
+            {% if exported_pdf_path %} · Also saved to <code>{{ exported_pdf_path }}</code>{% endif %}
+          </p>
+          <p id="save-pdf-feedback" class="hint hidden" role="status" aria-live="polite"></p>
         </div>
-
-        <div class="check-grid">
-          <label class="check">
-            <input type="checkbox" name="split_spreads" {% if project['split_spreads'] %}checked{% endif %}>
-            <span>Split double-page spreads</span>
-          </label>
-          <label class="check">
-            <input type="checkbox" name="auto_rotate" {% if project['auto_rotate'] %}checked{% endif %}>
-            <span>Auto-rotate pages</span>
-          </label>
-        </div>
-
-        <div class="field-grid field-grid-2">
-          <label class="field">
-            <span class="field-label">Page shape</span>
-            <select name="page_size" id="page-size">
-              <option value="auto" {% if project['page_size'] == 'auto' %}selected{% endif %}>Match the book (auto)</option>
-              {% for key, size in page_sizes.items() %}
-                <option value="{{ key }}" {% if project['page_size'] == key %}selected{% endif %}>{{ key|upper }} ({{ size[0]|int }}×{{ size[1]|int }} mm)</option>
-              {% endfor %}
-              <option value="custom" {% if project['page_size'] == 'custom' %}selected{% endif %}>Custom size…</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label">Resolution (DPI)</span>
-            <input type="number" name="dpi" min="150" max="600" step="50" value="{{ project['dpi'] }}">
-            <span class="hint">300 DPI standard · 400 DPI for fine print/maps</span>
-          </label>
-        </div>
-
-        <div id="custom-size" class="field-grid field-grid-2{% if project['page_size'] != 'custom' %} hidden{% endif %}">
-          <label class="field">
-            <span class="field-label">Page width (mm)</span>
-            <input type="number" name="page_width_mm" min="100" max="500" step="1" value="{{ project['page_width_mm']|int if project['page_width_mm'] else '' }}">
-          </label>
-          <label class="field">
-            <span class="field-label">Page height (mm)</span>
-            <input type="number" name="page_height_mm" min="100" max="500" step="1" value="{{ project['page_height_mm']|int if project['page_height_mm'] else '' }}">
-          </label>
-        </div>
-
-        <details class="advanced">
-          <summary>More processing &amp; OCR options</summary>
-          <div class="advanced-body">
-            <div class="check-grid">
-              <label class="check">
-                <input type="checkbox" name="smart_crop" {% if project['smart_crop'] %}checked{% endif %}>
-                <span>Smart crop to page area</span>
-              </label>
-              <label class="check">
-                <input type="checkbox" name="auto_wb" {% if project['auto_wb'] %}checked{% endif %}>
-                <span>Neutralize paper (auto WB)</span>
-              </label>
-              <label class="check">
-                <input type="checkbox" name="level_lighting" {% if project['level_lighting'] %}checked{% endif %}>
-                <span>Level uneven lighting (soft flatbed)</span>
-              </label>
-              <label class="check">
-                <input type="checkbox" name="smart_dewarp" {% if project['smart_dewarp'] %}checked{% endif %}>
-                <span>Automatic curl correction (checked)</span>
-              </label>
-              <label class="check">
-                <input type="checkbox" name="dewarp" {% if project['dewarp'] %}checked{% endif %}>
-                <span>UVDoc for unrectified pages (experimental)</span>
-              </label>
-            </div>
-            <div class="field-grid field-grid-2">
-              <label class="field">
-                <span class="field-label">OCR engine</span>
-                <select name="ocr_engine">
-                  <option value="auto" {% if project['ocr_engine'] == 'auto' %}selected{% endif %}>Auto (uses OCR comparison when current)</option>
-                  <option value="rapidocr" {% if project['ocr_engine'] == 'rapidocr' %}selected{% endif %}>RapidOCR — neural text detection</option>
-                  <option value="tesseract" {% if project['ocr_engine'] == 'tesseract' %}selected{% endif %}>Tesseract — German prose</option>
-                </select>
-              </label>
-              <label class="field">
-                <span class="field-label">OCR language</span>
-                <select name="ocr_language">
-                  <option value="deu" {% if project['ocr_language'] == 'deu' %}selected{% endif %}>German (deu)</option>
-                  <option value="deu+eng" {% if project['ocr_language'] == 'deu+eng' %}selected{% endif %}>German + English (deu+eng)</option>
-                  <option value="eng" {% if project['ocr_language'] == 'eng' %}selected{% endif %}>English (eng)</option>
-                </select>
-              </label>
-            </div>
-            <label class="field">
-              <span class="field-label">Printed number on imported page 1</span>
-              <input type="number" name="first_printed_page" min="1" max="999999" step="1" value="{{ project['first_printed_page'] or '' }}" aria-describedby="printed-page-hint">
-              <span class="hint" id="printed-page-hint">Optional PDF navigation labels that follow imported pages when moved or excluded.</span>
-            </label>
-            <div class="form-actions">
-              <button class="btn" type="submit" name="start_import" value="1">Save &amp; import images only</button>
-            </div>
-          </div>
-        </details>
-
-        <div class="form-actions">
-          <button class="btn" type="submit">Save settings</button>
-        </div>
-      </form>
-
-      <details class="calibration-panel" {% if project['flatfield_path'] or project['flatfield_page'] %}open{% endif %}>
-        <summary>White-sheet light reference (optional)</summary>
-        <p class="card-sub">Separate blank-sheet photo for white balance and shading correction; never added to the book or PDF.</p>
-        {% if project['flatfield_path'] %}
-          <div class="calibration-current">
-            <a href="/projects/{{ project['id'] }}/calibration/preview" target="_blank" aria-label="Preview white-sheet reference">
-              <img src="/projects/{{ project['id'] }}/calibration/preview" alt="Your white-sheet calibration photo">
-            </a>
-            <div class="calibration-details">
-              <strong class="calibration-name">{{ project['flatfield_name'] or 'White-sheet photo' }}</strong>
-              <p class="hint">Saved with this book. Kept when you re-import the book photos.</p>
-            </div>
-            <form method="post" action="/projects/{{ project['id'] }}/calibration/remove">
-              <button class="btn" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>Remove reference</button>
-            </form>
-          </div>
-        {% elif project['flatfield_page'] %}
-          <div class="calibration-legacy">
-            <p class="hint">Older setting: book page {{ project['flatfield_page'] }} is used as the reference and excluded from the PDF. Add a separate photo below to replace it.</p>
-            <form method="post" action="/projects/{{ project['id'] }}/calibration/remove">
-              <button class="btn" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>Stop using book page</button>
-            </form>
-          </div>
-        {% endif %}
-        <form method="post" action="/projects/{{ project['id'] }}/calibration" enctype="multipart/form-data" class="calibration-upload">
-          <label class="field">
-            <span class="field-label">{{ 'Replace reference photo' if project['flatfield_path'] else 'Choose a white-sheet photo' }}</span>
-            <input type="file" name="white_sheet" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp" required {% if job_state in ['queued', 'running'] %}disabled{% endif %}>
-          </label>
-          <button class="btn" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>{{ 'Replace reference' if project['flatfield_path'] else 'Add reference' }}</button>
-        </form>
-        <p class="hint calibration-hint">Use a matte blank sheet under the same light. Matching the same photo in the source folder is automatically skipped.</p>
-        {% if calibration_needs_reimport %}
-          <p class="hint calibration-hint">White balance works with these older imports. Re-import only if you want to enable broad light correction with a suitable reference.</p>
-        {% elif project['status'] == 'calibration_changed' %}
-          <p class="calibration-notice">Reference changed. Run “Process book” to apply the change.</p>
-        {% endif %}
-        {% if project['flatfield_path'] and project['status'] != 'calibration_changed' and reference_wb_only_count %}
-          <p class="hint calibration-hint">Reference used for white balance only on {{ reference_wb_only_count }} page{{ 's' if reference_wb_only_count != 1 else '' }}. Shading correction was skipped because framing or sheet coverage differed — normal for handheld reference shots.</p>
-        {% endif %}
-      </details>
-
-      <div class="danger-zone">
-        <div>
-          <strong>Delete this book</strong>
-          <p class="hint">Removes the project workspace and generated PDFs. Original camera photos are never deleted.</p>
-        </div>
-        <form method="post" action="/projects/{{ project['id'] }}/delete" data-confirm-delete="{{ project['title'] }}">
-          <button class="btn btn-danger" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>Delete book</button>
-        </form>
-      </div>
-    </details>
-
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <h2>Review pages</h2>
-          <p class="card-sub">{{ pdf_filename }} is built automatically — manual approval is optional. Check flagged pages only if something looks off.</p>
-        </div>
-        <span class="pill"><span data-count-included>{{ included_count }}</span> included / {{ pages|length }} pages</span>
-      </div>
-      <div class="page-filter" role="group" aria-label="Page filter">
-        <button class="btn btn-primary" data-page-filter="all" aria-pressed="true" type="button">All pages</button>
-        <button class="btn" data-page-filter="flagged" aria-pressed="false" type="button">Flagged (<span data-count-flagged>{{ flagged_count }}</span>)</button>
-        <button id="approve-all-btn" class="btn page-filter-end{% if not flagged_count %} hidden{% endif %}" type="button" data-approve-all="{{ project['id'] }}">Approve all flagged</button>
-      </div>
-      <p id="filter-empty" class="hint hidden" role="status">No unresolved flagged pages.</p>
-      <div id="pages">
-        {% include "partials/pages.html" %}
-      </div>
-    </section>
-  </div>
-
-  <aside class="project-side">
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <h2>2. Process &amp; build PDF</h2>
-          <p class="card-sub">Saves settings, splits/corrects pages, and builds searchable book.pdf.</p>
-        </div>
-        <span id="job-status" class="badge badge-{{ job_state }}">{{ job_state }}</span>
-      </div>
-      <div class="job-actions">
-        <button class="btn btn-primary" type="button" data-job-kind="process" data-project-id="{{ project['id'] }}">Process book</button>
-      </div>
-      <p class="hint">
-        Rebuild changed geometry, preprocess, assemble and OCR. Failed pages block publication; the previous PDF is kept.
-      </p>
-
-      <div id="job-panel" class="job-panel is-{{ job_state }}{% if not job %} hidden{% endif %}"
-           data-job-id="{{ job['id'] if job and job['status'] in ['queued', 'running'] else '' }}">
-        <div class="job-state">
-          <span class="job-dot"></span>
-          <div>
-            <div id="job-message" class="job-message" role="status" aria-live="polite">{{ job['message'] if job else '' }}</div>
-            <div id="job-sub" class="job-sub">{{ job_state|replace('_', ' ') if job else '' }}</div>
-          </div>
-        </div>
-        <div class="progress-track">
-          <div id="job-progress" class="progress-fill" style="width: {{ job['progress'] if job else 0 }}%"></div>
-        </div>
-        <pre id="job-log" class="job-log"></pre>
-        <p id="job-timing" class="hint"></p>
-        <button class="btn{% if job_state not in ['queued', 'running'] %} hidden{% endif %}" id="cancel-job" type="button">Cancel safely</button>
-        {% if job and job['status'] in ['done', 'error'] and job['log_path'] %}
-          <a class="job-log-link" href="/projects/{{ project['id'] }}/logs/{{ job['id'] }}" target="_blank">Open full log</a>
-        {% endif %}
-      </div>
-
-      <details class="advanced">
-        <summary>Single-step tools</summary>
-        <label class="check"><input id="force-process" type="checkbox"><span>Reprocess all pages (ignore cache)</span></label>
-        <div class="job-actions">
-          <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Preprocess only</button>
-          <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Build PDF only</button>
-          <button class="btn" type="button" data-job-kind="ocr" data-project-id="{{ project['id'] }}">Run OCR only</button>
-        </div>
-      </details>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>Output</h2>
-        <a class="hint" href="/settings">Output settings</a>
-      </div>
-      {% if pdf_exists %}
-        {% if stale_output %}
-          <p id="output-stale" class="calibration-notice">This PDF is from the previous run. Process the book to update it.</p>
-        {% endif %}
-        <a class="output-primary" href="/projects/{{ project['id'] }}/output/{{ pdf_filename }}" target="_blank">
-          <span class="output-title">{{ pdf_filename }}</span>
-          <span class="output-sub">The searchable book — click to open.</span>
-        </a>
-        {% if exported_pdf_path %}
-          <p class="hint saved-copy-note">Also saved to <code>{{ exported_pdf_path }}</code></p>
-        {% endif %}
-        <p id="save-pdf-feedback" class="hint hidden" role="status" aria-live="polite"></p>
-        <div class="output-actions-row">
+        <div class="output-hero-actions">
           <a class="btn btn-primary" href="/projects/{{ project['id'] }}/output/{{ pdf_filename }}?download=1" download="{{ pdf_filename }}" data-save-pdf="{{ project['id'] }}">Save PDF…</a>
+          <a class="btn" href="/projects/{{ project['id'] }}/output/{{ pdf_filename }}" target="_blank">Open PDF</a>
           {% if exported_pdf_path %}
             <button class="btn hidden" type="button" data-open-folder="{{ default_output_dir }}">Open saved folder</button>
           {% endif %}
           <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open work folder</button>
-          <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
         </div>
-        <details class="output-more">
-          <summary>More files</summary>
+      </div>
+      <details class="output-more">
+        <summary>More files, backup &amp; output settings</summary>
+        <div class="output-more-row">
           {% if txt_exists %}
             <a class="output-link" href="/projects/{{ project['id'] }}/output/{{ txt_filename }}" target="_blank">
               <strong>{{ txt_filename }}</strong><span>plain text</span>
@@ -313,62 +70,326 @@
               <strong>{{ raw_filename }}</strong><span>images only, before OCR</span>
             </a>
           {% endif %}
-        </details>
-      {% else %}
-        <p class="muted small">Press “Process book” and <strong>{{ pdf_filename }}</strong> appears here.</p>
-        <div class="output-actions-row">
-          <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open output folder</button>
-          <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+          <a class="output-link" href="/projects/{{ project['id'] }}/backup">
+            <strong>Export backup</strong><span>ZIP with originals &amp; settings</span>
+          </a>
+          <a class="output-link" href="/settings">
+            <strong>Output settings</strong><span>default save folder &amp; system health</span>
+          </a>
+        </div>
+      </details>
+    </section>
+  {% else %}
+    <div id="step-output" class="hidden"></div>
+  {% endif %}
+
+  {# ---------- Step 1: Single unified place for ALL book options ---------- #}
+  <details id="step-setup" class="card settings-panel" {% if setup_open %}open{% endif %}>
+    <summary class="panel-summary">
+      <span>1. Setup &amp; options</span>
+      <span class="summary-meta">
+        <span class="pill">{{ 'Split spreads' if project['split_spreads'] else 'Single pages' }} · {{ project['dpi'] }} DPI</span>
+        <span id="settings-dirty-badge" class="badge badge-queued hidden">Unsaved</span>
+      </span>
+    </summary>
+
+    <div class="card-head">
+      <div>
+        <h2>Book layout &amp; camera photos</h2>
+        <p class="card-sub">All options for this book live here. Clicking Process saves your changes and runs automatically.</p>
+      </div>
+    </div>
+
+    <form method="post" action="/projects/{{ project['id'] }}/settings" class="settings-form">
+      <div class="field-grid field-grid-2">
+        <label class="field">
+          <span class="field-label">Book title (PDF name)</span>
+          <input name="title" value="{{ project['title'] }}" required>
+        </label>
+        <label class="field">
+          <span class="field-label">Author / publisher</span>
+          <input name="author" value="{{ project['author'] }}" placeholder="Optional (e.g. Cornelsen)">
+        </label>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="book-source-dir">Camera photo folder</label>
+        <div class="folder-field">
+          <input id="book-source-dir" name="source_dir" value="{{ project['source_dir'] }}" placeholder="Folder path or Choose folder…">
+          <button type="button" class="btn hidden" data-folder-picker="book-source-dir">Choose folder…</button>
+        </div>
+        <span class="hint">Your original photos stay untouched; previous finished PDFs remain safe until replaced.</span>
+      </div>
+
+      <div class="check-grid">
+        <label class="check">
+          <input type="checkbox" name="split_spreads" {% if project['split_spreads'] %}checked{% endif %}>
+          <span>Split double-page spreads (two pages per photo)</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="auto_rotate" {% if project['auto_rotate'] %}checked{% endif %}>
+          <span>Auto-rotate pages right-side up</span>
+        </label>
+      </div>
+
+      <div class="field-grid field-grid-3">
+        <label class="field">
+          <span class="field-label">OCR language</span>
+          <select name="ocr_language">
+            <option value="deu" {% if project['ocr_language'] == 'deu' %}selected{% endif %}>German</option>
+            <option value="deu+eng" {% if project['ocr_language'] == 'deu+eng' %}selected{% endif %}>German + English</option>
+            <option value="eng" {% if project['ocr_language'] == 'eng' %}selected{% endif %}>English</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Page shape</span>
+          <select name="page_size" id="page-size">
+            <option value="auto" {% if project['page_size'] == 'auto' %}selected{% endif %}>Match the book (auto)</option>
+            {% for key, size in page_sizes.items() %}
+              <option value="{{ key }}" {% if project['page_size'] == key %}selected{% endif %}>{{ key|upper }} ({{ size[0]|int }}×{{ size[1]|int }} mm)</option>
+            {% endfor %}
+            <option value="custom" {% if project['page_size'] == 'custom' %}selected{% endif %}>Custom size…</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Resolution (DPI)</span>
+          <input type="number" name="dpi" min="150" max="600" step="50" value="{{ project['dpi'] }}">
+          <span class="hint">300 DPI standard · 400 DPI fine maps</span>
+        </label>
+      </div>
+
+      <div id="custom-size" class="field-grid field-grid-2{% if project['page_size'] != 'custom' %} hidden{% endif %}">
+        <label class="field">
+          <span class="field-label">Page width (mm)</span>
+          <input type="number" name="page_width_mm" min="100" max="500" step="1" value="{{ project['page_width_mm']|int if project['page_width_mm'] else '' }}">
+        </label>
+        <label class="field">
+          <span class="field-label">Page height (mm)</span>
+          <input type="number" name="page_height_mm" min="100" max="500" step="1" value="{{ project['page_height_mm']|int if project['page_height_mm'] else '' }}">
+        </label>
+      </div>
+
+      <details class="advanced">
+        <summary>Image cleanup, OCR engine &amp; page numbering</summary>
+        <div class="advanced-body">
+          <div class="check-grid">
+            <label class="check">
+              <input type="checkbox" name="smart_crop" {% if project['smart_crop'] %}checked{% endif %}>
+              <span>Auto-crop to paper edges</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="level_lighting" {% if project['level_lighting'] %}checked{% endif %}>
+              <span>Even out uneven lighting</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="smart_dewarp" {% if project['smart_dewarp'] %}checked{% endif %}>
+              <span>Flatten curved page lines</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="auto_wb" {% if project['auto_wb'] %}checked{% endif %}>
+              <span>Neutralize paper tint</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="dewarp" {% if project['dewarp'] %}checked{% endif %}>
+              <span>Deep neural unwarp (for heavily warped sheets)</span>
+            </label>
+          </div>
+          <div class="field-grid field-grid-2">
+            <label class="field">
+              <span class="field-label">OCR engine</span>
+              <select name="ocr_engine">
+                <option value="auto" {% if project['ocr_engine'] == 'auto' %}selected{% endif %}>Auto (recommended)</option>
+                <option value="rapidocr" {% if project['ocr_engine'] == 'rapidocr' %}selected{% endif %}>Neural OCR (best for layouts &amp; columns)</option>
+                <option value="tesseract" {% if project['ocr_engine'] == 'tesseract' %}selected{% endif %}>Classic Tesseract OCR</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Printed number on imported page 1</span>
+              <input type="number" name="first_printed_page" min="1" max="999999" step="1" value="{{ project['first_printed_page'] or '' }}" aria-describedby="printed-page-hint">
+              <span class="hint" id="printed-page-hint">Optional PDF viewer page numbering.</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="btn" type="submit" name="start_import" value="1">Import photos only</button>
+          </div>
+        </div>
+      </details>
+
+      <div class="form-actions setup-actions">
+        <button class="btn" type="submit">Save options only</button>
+        <button class="btn btn-primary" type="button" data-job-kind="process" data-project-id="{{ project['id'] }}">
+          {{ 'Reprocess book →' if pages else 'Start processing →' }}
+        </button>
+      </div>
+    </form>
+
+    <details class="calibration-panel" {% if project['flatfield_path'] or project['flatfield_page'] %}open{% endif %}>
+      <summary>White-sheet light reference (optional)</summary>
+      <p class="card-sub">Separate blank-sheet photo for white balance and shading correction; never added to the book or PDF.</p>
+      {% if project['flatfield_path'] %}
+        <div class="calibration-current">
+          <a href="/projects/{{ project['id'] }}/calibration/preview" target="_blank" aria-label="Preview white-sheet reference">
+            <img src="/projects/{{ project['id'] }}/calibration/preview" alt="Your white-sheet calibration photo">
+          </a>
+          <div class="calibration-details">
+            <strong class="calibration-name">{{ project['flatfield_name'] or 'White-sheet photo' }}</strong>
+            <p class="hint">Saved with this book. Kept when you re-import photos.</p>
+          </div>
+          <form method="post" action="/projects/{{ project['id'] }}/calibration/remove">
+            <button class="btn" type="submit" {% if is_running %}disabled{% endif %}>Remove reference</button>
+          </form>
+        </div>
+      {% elif project['flatfield_page'] %}
+        <div class="calibration-legacy">
+          <p class="hint">Older setting: book page {{ project['flatfield_page'] }} is used as the reference and excluded from the PDF. Add a separate photo below to replace it.</p>
+          <form method="post" action="/projects/{{ project['id'] }}/calibration/remove">
+            <button class="btn" type="submit" {% if is_running %}disabled{% endif %}>Stop using book page</button>
+          </form>
         </div>
       {% endif %}
-      <p class="hint">Backup ZIP keeps current pages, original captures, settings, and outputs.</p>
-    </section>
-
-    <details class="card environment-panel"{% if comparison %} open{% endif %}>
-      <summary>OCR check &amp; engine comparison</summary>
-      <div class="card-head"><h2>OCR check</h2></div>
-      <p class="hint">Compare representative pages before committing to an engine. Expected phrases make omissions measurable.</p>
-      <label class="field comparison-pages">Sample page numbers<input id="comparison-pages" placeholder="Auto: first, middle, last" aria-describedby="comparison-hint"></label>
-      <p id="comparison-hint" class="hint">Optional comma-separated list, up to 10 pages.</p>
-      <button class="btn" type="button" data-job-kind="compare" data-project-id="{{ project['id'] }}">Compare OCR</button>
-      {% if comparison %}
-        <table class="comparison-table">
-          <caption>Selected-page comparison; text counts are not accuracy scores.</caption>
-          <thead><tr><th scope="col">Engine</th><th scope="col">Characters</th><th scope="col">Phrase recall</th></tr></thead>
-          <tbody>{% for engine, result in comparison['engines'].items() %}
-            <tr><th scope="row">{{ engine }}</th><td>{{ result.get('characters', 'Unavailable') }}</td><td>{{ ((result['phrase_recall'] * 100)|round|int|string + '%') if result.get('phrase_recall') is not none else 'Not measured' }}</td></tr>
-          {% endfor %}</tbody>
-        </table>
-        {% for engine, result in comparison['engines'].items() %}
-          {% if result['status'] == 'done' %}
-            <a class="output-link" href="/projects/{{ project['id'] }}/output/compare-{{ engine }}.pdf" target="_blank">Inspect {{ engine }} sample</a>
-            <button class="btn" type="button" data-use-engine="{{ engine }}" data-project-id="{{ project['id'] }}">Use {{ engine }}</button>
-          {% else %}<p class="hint">{{ engine }}: {{ result.get('error', 'Unavailable') }}</p>{% endif %}
-        {% endfor %}
-        {% if not comparison_current %}
-          <p class="hint">This is an earlier comparison. Run Compare OCR again to update Auto.</p>
-        {% elif comparison.get('recommended_engine') %}
-          <p class="hint">Auto uses {{ comparison['recommended_engine'] }} because it retained more of the supplied phrases on this sample.</p>
-        {% endif %}
+      <form method="post" action="/projects/{{ project['id'] }}/calibration" enctype="multipart/form-data" class="calibration-upload">
+        <label class="field">
+          <span class="field-label">{{ 'Replace reference photo' if project['flatfield_path'] else 'Choose a white-sheet photo' }}</span>
+          <input type="file" name="white_sheet" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp" required {% if is_running %}disabled{% endif %}>
+        </label>
+        <button class="btn" type="submit" {% if is_running %}disabled{% endif %}>{{ 'Replace reference' if project['flatfield_path'] else 'Add reference' }}</button>
+      </form>
+      <p class="hint calibration-hint">Use a matte blank sheet under the same light. Matching the same photo in the source folder is automatically skipped.</p>
+      {% if calibration_needs_reimport %}
+        <p class="hint calibration-hint">White balance works with these older imports. Re-import only if you want broad shading correction.</p>
+      {% elif project['status'] == 'calibration_changed' %}
+        <p class="calibration-notice">Reference changed. Process the book to apply it.</p>
+      {% endif %}
+      {% if project['flatfield_path'] and project['status'] != 'calibration_changed' and reference_wb_only_count %}
+        <p class="hint calibration-hint">Reference used for white balance only on {{ reference_wb_only_count }} page{{ 's' if reference_wb_only_count != 1 else '' }}.</p>
       {% endif %}
     </details>
 
-    <details class="card environment-panel">
-      <summary>Environment &amp; diagnostics</summary>
-      <div class="card-head">
-        <h2>Environment</h2>
+    <div class="danger-zone">
+      <div>
+        <strong>Delete this book</strong>
+        <p class="hint">Removes this workspace and generated PDFs. Original camera photos are never deleted.</p>
       </div>
-      <div class="check-list compact">
-        {% for check in checks %}
-          <div class="check-row">
-            <span class="check-dot {{ 'ok' if check['ok'] else 'bad' }}"></span>
-            <span class="check-name">{{ check['name'] }}</span>
-            <span class="check-detail" title="{{ check['detail'] }}">{{ check['detail'] }}</span>
+      <form method="post" action="/projects/{{ project['id'] }}/delete" data-confirm-delete="{{ project['title'] }}">
+        <button class="btn btn-danger" type="submit" {% if is_running %}disabled{% endif %}>Delete book</button>
+      </form>
+    </div>
+  </details>
+
+  {# ---------- Step 2: Process toolbar, progress bar, and full-width page review ---------- #}
+  <section id="step-process" class="card{% if not has_workspace %} hidden{% endif %}">
+    <div class="card-head process-head">
+      <div>
+        <h2>2. Process &amp; Review pages</h2>
+        <p class="card-sub">
+          {% if pages %}
+            {{ pdf_filename }} builds automatically — inspect flagged pages below only if something looks off.
+          {% elif is_running %}
+            Importing and processing pages — thumbnails appear below once import finishes.
+          {% else %}
+            Configure your camera folder and options in Step 1 above, then click Start processing.
+          {% endif %}
+        </p>
+      </div>
+      <div class="process-head-actions">
+        <span class="pill"><span data-count-included>{{ included_count }}</span><span>included / {{ pages|length }} pages</span></span>
+        <span id="job-status" class="badge badge-{{ job_state }}{% if not job %} hidden{% endif %}">{{ 'Ready' if job_state == 'done' else job_state }}</span>
+        {% if pages and not is_running and not setup_open %}
+          <button class="btn btn-primary" type="button" data-job-kind="process" data-project-id="{{ project['id'] }}">
+            {{ 'Reprocess changes' if stale_output else 'Process book' }}
+          </button>
+        {% endif %}
+      </div>
+    </div>
+
+    <div id="job-panel" class="job-panel is-{{ job_state }}{% if not job %} hidden{% endif %}"
+         data-job-id="{{ job['id'] if is_running else '' }}">
+      <div class="job-state">
+        <span class="job-dot"></span>
+        <div>
+          <div id="job-message" class="job-message" role="status" aria-live="polite">{{ job['message'] if job else '' }}</div>
+          <div id="job-sub" class="job-sub">{{ job_state|replace('_', ' ') if job else '' }}</div>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div id="job-progress" class="progress-fill" style="width: {{ job['progress'] if job else 0 }}%"></div>
+      </div>
+      <p id="job-timing" class="hint"></p>
+      <div class="job-footer-row{% if not is_running %} hidden{% endif %}">
+        <button class="btn{% if not is_running %} hidden{% endif %}" id="cancel-job" type="button">Cancel safely</button>
+      </div>
+      <details class="job-log-drawer" {% if job and job['status'] == 'error' %}open{% endif %}>
+        <summary>Activity log</summary>
+        <pre id="job-log" class="job-log"></pre>
+        {% if job and job['status'] in ['done', 'error'] and job['log_path'] %}
+          <a class="job-log-link" href="/projects/{{ project['id'] }}/logs/{{ job['id'] }}" target="_blank">Open full log in new tab</a>
+        {% endif %}
+      </details>
+    </div>
+
+    {% if pages %}
+      <div class="page-filter" role="group" aria-label="Page filter">
+        <button class="btn btn-primary" data-page-filter="all" aria-pressed="true" type="button">All pages</button>
+        <button class="btn" data-page-filter="flagged" aria-pressed="false" type="button">Flagged (<span data-count-flagged>{{ flagged_count }}</span>)</button>
+        <button id="approve-all-btn" class="btn page-filter-end{% if not flagged_count %} hidden{% endif %}" type="button" data-approve-all="{{ project['id'] }}">Approve all flagged</button>
+      </div>
+      <p id="filter-empty" class="hint hidden" role="status">No unresolved flagged pages.</p>
+    {% endif %}
+
+    <div id="pages">
+      {% include "partials/pages.html" %}
+    </div>
+
+    {% if pages %}
+      <details class="advanced" {% if comparison %}open{% endif %}>
+        <summary>Advanced tools{% if not pdf_exists %}, backup{% endif %} &amp; OCR benchmark</summary>
+        <div class="advanced-body">
+          <label class="check"><input id="force-process" type="checkbox"><span>Reprocess all pages from scratch (ignore cache)</span></label>
+          <div class="advanced-tool-row">
+            <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Preprocess only</button>
+            <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Build PDF only</button>
+            <button class="btn" type="button" data-job-kind="ocr" data-project-id="{{ project['id'] }}">Run OCR only</button>
+            {% if not pdf_exists %}
+              <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+              <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open work folder</button>
+            {% endif %}
           </div>
-        {% endfor %}
-      </div>
-    </details>
-  </aside>
+
+          <div class="ocr-benchmark-box">
+            <strong>Compare OCR engines</strong>
+            <p class="hint">Test representative pages side by side before committing to an engine.</p>
+            <div class="folder-field">
+              <input id="comparison-pages" placeholder="Optional page numbers (e.g. 1, 15, 40) or leave blank" aria-describedby="comparison-hint">
+              <button class="btn" type="button" data-job-kind="compare" data-project-id="{{ project['id'] }}">Compare OCR</button>
+            </div>
+            <p id="comparison-hint" class="hint">Up to 10 comma-separated page numbers; blank compares first, middle, and last.</p>
+            {% if comparison %}
+              <table class="comparison-table">
+                <caption>Selected-page comparison; character counts are not accuracy scores.</caption>
+                <thead><tr><th scope="col">Engine</th><th scope="col">Characters</th><th scope="col">Phrase recall</th></tr></thead>
+                <tbody>{% for engine, result in comparison['engines'].items() %}
+                  <tr><th scope="row">{{ engine }}</th><td>{{ result.get('characters', 'Unavailable') }}</td><td>{{ ((result['phrase_recall'] * 100)|round|int|string + '%') if result.get('phrase_recall') is not none else 'Not measured' }}</td></tr>
+                {% endfor %}</tbody>
+              </table>
+              <div class="advanced-tool-row">
+                {% for engine, result in comparison['engines'].items() %}
+                  {% if result['status'] == 'done' %}
+                    <a class="btn" href="/projects/{{ project['id'] }}/output/compare-{{ engine }}.pdf" target="_blank">Inspect {{ engine }} sample</a>
+                    <button class="btn" type="button" data-use-engine="{{ engine }}" data-project-id="{{ project['id'] }}">Use {{ engine }}</button>
+                  {% else %}<p class="hint">{{ engine }}: {{ result.get('error', 'Unavailable') }}</p>{% endif %}
+                {% endfor %}
+              </div>
+              {% if not comparison_current %}
+                <p class="hint">This is an earlier comparison. Run Compare OCR again to update Auto.</p>
+              {% elif comparison.get('recommended_engine') %}
+                <p class="hint">Auto uses {{ comparison['recommended_engine'] }} because it retained more of the supplied phrases on this sample.</p>
+              {% endif %}
+            {% endif %}
+          </div>
+        </div>
+      </details>
+    {% endif %}
+  </section>
 </div>
 {% endblock %}
 {% block scripts %}

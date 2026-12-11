@@ -55,6 +55,21 @@ def load_rgb(path: Path) -> Image.Image:
         return ImageOps.exif_transpose(img).convert("RGB")
 
 
+def load_preview_bgr(path: Path, max_side: int = 1800) -> np.ndarray:
+    """Decode a downscaled BGR image quickly for lightweight geometric/orientation checks."""
+    with Image.open(path) as img:
+        if img.width * img.height > 80_000_000:
+            raise ValueError(
+                "Images above 80 megapixels exceed the safe processing budget"
+            )
+        if max(img.size) > max_side * 2:
+            img.draft("RGB", (max_side, max_side))
+        rgb = ImageOps.exif_transpose(img).convert("RGB")
+        if max(rgb.size) > max_side:
+            rgb.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
+        return cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
+
+
 def make_thumb_from_image(
     img: Image.Image, destination: Path, max_size: tuple[int, int] = (420, 560)
 ) -> None:
@@ -118,8 +133,16 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             verified_originals[path] = digest
     catalog, archives, archive_names = [], [], {}
     archive_hashes = {}
-    for path in candidates:
+    total_candidates = len(candidates)
+    if total_candidates:
+        ctx.log(f"Verifying and archiving {total_candidates} camera file(s)...")
+    for idx_cand, path in enumerate(candidates, start=1):
         checkpoint(ctx)
+        if idx_cand == 1 or idx_cand % 5 == 0 or idx_cand == total_candidates:
+            ctx.progress(
+                1 + int(14 * idx_cand / max(1, total_candidates)),
+                f"Checking camera files ({idx_cand}/{total_candidates})",
+            )
         sha = verified_originals.get(path) or file_hash(path)
         if sha == project["flatfield_hash"]:
             ctx.log(f"{path.name}: white-sheet reference, not imported as a book page")
@@ -231,6 +254,7 @@ def _generate_one_image(
     source_out: Path,
     thumbs: Path,
     ctx: JobContext,
+    pre_decision: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     checkpoint(ctx)
     logs: list[str] = []
@@ -245,12 +269,16 @@ def _generate_one_image(
         # Rotate the whole spread before splitting so the physical left
         # page stays first in reading order.
         if project["auto_rotate"]:
-            decision = detect_rotation(
-                bgr, detailed=True, language=project["ocr_language"]
+            decision = (
+                pre_decision
+                if pre_decision is not None
+                else detect_rotation(bgr, detailed=True, language=project["ocr_language"])
             )
             angle = decision["angle"] if isinstance(decision, dict) else decision
             status = decision["status"] if isinstance(decision, dict) else "checked"
             flags.extend(["orientation_attempted", f"orientation_{status}"])
+            if isinstance(decision, dict) and decision.get("consensus"):
+                logs.append(f"{path.name}: orientation matched book consensus ({angle}°)")
             if angle:
                 rotation = angle
                 bgr = apply_rotation(bgr, angle)
@@ -467,13 +495,17 @@ def _generate_one_image(
         rotation = 0
         flags = ["single_page"]
         if project["auto_rotate"]:
-            decision = detect_rotation(
-                bgr, detailed=True, language=project["ocr_language"]
+            decision = (
+                pre_decision
+                if pre_decision is not None
+                else detect_rotation(bgr, detailed=True, language=project["ocr_language"])
             )
             rotation = decision["angle"] if isinstance(decision, dict) else decision
             status = decision["status"] if isinstance(decision, dict) else "checked"
             bgr = apply_rotation(bgr, rotation)
             flags.extend(["orientation_attempted", f"orientation_{status}"])
+            if isinstance(decision, dict) and decision.get("consensus"):
+                logs.append(f"{path.name}: orientation matched book consensus ({rotation}°)")
             if rotation:
                 flags.append(f"rotated:{rotation}")
                 logs.append(f"{path.name}: page rotated {rotation}°")
@@ -591,12 +623,67 @@ def _generate_images(
     split_overrides = json.loads(project["split_overrides"])
     total = len(images)
     workers = max(1, min(4, os.cpu_count() or 1, total))
+    pre_decisions: list[dict | None] = [None] * total
+    if project["auto_rotate"] and total >= 3:
+        from collections import Counter
+
+        ctx.log(f"Checking orientation across {total} photo(s)...")
+        ctx.progress(15, f"Checking orientation (0/{total})")
+
+        def _probe_orientation(idx: int, img_path: Path) -> tuple[int, dict]:
+            checkpoint(ctx)
+            frame_bgr = load_preview_bgr(img_path, max_side=1800)
+            res = detect_rotation(frame_bgr, detailed=True, language=project["ocr_language"])
+            if not isinstance(res, dict):
+                res = {"angle": int(res), "status": "checked"}
+            return idx, res
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="orient") as pool:
+            orient_futures = {
+                pool.submit(_probe_orientation, idx, img_path): idx
+                for idx, img_path in enumerate(images)
+            }
+            done_orient = 0
+            try:
+                for future in as_completed(orient_futures):
+                    checkpoint(ctx)
+                    idx, res = future.result()
+                    pre_decisions[idx] = res
+                    done_orient += 1
+                    if done_orient == 1 or done_orient % 5 == 0 or done_orient == total:
+                        ctx.progress(
+                            15 + int(30 * done_orient / total),
+                            f"Checking orientation ({done_orient}/{total})",
+                        )
+            except BaseException:
+                for future in orient_futures:
+                    future.cancel()
+                raise
+
+        ctx.log(f"Orientation check completed for {total} photo(s)")
+
+        checked_angles = [
+            int(res["angle"])
+            for res in pre_decisions
+            if res is not None and res.get("status") == "checked"
+        ]
+        if len(checked_angles) >= 2:
+            top_angle, top_count = Counter(checked_angles).most_common(1)[0]
+            if top_count >= max(2, len(checked_angles) * 0.65):
+                for idx, res in enumerate(pre_decisions):
+                    if res is not None and res.get("status") in ("review", "unavailable"):
+                        pre_decisions[idx] = {
+                            "angle": top_angle,
+                            "status": "checked",
+                            "consensus": True,
+                        }
+
     ordered: list[list[dict] | None] = [None] * total
     if workers == 1:
         for index, path in enumerate(images):
             source_name = names[str(path)]
             ctx.progress(
-                5 + int(70 * (index + 1) / total), f"Importing {source_name}"
+                45 + int(50 * (index + 1) / total), f"Importing {source_name}"
             )
             item_records, logs = _generate_one_image(
                 path,
@@ -608,6 +695,7 @@ def _generate_images(
                 source_out,
                 thumbs,
                 ctx,
+                pre_decisions[index],
             )
             for msg in logs:
                 ctx.log(msg)
@@ -626,6 +714,7 @@ def _generate_images(
                     source_out,
                     thumbs,
                     ctx,
+                    pre_decisions[index],
                 ): (index, names[str(path)])
                 for index, path in enumerate(images)
             }
@@ -637,7 +726,7 @@ def _generate_images(
                     item_records, logs = future.result()
                     done += 1
                     ctx.progress(
-                        5 + int(70 * done / total), f"Imported {source_name}"
+                        45 + int(50 * done / total), f"Importing {source_name}"
                     )
                     for msg in logs:
                         ctx.log(msg)

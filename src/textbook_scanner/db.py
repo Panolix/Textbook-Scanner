@@ -288,6 +288,23 @@ def list_projects() -> list[sqlite3.Row]:
         ).fetchall()
 
 
+def list_cover_thumbs() -> dict[int, tuple[int, str]]:
+    """Return {project_id: (page_no, thumb_path)} for the first included page of each book."""
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT project_id, page_no, thumb_path
+               FROM pages
+               WHERE excluded = 0 AND thumb_path != ''
+               ORDER BY project_id, sort_order, page_no"""
+        ).fetchall()
+    covers: dict[int, tuple[int, str]] = {}
+    for row in rows:
+        pid = int(row["project_id"])
+        if pid not in covers:
+            covers[pid] = (int(row["page_no"]), str(row["thumb_path"]))
+    return covers
+
+
 def get_project(project_id: int) -> sqlite3.Row | None:
     with connect() as conn:
         return conn.execute(

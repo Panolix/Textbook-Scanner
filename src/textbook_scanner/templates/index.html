@@ -1,43 +1,51 @@
 {% extends "base.html" %}
-{% block title %}Projects · Textbook Scanner{% endblock %}
+{% block title %}Books · Textbook Scanner{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
     <h1>Books</h1>
-    <p class="muted">Import camera images, correct the pages, build a PDF and add a German OCR text layer.</p>
+    <p class="muted">Turn camera photos into crisp, searchable textbook PDFs — everything stays offline on your computer.</p>
   </div>
   {% if default_output_dir %}
-    <a class="pill" href="/settings" title="{{ default_output_dir }}">Output folder: {{ default_output_dir }}</a>
-  {% else %}
-    <a class="btn" href="/settings">Output settings</a>
+    <a class="pill" href="/settings" title="{{ default_output_dir }}">Auto-saving PDFs to: {{ default_output_dir }}</a>
   {% endif %}
 </div>
 
 <div class="home-layout">
   <section class="card">
     <div class="card-head">
-      <h2>Your projects</h2>
+      <h2>Your books</h2>
       <span class="pill">{{ projects|length }}</span>
     </div>
     {% if projects %}
       <div class="project-list">
         {% for project in projects %}
+          {% set cover_page = cover_thumbs.get(project['id']) %}
           <div class="project-row">
             <a class="project-link-main" href="/projects/{{ project['id'] }}">
-              <strong>{{ project['title'] }}</strong>
-              <div class="muted small">
-                {{ project['author'] or 'No author' }} ·
-                {% if project['page_size'] == 'custom' and project['page_width_mm'] and project['page_height_mm'] %}
-                  {{ project['page_width_mm']|int }}×{{ project['page_height_mm']|int }} mm
-                {% elif project['page_size'] == 'auto' %}
-                  auto size
+              <div class="project-cover">
+                {% if cover_page %}
+                  <img loading="lazy" src="/projects/{{ project['id'] }}/page/{{ cover_page }}/thumb" alt="">
                 {% else %}
-                  {{ project['page_size']|upper }}
-                {% endif %} · {{ project['dpi'] }} dpi
+                  <span class="project-cover-placeholder" aria-hidden="true">PDF</span>
+                {% endif %}
+              </div>
+              <div class="project-info">
+                <strong>{{ project['title'] }}</strong>
+                <div class="muted small">
+                  {{ project['author'] or 'No publisher' }} ·
+                  {% if project['page_size'] == 'custom' and project['page_width_mm'] and project['page_height_mm'] %}
+                    {{ project['page_width_mm']|int }}×{{ project['page_height_mm']|int }} mm
+                  {% elif project['page_size'] == 'auto' %}
+                    Auto size
+                  {% else %}
+                    {{ project['page_size']|upper }}
+                  {% endif %} · {{ project['dpi'] }} DPI
+                </div>
               </div>
             </a>
             <div class="project-row-side">
-              <span class="badge badge-{{ project['status'] }}">{{ project['status']|replace('_', ' ') }}</span>
+              <span class="badge badge-{{ project['status'] }}">{{ 'Ready' if project['status'] == 'done' else ('Needs review' if project['status'] == 'preprocessed_with_errors' else project['status']|replace('_', ' ')) }}</span>
               <span class="muted small">{{ project['updated_at'][:10] }}</span>
               <form method="post" action="/projects/{{ project['id'] }}/delete" data-confirm-delete="{{ project['title'] }}">
                 <button class="btn btn-sm btn-danger" type="submit" aria-label="Delete {{ project['title'] }}">Delete</button>
@@ -48,8 +56,8 @@
       </div>
     {% else %}
       <div class="empty-state">
-        <p>No books yet. Create one on the right.</p>
-        <p class="muted small">The first step is a folder of camera JPEGs (single pages or double-page spreads).</p>
+        <p>No books yet — add your first one on the right.</p>
+        <p class="muted small">Pick your camera photo folder to configure and process a book.</p>
       </div>
     {% endif %}
   </section>
@@ -57,78 +65,66 @@
   <div class="stack">
     <section class="card">
       <div class="card-head">
-        <h2>New book</h2>
+        <div>
+          <h2>New book</h2>
+          <p class="card-sub">Step 1 lets you review spreads, DPI, and cleanup options before processing starts.</p>
+        </div>
       </div>
       <form method="post" action="/projects" class="settings-form">
         <div class="field">
-          <label class="field-label" for="new-source-dir">Source folder</label>
+          <label class="field-label" for="new-source-dir">Camera photo folder</label>
           <div class="folder-field">
-            <input id="new-source-dir" name="source_dir" placeholder="D:\Fotos\Weimarer-Republik">
+            <input id="new-source-dir" name="source_dir" placeholder="Folder path or Choose folder…">
             <button type="button" class="btn hidden" data-folder-picker="new-source-dir">Choose folder…</button>
           </div>
-          <span class="hint">Pick your camera JPEG folder; originals stay untouched.</span>
+          <span class="hint">Your original photos are never modified or deleted.</span>
         </div>
         <div class="field-grid field-grid-2">
           <label class="field">
-            <span class="field-label">Title</span>
-            <input id="new-title" name="title" placeholder="Auto-filled from folder or type title">
+            <span class="field-label">Book title (PDF name)</span>
+            <input id="new-title" name="title" placeholder="Auto-filled or custom title">
           </label>
           <label class="field">
             <span class="field-label">Author / publisher</span>
-            <input name="author" placeholder="Optional, e.g. Klett">
+            <input name="author" placeholder="Optional (e.g. Cornelsen)">
           </label>
         </div>
-        <div class="field-grid field-grid-2">
-          <label class="field">
-            <span class="field-label">Language</span>
-            <select name="language">
-              <option value="de-DE" selected>German (de-DE)</option>
-              <option value="de-DE+en-US">German + English</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label">Page shape</span>
-            <select name="page_size">
-              <option value="auto" selected>Match the book (auto)</option>
-              {% for key, size in page_sizes.items() %}
-                <option value="{{ key }}">{{ key|upper }} ({{ size[0]|int }}×{{ size[1]|int }} mm)</option>
-              {% endfor %}
-            </select>
-          </label>
-        </div>
-        <label class="check">
-          <input type="checkbox" name="split_spreads">
-          <span>Split double-page spreads (two book pages per photo)</span>
-        </label>
         <div class="form-actions">
-          <button class="btn" type="submit">Create book</button>
-          <button class="btn btn-primary" type="submit" name="start_process" value="1">Create &amp; process</button>
+          <button class="btn btn-primary" type="submit">Continue to setup →</button>
         </div>
       </form>
     </section>
 
-    <section class="card">
-      <div class="card-head"><h2>Restore a book</h2></div>
-      <form method="post" action="/projects/restore" enctype="multipart/form-data" class="settings-form">
-        <label class="field">Textbook Scanner ZIP backup<input type="file" name="backup" accept=".zip" required></label>
-        <button class="btn" type="submit">Verify &amp; restore backup</button>
-        <p class="hint">Checks every file and restores a new book; existing projects are never overwritten.</p>
-      </form>
-    </section>
-    <section class="card">
-      <div class="card-head">
-        <h2>Environment</h2>
-      </div>
-      <div class="check-list">
-        {% for check in checks %}
-          <div class="check-row">
-            <span class="check-dot {{ 'ok' if check['ok'] else 'bad' }}"></span>
-            <span class="check-name">{{ check['name'] }}</span>
-            <span class="check-detail" title="{{ check['detail'] }}">{{ check['detail'] }}</span>
+    <details class="card environment-panel">
+      <summary>Restore from backup ZIP</summary>
+      <div class="advanced-body">
+        <form method="post" action="/projects/restore" enctype="multipart/form-data" class="settings-form">
+          <label class="field">
+            <span class="field-label">Backup archive (.zip)</span>
+            <input type="file" name="backup" accept=".zip" required>
+            <span class="hint">Verifies file checksums and imports as a new book without overwriting existing projects.</span>
+          </label>
+          <div class="form-actions">
+            <button class="btn" type="submit">Verify &amp; restore backup</button>
           </div>
-        {% endfor %}
+        </form>
       </div>
-    </section>
+    </details>
+
+    <details class="card environment-panel">
+      <summary>System health &amp; models</summary>
+      <div class="advanced-body">
+        <div class="check-list compact">
+          {% for check in checks %}
+            <div class="check-row">
+              <span class="check-dot {{ 'ok' if check['ok'] else 'bad' }}"></span>
+              <span class="check-name">{{ check['name'] }}</span>
+              <span class="check-detail" title="{{ check['detail'] }}">{{ check['detail'] }}</span>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    </details>
   </div>
 </div>
 {% endblock %}

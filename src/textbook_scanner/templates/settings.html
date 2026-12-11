@@ -5,31 +5,51 @@
   <div>
     <a class="back-link" href="/">← All books</a>
     <h1>Settings</h1>
-    <p class="muted">Choose where finished searchable PDFs are saved automatically.</p>
+    <p class="muted">Configure where finished searchable PDFs are saved and inspect offline models.</p>
   </div>
 </div>
 
-<section class="card settings-page-card">
-  <div class="card-head">
-    <div>
-      <h2>Finished PDF output folder</h2>
-      <p class="card-sub">When set, completing a book automatically saves <code>&lt;Book Title&gt;.pdf</code> here.</p>
-    </div>
-  </div>
-  <form method="post" action="/settings" class="settings-form">
-    <div class="field">
-      <label class="field-label" for="default-output-dir">Save finished PDFs to</label>
-      <div class="folder-field">
-        <input id="default-output-dir" name="default_output_dir" value="{{ default_output_dir }}" placeholder="Leave empty to save manually or keep inside project folders">
-        <button type="button" class="btn hidden" data-folder-picker="default-output-dir">Choose folder…</button>
+<div class="stack settings-page-stack">
+  <section class="card settings-page-card">
+    <div class="card-head">
+      <div>
+        <h2>Finished PDF output folder</h2>
+        <p class="card-sub">Finished books are always saved at full clarity (quality 92, 4:4:4 text) using each project's book title (<code>&lt;Book Title&gt;.pdf</code>).</p>
       </div>
-      <span class="hint">Empty means finished PDFs stay in each project's folder unless you click <strong>Save PDF…</strong>. Clear the box and click Save settings to turn auto-saving off.</span>
     </div>
-    <div class="form-actions">
-      <button class="btn" type="submit" onclick="document.getElementById('default-output-dir').value='';">Clear folder</button>
-      <button class="btn btn-primary" type="submit">Save settings</button>
+    <form method="post" action="/settings" class="settings-form">
+      <div class="field">
+        <label class="field-label" for="default-output-dir">Save finished PDFs automatically to</label>
+        <div class="folder-field">
+          <input id="default-output-dir" name="default_output_dir" value="{{ default_output_dir }}" placeholder="Leave empty to use Save PDF… manually per book">
+          <button type="button" class="btn hidden" data-folder-picker="default-output-dir">Choose folder…</button>
+        </div>
+        <span class="hint">When set, completed books copy directly here at the end of processing.</span>
+      </div>
+      <div class="form-actions">
+        <button class="btn" type="submit" onclick="document.getElementById('default-output-dir').value='';">Clear folder</button>
+        <button class="btn btn-primary" type="submit">Save settings</button>
+      </div>
+    </form>
+    <p class="hint settings-storage-note">Working project workspaces &amp; originals cache live in <code>{{ projects_dir }}</code>.</p>
+  </section>
+
+  <section class="card settings-page-card">
+    <div class="card-head">
+      <div>
+        <h2>System health &amp; models</h2>
+        <p class="card-sub">Bundled OCR, layout analysis, GPU acceleration, and runtime verification.</p>
+      </div>
     </div>
-  </form>
-  <p class="hint settings-storage-note">Working project workspaces &amp; originals cache live in <code>{{ projects_dir }}</code>.</p>
-</section>
+    <div class="check-list">
+      {% for check in checks %}
+        <div class="check-row">
+          <span class="check-dot {{ 'ok' if check['ok'] else 'bad' }}"></span>
+          <span class="check-name">{{ check['name'] }}</span>
+          <span class="check-detail" title="{{ check['detail'] }}">{{ check['detail'] }}</span>
+        </div>
+      {% endfor %}
+    </div>
+  </section>
+</div>
 {% endblock %}

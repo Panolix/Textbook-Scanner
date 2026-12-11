@@ -10,15 +10,21 @@
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="/">
-        <span class="brand-mark">TS</span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11v17H4.5A2.5 2.5 0 0 0 2 22V5.5z"/>
+            <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13v17h6.5a2.5 2.5 0 0 1 2.5 2V5.5z"/>
+          </svg>
+        </span>
         <span>
           <strong>Textbook Scanner</strong>
-          <small>local pipeline · {{ app_version }}</small>
+          <small>Offline desktop scanner · {{ app_version }}</small>
         </span>
       </a>
-      <nav>
-        <a href="/">Projects</a>
-        <a href="/settings">Settings</a>
+      <nav aria-label="Main navigation">
+        {% set is_settings = request.url.path.startswith('/settings') %}
+        <a href="/" class="{{ 'is-active' if not is_settings else '' }}" {% if not is_settings %}aria-current="page"{% endif %}>Books</a>
+        <a href="/settings" class="{{ 'is-active' if is_settings else '' }}" {% if is_settings %}aria-current="page"{% endif %}>Settings</a>
       </nav>
     </div>
   </header>
@@ -26,10 +32,22 @@
   <main class="container">
     {% set message = request.query_params.get('msg') %}
     {% if message %}
-      <div class="flash {{ request.query_params.get('level', 'ok') }}">{{ message }}</div>
+      <div id="flash-toast" class="flash {{ request.query_params.get('level', 'ok') }}" role="status" aria-live="polite">
+        <span>{{ message }}</span>
+        <button type="button" class="flash-close" aria-label="Dismiss message" data-close-flash>×</button>
+      </div>
     {% endif %}
     {% block content %}{% endblock %}
   </main>
+
+  <dialog id="confirm-delete-dialog" class="confirm-dialog" aria-labelledby="delete-dialog-title">
+    <h2 id="delete-dialog-title">Delete book?</h2>
+    <p id="delete-dialog-body" class="muted"></p>
+    <div class="confirm-actions">
+      <button type="button" class="btn" id="delete-cancel-btn">Cancel</button>
+      <button type="button" class="btn btn-danger" id="delete-confirm-btn">Delete book</button>
+    </div>
+  </dialog>
 
   <dialog id="preview-modal" class="review-dialog" aria-labelledby="preview-title">
     <div class="review-header">
@@ -52,12 +70,21 @@
               <option value="before">Before curl correction</option>
             </select>
           </label>
+          <div class="review-compare-wrap">
+            <button id="compare-hold-btn" class="btn hidden" type="button" title="Hold to view before curve/processing">Hold to compare original</button>
+          </div>
           <label class="field">Zoom
-            <input id="preview-zoom" type="range" min="100" max="250" step="25" value="100">
+            <div class="zoom-row">
+              <input id="preview-zoom" type="range" min="100" max="250" step="25" value="100">
+              <button id="zoom-reset-btn" class="btn btn-sm" type="button">Fit</button>
+            </div>
           </label>
         </div>
-        <div id="preview-image-host" class="review-image-host"></div>
-        <p class="hint review-shortcuts">Arrow keys: previous/next · A: approve · R: rotate · F: next flagged · Escape: close</p>
+        <div id="preview-image-host" class="review-image-host">
+          <div id="preview-spinner" class="preview-spinner hidden" aria-hidden="true"></div>
+          <div id="preview-stage" class="preview-stage"></div>
+        </div>
+        <p class="hint review-shortcuts">Arrows: previous/next · C: hold compare · A: approve · R: rotate · F: next flagged · Esc: close</p>
       </div>
       <div class="review-inspector">
         <p id="review-reason" class="review-reason"></p>
@@ -72,9 +99,9 @@
           <summary>Extracted PDF text</summary>
           <pre id="preview-ocr-text" class="ocr-text-preview"></pre>
         </details>
-        <details class="advanced">
+        <details class="advanced" id="crop-details">
           <summary>Adjust page crop</summary>
-          <p class="hint">Percentages refer to the rectified image before manual rotation. The original is never changed.</p>
+          <p class="hint">Drag edges on the preview image or fine-tune percentages below. Originals stay untouched.</p>
           <div class="field-grid field-grid-2 crop-fields">
             <label class="field">Left (%)<input id="crop-left" type="number" min="0" max="98" step="0.1" value="0"></label>
             <label class="field">Top (%)<input id="crop-top" type="number" min="0" max="98" step="0.1" value="0"></label>
@@ -86,7 +113,7 @@
         <details class="advanced" id="split-controls">
           <summary>Override spread split</summary>
           <label class="field">Fold position (%)<input id="split-position" type="number" min="5" max="95" step="0.5" value="50"></label>
-          <p class="hint">Measured across the whole upright camera photo. Rebuilds both pages from the original; old manual crops are reset.</p>
+          <p class="hint">Drag the line on the preview or enter a percentage. Rebuilds both pages from the photo.</p>
           <button class="btn" type="button" data-review-edit="split">Save split position</button>
         </details>
         <details class="advanced">

@@ -1,3 +1,15 @@
+{% set flag_labels = {
+  'low_edge_confidence': 'Check edges',
+  'dewarp_review': 'Check curve',
+  'orientation_review': 'Check rotation',
+  'orientation_unavailable': 'Check rotation',
+  'manual_pending': 'Edited',
+  'error': 'Page error',
+  'low_dpi': 'Low DPI',
+  'blurry': 'Soft / blurry',
+  'low_resolution': 'Low resolution',
+  'dewarp_failed': 'Curve check failed'
+} %}
 {% if pages %}
   <div class="page-grid">
     {% for page in pages %}
@@ -14,7 +26,7 @@
         <div class="page-meta" title="{{ page['flags'] }}">
           {% if page['excluded'] %}<span class="badge">Excluded</span>{% elif page['approved'] %}<span class="badge badge-done">Approved</span>{% endif %}
           {% if page['status'] != 'preprocessed' %}
-            <span class="badge badge-{{ page['status'] }}">{{ page['status']|replace('_', ' ') }}</span>
+            <span class="badge badge-{{ page['status'] }}">{{ 'Needs review' if page['status'] == 'preprocessed_with_errors' else page['status']|replace('_', ' ') }}</span>
           {% endif %}
           {% if ocr_warning in ('no_text', 'low_text') %}
             <span class="flag flag-warn">{{ 'No searchable text' if ocr_warning == 'no_text' else 'Little searchable text' }}</span>
@@ -22,7 +34,7 @@
           {% if shown_warns %}
             <div class="page-flags">
               {% for flag in shown_warns[:2] %}
-                <span class="flag flag-warn">{{ flag|replace('_', ' ') }}</span>
+                <span class="flag flag-warn">{{ flag_labels.get(flag, flag|replace('_', ' ')) }}</span>
               {% endfor %}
               {% if shown_warns|length > 2 %}
                 <span class="flag">+{{ shown_warns|length - 2 }}</span>
@@ -36,6 +48,6 @@
 {% else %}
   <div class="empty-state">
     <p>No pages imported yet.</p>
-    <p class="muted small">Save your source folder above, then click “Process book”.</p>
+    <p class="muted small">Choose your camera folder in Step 1 above, then click “Start processing →”.</p>
   </div>
 {% endif %}

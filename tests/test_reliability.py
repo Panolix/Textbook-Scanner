@@ -450,7 +450,7 @@ class ReliabilityTests(unittest.TestCase):
             flags="split_spread,orientation_checked,leveled_lighting,low_edge_confidence",
         )
         grid = self.client.get(f"/projects/{self.pid}/pages").text
-        self.assertIn("low edge confidence", grid)
+        self.assertIn("Check edges", grid)
         self.assertNotIn(">split spread<", grid)
         self.assertNotIn(">orientation checked<", grid)
 
