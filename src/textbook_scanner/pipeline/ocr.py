@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
@@ -335,6 +336,30 @@ def _set_printed_labels(writer, first: int, pages) -> None:
     writer.set_page_label(start, len(pages) - 1, PageLabelStyle.DECIMAL, start=number)
 
 
+def _export_finished_pdf(
+    project, output_pdf: Path, ctx: JobContext | StageContext
+) -> Path | None:
+    """Copy finished searchable PDF to the configured output folder using the book title."""
+    export_dir = db.get_setting("default_output_dir", "").strip()
+    if not export_dir or not output_pdf.is_file():
+        return None
+    target_dir = Path(export_dir)
+    dest = target_dir / db.pdf_filename_for(project["title"])
+    tmp: Path | None = None
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
+        shutil.copy2(output_pdf, tmp)
+        tmp.replace(dest)
+        ctx.log(f"Saved finished PDF to {dest}")
+        return dest
+    except OSError as exc:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        ctx.log(f"Could not save finished PDF to {target_dir}: {exc}")
+        return None
+
+
 def run_ocr(project_id: int, ctx: JobContext) -> None:
     project = project_for_job(project_id, ctx)
     if project is None:
@@ -391,6 +416,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
     ):
         checkpoint(ctx)
         db.update_project(project_id, status="done")
+        _export_finished_pdf(project, output_pdf, ctx)
         ctx.progress(100, "Reused validated searchable PDF")
         return
     ctx.progress(10, f"OCR engine: {engine}, languages: {'+'.join(languages)}")
@@ -518,4 +544,5 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         output_hash=file_hash(output_pdf),
     )
     save_manifest_safe(project_id, ctx.log)
+    _export_finished_pdf(project, output_pdf, ctx)
     ctx.progress(100, f"Searchable PDF written: {output_pdf}")

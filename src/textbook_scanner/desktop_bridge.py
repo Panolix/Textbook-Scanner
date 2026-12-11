@@ -1,12 +1,14 @@
 """Small native bridge; no filesystem access is exposed to other origins."""
 
 import os
+import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import settings
+from . import db, settings
 
 
 class DesktopAPI:
@@ -45,17 +47,77 @@ class DesktopAPI:
         )
         return str(selected[0]) if selected else None
 
+    def save_pdf(self, project_id: int) -> str | None:
+        """Prompt with a native Save As dialog and copy the book PDF there."""
+        if self._window is None:
+            return None
+        self._ensure_same_origin()
+        project = db.get_project(int(project_id))
+        if project is None:
+            return None
+        try:
+            projects_root = settings.PROJECTS_DIR.resolve()
+            source = (Path(project["root_dir"]).resolve() / "out" / "book.pdf").resolve()
+        except OSError:
+            return None
+        if not source.is_relative_to(projects_root) or not source.is_file():
+            return None
+
+        suggested = db.pdf_filename_for(project["title"])
+        configured_dir = db.get_setting("default_output_dir", "").strip()
+        start_dir = str(Path.home())
+        for candidate in (configured_dir, str(Path.home() / "Documents")):
+            if not candidate:
+                continue
+            try:
+                p = Path(candidate)
+                if p.is_dir():
+                    start_dir = str(p)
+                    break
+            except OSError:
+                continue
+
+        import webview
+
+        selected = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            directory=start_dir,
+            save_filename=suggested,
+            file_types=("PDF files (*.pdf)",),
+        )
+        if not selected:
+            return None
+        raw_dest = selected[0] if isinstance(selected, (list, tuple)) else str(selected)
+        if not raw_dest:
+            return None
+        dest = Path(raw_dest)
+        if not dest.suffix:
+            dest = dest.with_suffix(".pdf")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        temp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            shutil.copy2(source, temp)
+            temp.replace(dest)
+        finally:
+            temp.unlink(missing_ok=True)
+        return str(dest)
+
     def open_folder(self, directory: str = "") -> bool:
-        """Open a local book output folder inside the OS file manager."""
+        """Open a local book output folder or configured export folder in Explorer."""
         if not directory:
             return False
         self._ensure_same_origin()
         try:
             target = Path(directory).resolve()
-            allowed_root = settings.PROJECTS_DIR.resolve()
+            allowed_roots = [settings.PROJECTS_DIR.resolve()]
+            configured_dir = db.get_setting("default_output_dir", "").strip()
+            if configured_dir:
+                allowed_roots.append(Path(configured_dir).resolve())
         except OSError:
             return False
-        if not target.is_dir() or not target.is_relative_to(allowed_root):
+        if not target.is_dir() or not any(
+            target == root or target.is_relative_to(root) for root in allowed_roots
+        ):
             return False
         if sys.platform == "win32":
             os.startfile(str(target))

@@ -38,6 +38,16 @@
         </div>
       </div>
       <form method="post" action="/projects/{{ project['id'] }}/settings" class="settings-form">
+        <div class="field-grid field-grid-2">
+          <label class="field">
+            <span class="field-label">Title (PDF name)</span>
+            <input name="title" value="{{ project['title'] }}" required>
+          </label>
+          <label class="field">
+            <span class="field-label">Author / publisher</span>
+            <input name="author" value="{{ project['author'] }}" placeholder="Optional, e.g. Klett">
+          </label>
+        </div>
         <div class="field">
           <label class="field-label" for="book-source-dir">Source folder</label>
           <div class="folder-field">
@@ -186,13 +196,23 @@
           <p class="hint calibration-hint">Reference used for white balance only on {{ reference_wb_only_count }} page{{ 's' if reference_wb_only_count != 1 else '' }}. Shading correction was skipped because framing or sheet coverage differed — normal for handheld reference shots.</p>
         {% endif %}
       </details>
+
+      <div class="danger-zone">
+        <div>
+          <strong>Delete this book</strong>
+          <p class="hint">Removes the project workspace and generated PDFs. Original camera photos are never deleted.</p>
+        </div>
+        <form method="post" action="/projects/{{ project['id'] }}/delete" data-confirm-delete="{{ project['title'] }}">
+          <button class="btn btn-danger" type="submit" {% if job_state in ['queued', 'running'] %}disabled{% endif %}>Delete book</button>
+        </form>
+      </div>
     </details>
 
     <section class="card">
       <div class="card-head">
         <div>
           <h2>Review pages</h2>
-          <p class="card-sub">book.pdf is built automatically — manual approval is optional. Check flagged pages only if something looks off.</p>
+          <p class="card-sub">{{ pdf_filename }} is built automatically — manual approval is optional. Check flagged pages only if something looks off.</p>
         </div>
         <span class="pill"><span data-count-included>{{ included_count }}</span> included / {{ pages|length }} pages</span>
       </div>
@@ -258,34 +278,43 @@
     <section class="card">
       <div class="card-head">
         <h2>Output</h2>
+        <a class="hint" href="/settings">Output settings</a>
       </div>
       {% if pdf_exists %}
         {% if stale_output %}
           <p id="output-stale" class="calibration-notice">This PDF is from the previous run. Process the book to update it.</p>
         {% endif %}
-        <a class="output-primary" href="/projects/{{ project['id'] }}/output/book.pdf" target="_blank">
-          <span class="output-title">book.pdf</span>
+        <a class="output-primary" href="/projects/{{ project['id'] }}/output/{{ pdf_filename }}" target="_blank">
+          <span class="output-title">{{ pdf_filename }}</span>
           <span class="output-sub">The searchable book — click to open.</span>
         </a>
+        {% if exported_pdf_path %}
+          <p class="hint saved-copy-note">Also saved to <code>{{ exported_pdf_path }}</code></p>
+        {% endif %}
+        <p id="save-pdf-feedback" class="hint hidden" role="status" aria-live="polite"></p>
         <div class="output-actions-row">
-          <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open output folder</button>
+          <a class="btn btn-primary" href="/projects/{{ project['id'] }}/output/{{ pdf_filename }}?download=1" download="{{ pdf_filename }}" data-save-pdf="{{ project['id'] }}">Save PDF…</a>
+          {% if exported_pdf_path %}
+            <button class="btn hidden" type="button" data-open-folder="{{ default_output_dir }}">Open saved folder</button>
+          {% endif %}
+          <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open work folder</button>
           <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
         </div>
         <details class="output-more">
           <summary>More files</summary>
           {% if txt_exists %}
-            <a class="output-link" href="/projects/{{ project['id'] }}/output/book.txt" target="_blank">
-              <strong>book.txt</strong><span>plain text</span>
+            <a class="output-link" href="/projects/{{ project['id'] }}/output/{{ txt_filename }}" target="_blank">
+              <strong>{{ txt_filename }}</strong><span>plain text</span>
             </a>
           {% endif %}
           {% if raw_exists %}
-            <a class="output-link" href="/projects/{{ project['id'] }}/output/book_raw.pdf" target="_blank">
-              <strong>book_raw.pdf</strong><span>images only, before OCR</span>
+            <a class="output-link" href="/projects/{{ project['id'] }}/output/{{ raw_filename }}" target="_blank">
+              <strong>{{ raw_filename }}</strong><span>images only, before OCR</span>
             </a>
           {% endif %}
         </details>
       {% else %}
-        <p class="muted small">Press “Process book” and the finished PDF appears here.</p>
+        <p class="muted small">Press “Process book” and <strong>{{ pdf_filename }}</strong> appears here.</p>
         <div class="output-actions-row">
           <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open output folder</button>
           <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>

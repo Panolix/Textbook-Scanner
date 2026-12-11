@@ -538,6 +538,97 @@ class ImprovementTests(unittest.TestCase):
                 self.assertIn("split_spread", pages[1]["flags"])
                 self.assertIn("page_rectified", pages[2]["flags"])
 
+    def test_titled_pdf_naming_settings_auto_export_save_and_delete(self):
+        from textbook_scanner.desktop_bridge import DesktopAPI
+
+        self.assertEqual(db.pdf_filename_for("Geschichte: Band 9/10"), "Geschichte Band 9 10.pdf")
+        self.assertEqual(db.pdf_filename_for("CON"), "book.pdf")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            (cam / "01.jpg").write_bytes(b"cam-jpg")
+            export_dir = root / "Finished Books"
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Geschichte 9-10", "Cornelsen", str(cam))
+                proj = db.get_project(pid)
+                out_dir = Path(proj["root_dir"]) / "out"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "book.pdf").write_bytes(b"%PDF-1.4\n%test\n")
+                client = TestClient(app)
+
+                from urllib.parse import unquote
+
+                # Output serves with book title filename (inline and attachment)
+                resp = client.get(f"/projects/{pid}/output/book.pdf")
+                self.assertEqual(resp.status_code, 200)
+                cd_inline = unquote(resp.headers.get("content-disposition", ""))
+                self.assertTrue(cd_inline.startswith("inline;"))
+                self.assertIn("Geschichte 9-10.pdf", cd_inline)
+                resp_dl = client.get(f"/projects/{pid}/output/Geschichte 9-10.pdf?download=1")
+                self.assertEqual(resp_dl.status_code, 200)
+                cd_dl = unquote(resp_dl.headers.get("content-disposition", ""))
+                self.assertTrue(cd_dl.startswith("attachment;"))
+                self.assertIn("Geschichte 9-10.pdf", cd_dl)
+
+                # Settings rejects relative path and stores absolute output dir
+                bad = client.post("/settings", data={"default_output_dir": "relative/folder"}, follow_redirects=False)
+                self.assertEqual(bad.status_code, 303)
+                self.assertIn("level=error", bad.headers["location"])
+
+                good = client.post("/settings", data={"default_output_dir": str(export_dir)}, follow_redirects=False)
+                self.assertEqual(good.status_code, 303)
+                self.assertEqual(Path(db.get_setting("default_output_dir")).resolve(), export_dir.resolve())
+
+                # OCR completion helper auto-exports <Title>.pdf into configured directory
+                logs = []
+                ctx = SimpleNamespace(log=logs.append, progress=lambda *_: None, cancelled=lambda: False)
+                exported = ocr_pipeline._export_finished_pdf(db.get_project(pid), out_dir / "book.pdf", ctx)
+                self.assertEqual(exported, export_dir.resolve() / "Geschichte 9-10.pdf")
+                self.assertTrue((export_dir / "Geschichte 9-10.pdf").is_file())
+
+                # Project page shows titled PDF & saved copy notice
+                detail = client.get(f"/projects/{pid}")
+                self.assertIn("Geschichte 9-10.pdf", detail.text)
+                self.assertIn("Also saved to", detail.text)
+
+                # Native DesktopAPI.save_pdf & open_folder honor configured output folder
+                manual_dest = root / "Manual Save" / "Custom Name.pdf"
+                fake_window = SimpleNamespace(
+                    get_current_url=lambda: "http://127.0.0.1:8000/",
+                    create_file_dialog=lambda *_a, **_kw: [str(manual_dest)],
+                )
+                api = DesktopAPI("http://127.0.0.1:8000", fake_window)
+                self.assertEqual(Path(api.save_pdf(pid)), manual_dest)
+                self.assertEqual(manual_dest.read_bytes(), b"%PDF-1.4\n%test\n")
+
+                # Active job blocks deletion; idle project deletes workspace while keeping camera originals
+                jid = db.create_job(pid, "process", "")
+                db.update_job(jid, status="running")
+                busy_del = client.post(f"/projects/{pid}/delete", follow_redirects=False)
+                self.assertEqual(busy_del.status_code, 303)
+                self.assertIsNotNone(db.get_project(pid))
+                db.update_job(jid, status="done")
+
+                proj_root = Path(proj["root_dir"])
+                self.assertTrue(proj_root.is_dir())
+                deleted = client.post(f"/projects/{pid}/delete", follow_redirects=False)
+                self.assertEqual(deleted.status_code, 303)
+                self.assertIsNone(db.get_project(pid))
+                self.assertFalse(proj_root.exists())
+                # Original camera photos must still exist
+                self.assertTrue((cam / "01.jpg").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

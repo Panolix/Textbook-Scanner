@@ -437,6 +437,29 @@
   document.querySelectorAll('[data-open-folder]').forEach(button => button.addEventListener('click', () => {
     window.pywebview?.api?.open_folder?.(button.dataset.openFolder);
   }));
+  document.querySelectorAll('[data-save-pdf]').forEach(link => link.addEventListener('click', async event => {
+    if (!window.pywebview?.api?.save_pdf) return;
+    event.preventDefault();
+    const feedbackEl = document.getElementById('save-pdf-feedback');
+    try {
+      const saved = await window.pywebview.api.save_pdf(Number(link.dataset.savePdf));
+      if (saved && feedbackEl) {
+        feedbackEl.textContent = `Saved to ${saved}`;
+        feedbackEl.classList.remove('hidden');
+      }
+    } catch (error) {
+      if (feedbackEl) {
+        feedbackEl.textContent = error.message || 'Could not save PDF.';
+        feedbackEl.classList.remove('hidden');
+      }
+    }
+  }));
+  document.querySelectorAll('[data-confirm-delete]').forEach(form => form.addEventListener('submit', event => {
+    const title = form.dataset.confirmDelete || 'this book';
+    if (!window.confirm(`Delete "${title}" and its generated files? Original camera photos will not be deleted.`)) {
+      event.preventDefault();
+    }
+  }));
   document.querySelectorAll('[data-folder-picker]').forEach(button => button.addEventListener('click', async () => {
     if (busy || !window.pywebview?.api?.choose_directory) return;
     button.disabled = true;

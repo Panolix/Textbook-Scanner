@@ -6,6 +6,11 @@
     <h1>Books</h1>
     <p class="muted">Import camera images, correct the pages, build a PDF and add a German OCR text layer.</p>
   </div>
+  {% if default_output_dir %}
+    <a class="pill" href="/settings" title="{{ default_output_dir }}">Output folder: {{ default_output_dir }}</a>
+  {% else %}
+    <a class="btn" href="/settings">Output settings</a>
+  {% endif %}
 </div>
 
 <div class="home-layout">
@@ -17,8 +22,8 @@
     {% if projects %}
       <div class="project-list">
         {% for project in projects %}
-          <a class="project-row" href="/projects/{{ project['id'] }}">
-            <div>
+          <div class="project-row">
+            <a class="project-link-main" href="/projects/{{ project['id'] }}">
               <strong>{{ project['title'] }}</strong>
               <div class="muted small">
                 {{ project['author'] or 'No author' }} ·
@@ -30,12 +35,15 @@
                   {{ project['page_size']|upper }}
                 {% endif %} · {{ project['dpi'] }} dpi
               </div>
-            </div>
+            </a>
             <div class="project-row-side">
               <span class="badge badge-{{ project['status'] }}">{{ project['status']|replace('_', ' ') }}</span>
               <span class="muted small">{{ project['updated_at'][:10] }}</span>
+              <form method="post" action="/projects/{{ project['id'] }}/delete" data-confirm-delete="{{ project['title'] }}">
+                <button class="btn btn-sm btn-danger" type="submit" aria-label="Delete {{ project['title'] }}">Delete</button>
+              </form>
             </div>
-          </a>
+          </div>
         {% endfor %}
       </div>
     {% else %}

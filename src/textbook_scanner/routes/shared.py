@@ -36,13 +36,17 @@ def _save_manifest(project_id: int) -> Path:
     return (fn or provenance.save_manifest)(project_id)
 
 
-def redirect_project(
-    project_id: int, message: str = "", level: str = "ok"
-) -> RedirectResponse:
-    url = f"/projects/{project_id}"
+def redirect_url(path: str, message: str = "", level: str = "ok") -> RedirectResponse:
+    url = path
     if message:
         url += f"?msg={quote(message)}&level={quote(level)}"
     return RedirectResponse(url, status_code=303)
+
+
+def redirect_project(
+    project_id: int, message: str = "", level: str = "ok"
+) -> RedirectResponse:
+    return redirect_url(f"/projects/{project_id}", message, level)
 
 
 def guarded_edit(func):

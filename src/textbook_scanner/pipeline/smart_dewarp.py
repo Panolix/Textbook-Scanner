@@ -174,75 +174,121 @@ def curl_score(lines: list[TextLine]) -> float:
     return float(np.median(values[max(0, len(values) * 3 // 4) :]))
 
 
-def _fit_vertical_field(
-    yy: np.ndarray,
-    coefficients: np.ndarray,
-    base_weights: np.ndarray,
-    ridge: float = 0.15,
-) -> np.ndarray:
-    basis = np.column_stack([np.ones(len(yy)), yy, yy * yy])
-    weights = base_weights.copy()
-    fit = np.zeros(3)
-    for _ in range(4):
-        weighted = basis * np.sqrt(weights[:, None])
-        fit = np.linalg.lstsq(
-            np.vstack([weighted, np.eye(3) * ridge]),
-            np.r_[coefficients * np.sqrt(weights), np.zeros(3)],
-            rcond=None,
-        )[0]
-        error = coefficients - basis @ fit
-        scale = max(1.0, float(np.median(np.abs(error))) * 1.5)
-        weights = base_weights / np.maximum(1, np.abs(error) / (scale * 2))
-    return fit
+def _horizontal_bases(gx: np.ndarray) -> np.ndarray:
+    """Unit-peak horizontal basis functions anchored to 0 at gx = -1 and gx = +1."""
+    u = (gx + 1.0) * 0.5
+    b0 = gx * gx - 1.0
+    b1 = (gx * gx * gx - gx) * (3.0 * np.sqrt(3.0) / 2.0)
+    b2 = u * ((1.0 - u) ** 3) * (64.0 / 27.0)
+    b3 = (1.0 - u) * (u**3) * (64.0 / 27.0)
+    return np.column_stack([b0, b1, b2, b3])
 
 
 def baseline_mesh(
     lines: list[TextLine], shape: tuple[int, int], side: str = "single"
 ) -> np.ndarray | None:
-    """Smooth asymmetric vertical field fitted across multiple text lines.
+    """Smooth joint displacement surface fitted across all column text lines.
 
-    Combines symmetric quadratic (gx**2 - 1) and antisymmetric cubic (gx**3 - gx)
-    bases so steep binding-fold curl on either spine edge flattens cleanly while
-    both left and right page margins remain anchored.
+    Solves directly for a smooth global 2D vertical warp by projecting out each
+    line's linear chord/tilt rather than extrapolating narrow-column quadratic
+    coefficients across the full width, preventing pincushion distortion on
+    multi-column and binding-folded textbook pages.
     """
     h, w = shape
-    if len(lines) < 12:
+    if len(lines) < 12 or h < 8 or w < 8:
         return None
-    yy = np.array([line.middle_y * 2 - 1 for line in lines])
-    quad_coeffs = np.array([line.polynomial[-3] for line in lines])
-    cubic_coeffs = np.array(
-        [line.polynomial[-4] if len(line.polynomial) >= 4 else 0.0 for line in lines]
+
+    n_h, n_y = 4, 3
+    n_params = n_h * n_y
+    blocks = []
+    rhss = []
+    line_weights = []
+    for line in lines:
+        gx = line.x / max(w - 1, 1) * 2.0 - 1.0
+        if len(gx) < 3 or float(np.ptp(gx)) < 1e-4:
+            continue
+        gy = line.middle_y * 2.0 - 1.0
+        yy = line.y
+        basis_lin = np.column_stack([np.ones_like(gx), gx])
+        q_orth, _ = np.linalg.qr(basis_lin)
+        hb = _horizontal_bases(gx)
+        hb_proj = hb - q_orth @ (q_orth.T @ hb)
+        yy_proj = yy - q_orth @ (q_orth.T @ yy)
+        scale_pts = 1.0 / max(1.0, len(gx) ** 0.5)
+        yb = np.array([1.0, gy, gy * gy])
+        x_i = np.einsum("kh,y->khy", hb_proj, yb).reshape(len(gx), n_params) * scale_pts
+        blocks.append(x_i)
+        rhss.append(yy_proj * scale_pts)
+        line_weights.append(max(0.2, float(line.width)))
+
+    if not blocks:
+        return None
+
+    total_w = max(1.0, float(sum(line_weights)))
+    r_left = 4e-4 if side == "right" else 2.5e-3
+    r_right = 4e-4 if side == "left" else 2.5e-3
+    reg_diag = (
+        np.array(
+            [
+                4e-4,
+                1.5e-3,
+                5e-3,
+                6e-4,
+                2.0e-3,
+                6e-3,
+                r_left,
+                r_left * 3.0,
+                r_left * 9.0,
+                r_right,
+                r_right * 3.0,
+                r_right * 9.0,
+            ],
+            dtype=np.float64,
+        )
+        * total_w
     )
-    weights = np.array([line.width for line in lines])
-    fit_quad = _fit_vertical_field(yy, quad_coeffs, weights, ridge=0.15)
 
-    # Only accept asymmetric cubic correction when enough lines genuinely exhibit
-    # non-zero cubic curl (i.e. degree-3 substantially beat degree-2).
-    cubic_active = np.abs(cubic_coeffs) > 1e-6
-    if int(np.sum(cubic_active & (weights >= 0.55))) >= 6:
-        cubic_weights = np.where(cubic_active & (weights >= 0.55), weights, 0.0)
-        fit_cubic = _fit_vertical_field(yy, cubic_coeffs, cubic_weights, ridge=1.2)
-    else:
-        fit_cubic = np.zeros(3)
+    weights = np.array(line_weights, dtype=np.float64)
+    theta = np.zeros(n_params, dtype=np.float64)
+    for _ in range(4):
+        gram = np.diag(reg_diag)
+        rhs = np.zeros(n_params, dtype=np.float64)
+        for x_i, y_i, wi in zip(blocks, rhss, weights):
+            gram += wi * (x_i.T @ x_i)
+            rhs += wi * (x_i.T @ y_i)
+        theta = np.linalg.solve(gram, rhs)
+        errors = np.array(
+            [float(np.median(np.abs(y_i - x_i @ theta))) for x_i, y_i in zip(blocks, rhss)]
+        )
+        scale = max(0.3, float(np.median(errors)) * 1.5)
+        weights = np.array(line_weights, dtype=np.float64) / np.maximum(
+            1.0, errors / (scale * 2.0)
+        )
 
-    gx = np.linspace(-1, 1, w)
-    gy = np.linspace(-1, 1, h)
-    vertical_quad = fit_quad[0] + fit_quad[1] * gy + fit_quad[2] * gy * gy
-    vertical_cubic = fit_cubic[0] + fit_cubic[1] * gy + fit_cubic[2] * gy * gy
-
-    dy = (
-        vertical_quad[:, None] * (gx[None, :] ** 2 - 1.0)
-        + vertical_cubic[:, None] * (gx[None, :] ** 3 - gx[None, :])
+    gh, gw = max(64, h // 8), max(48, w // 8)
+    gy_grid = np.linspace(-1.0, 1.0, gh)
+    gx_grid = np.linspace(-1.0, 1.0, gw)
+    hb_grid = _horizontal_bases(gx_grid)
+    theta_m = theta.reshape(n_h, n_y)
+    vertical = (
+        theta_m[:, 0:1]
+        + theta_m[:, 1:2] * gy_grid[None, :]
+        + theta_m[:, 2:3] * (gy_grid[None, :] ** 2)
     )
-    # Preserve all four frame edges, not a model's guessed inward crop.
-    edge_depth = max(h * 0.06, float(np.abs(dy).max()) * 4.5, 12)
+    dy_small = (hb_grid @ vertical).T.astype(np.float32)
+
+    # Smoothly preserve all four frame edges without a steep interior pincushion pinch.
     protected = max(2, round(min(h, w) * 0.0125))
-    distance = np.minimum(np.arange(h), np.arange(h)[::-1])
-    edge = np.clip((distance - protected) / edge_depth, 0, 1)
-    dy *= (edge * edge * (3 - 2 * edge))[:, None]
-    side_distance = np.minimum(np.arange(w), np.arange(w)[::-1])
-    side_taper = np.clip((side_distance - protected) / max(8, w * 0.025), 0, 1)
-    dy *= (side_taper * side_taper * (3 - 2 * side_taper))[None, :]
+    edge_depth = max(h * 0.04, 12.0)
+    dist_y = np.minimum(np.linspace(0.0, h - 1.0, gh), (h - 1.0) - np.linspace(0.0, h - 1.0, gh))
+    edge = np.clip((dist_y - protected) / edge_depth, 0.0, 1.0)
+    dy_small *= (edge * edge * (3.0 - 2.0 * edge))[:, None]
+
+    dist_x = np.minimum(np.linspace(0.0, w - 1.0, gw), (w - 1.0) - np.linspace(0.0, w - 1.0, gw))
+    side_taper = np.clip((dist_x - protected) / max(8.0, w * 0.02), 0.0, 1.0)
+    dy_small *= (side_taper * side_taper * (3.0 - 2.0 * side_taper))[None, :]
+
+    dy = cv2.resize(dy_small, (w, h), interpolation=cv2.INTER_LINEAR)
     if not np.isfinite(dy).all() or float(np.abs(dy).max()) > h * 0.035:
         return None
     return np.stack([np.zeros_like(dy), dy], axis=-1).astype(np.float32)

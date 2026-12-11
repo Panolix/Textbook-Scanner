@@ -106,6 +106,7 @@ strong { font-weight: 600; }
 }
 .brand strong { display: block; font-size: .92rem; font-weight: 600; }
 .brand small { display: block; color: #8894a4; font-size: .7rem; }
+.topbar nav { display: flex; align-items: center; gap: 16px; }
 .topbar nav a { color: #c6d0dc; font-size: .86rem; }
 
 main.container { padding: 26px 0 56px; }
@@ -217,7 +218,12 @@ main.container { padding: 26px 0 56px; }
 .project-row:last-child { padding-bottom: 2px; }
 .project-row:hover { text-decoration: none; }
 .project-row:hover strong { color: var(--accent); }
-.project-row > div:first-child { min-width: 0; }
+.project-row > .project-link-main {
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+}
+.project-row > .project-link-main:hover { text-decoration: none; }
 .project-row strong { display: block; }
 .project-row .small { margin-top: 2px; }
 .project-row-side { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
@@ -402,6 +408,16 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 }
 .btn:disabled { opacity: .45; cursor: wait; }
 .btn-block { width: 100%; }
+.btn-sm { height: 28px; padding: 0 10px; font-size: .76rem; }
+.btn-danger {
+  background: var(--bad-soft);
+  border-color: rgba(248, 113, 113, .38);
+  color: var(--bad);
+}
+.btn-danger:hover {
+  background: rgba(239, 68, 68, .22);
+  border-color: var(--bad);
+}
 
 /* ---------- Badges ---------- */
 
@@ -719,6 +735,19 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .backup-action { margin: 12px 0 8px; }
 .output-actions-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
 .output-actions-row .btn { flex: 1 1 130px; text-align: center; }
+.saved-copy-note { margin: 8px 0 0; overflow-wrap: anywhere; }
+.settings-page-card { max-width: 720px; }
+.settings-storage-note { margin-top: var(--s4); overflow-wrap: anywhere; }
+.danger-zone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  flex-wrap: wrap;
+  margin-top: var(--s5);
+  padding-top: var(--s5);
+  border-top: 1px solid var(--border);
+}
 .ocr-text-preview {
   margin: 8px 0 0;
   padding: 10px;

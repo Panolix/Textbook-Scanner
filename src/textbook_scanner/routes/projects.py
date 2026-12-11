@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from .shared import (
     page_shape,
     published_ocr_checks,
     redirect_project,
+    redirect_url,
     templates,
 )
 
@@ -60,8 +62,50 @@ def home(request: Request):
             "projects": projects,
             "checks": doctor_status(),
             "page_sizes": settings.PAGE_SIZES,
+            "default_output_dir": db.get_setting("default_output_dir", ""),
         },
     )
+
+
+@router.get("/settings", response_class=HTMLResponse)
+def app_settings_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "settings.html",
+        {
+            "default_output_dir": db.get_setting("default_output_dir", ""),
+            "projects_dir": str(settings.PROJECTS_DIR.resolve()),
+        },
+    )
+
+
+@router.post("/settings")
+def save_app_settings(default_output_dir: str = Form("")):
+    clean = default_output_dir.strip()
+    if clean:
+        target = Path(clean)
+        if not target.is_absolute():
+            return redirect_url(
+                "/settings",
+                "Output folder must be a full folder path (e.g. C:\\Users\\...\\Books)",
+                "error",
+            )
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return redirect_url(
+                "/settings",
+                f"Could not create output folder: {exc}",
+                "error",
+            )
+        clean = str(target.resolve())
+    db.set_setting("default_output_dir", clean)
+    message = (
+        f"Finished PDFs will be saved to {clean}"
+        if clean
+        else "Cleared default output folder; use Save PDF or project folders"
+    )
+    return redirect_url("/settings", message)
 
 
 @router.post("/projects")
@@ -153,6 +197,15 @@ def project_detail(request: Request, project_id: int):
         and comparison.get("comparison_key")
         == ocr_comparison_key(project, output_pages(project, pages))
     )
+    default_output_dir = db.get_setting("default_output_dir", "").strip()
+    pdf_filename = db.pdf_filename_for(project["title"])
+    raw_filename = db.safe_filename(project["title"], "_raw.pdf")
+    txt_filename = db.safe_filename(project["title"], ".txt")
+    exported_pdf_path = ""
+    if default_output_dir:
+        candidate_export = Path(default_output_dir) / pdf_filename
+        if candidate_export.is_file():
+            exported_pdf_path = str(candidate_export.resolve())
     return templates.TemplateResponse(
         request,
         "project.html",
@@ -164,6 +217,11 @@ def project_detail(request: Request, project_id: int):
             "max_page": max((p["page_no"] for p in pages), default=0),
             "page_sizes": settings.PAGE_SIZES,
             "out_dir": str(out_dir.resolve()),
+            "default_output_dir": default_output_dir,
+            "exported_pdf_path": exported_pdf_path,
+            "pdf_filename": pdf_filename,
+            "raw_filename": raw_filename,
+            "txt_filename": txt_filename,
             "pdf_exists": (out_dir / "book.pdf").exists(),
             "raw_exists": (out_dir / "book_raw.pdf").exists(),
             "txt_exists": (out_dir / "book.txt").exists(),
@@ -210,6 +268,8 @@ def project_detail(request: Request, project_id: int):
 def save_settings(
     project_id: int,
     ajax: bool = False,
+    title: str | None = Form(None),
+    author: str | None = Form(None),
     source_dir: str = Form(""),
     flatfield_page: str | None = Form(None),
     split_spreads: str = Form(""),
@@ -238,6 +298,13 @@ def save_settings(
         raise HTTPException(status_code=404, detail="Project not found")
     if db.has_active_job(project_id):
         return fail("Wait for the current job before changing settings", 409)
+    new_title = project["title"]
+    if title is not None:
+        cleaned_title = title.strip()
+        if not cleaned_title:
+            return fail("Book title cannot be empty")
+        new_title = cleaned_title
+    new_author = project["author"] if author is None else author.strip()
     page_size, width_mm, height_mm = page_shape(
         page_size, page_width_mm, page_height_mm
     )
@@ -266,6 +333,8 @@ def save_settings(
         printed = int(value) if value else None
     db.update_project(
         project_id,
+        title=new_title,
+        author=new_author,
         source_dir=source_dir.strip(),
         flatfield_page=flatfield_value,
         split_spreads=1 if split_spreads == "on" else 0,
@@ -429,14 +498,64 @@ def project_status(project_id: int):
     }
 
 
+@router.post("/projects/{project_id}/delete")
+@guarded_edit
+def delete_project_route(project_id: int):
+    project = db.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if db.has_active_job(project_id):
+        return redirect_project(
+            project_id,
+            "Wait for the current job to finish before deleting this book",
+            "error",
+        )
+    root = Path(project["root_dir"]).resolve()
+    projects_root = settings.PROJECTS_DIR.resolve()
+    if root.exists():
+        if root == projects_root or not root.is_relative_to(projects_root):
+            raise HTTPException(
+                status_code=400, detail="Refusing to delete a folder outside projects"
+            )
+        try:
+            shutil.rmtree(root)
+        except OSError as exc:
+            return redirect_project(
+                project_id,
+                f"Could not delete project folder (close any open file first): {exc}",
+                "error",
+            )
+    title = project["title"]
+    db.delete_project(project_id)
+    return redirect_url(
+        "/", f'Deleted "{title}". Original camera photos were kept untouched.'
+    )
+
+
 @router.get("/projects/{project_id}/output/{filename}")
-def output_file(project_id: int, filename: str):
+def output_file(project_id: int, filename: str, download: int = 0):
     project = db.get_project(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     root = Path(project["root_dir"]).resolve()
     out_dir = (root / "out").resolve()
-    path = (out_dir / filename).resolve()
+    pdf_filename = db.pdf_filename_for(project["title"])
+    raw_filename = db.safe_filename(project["title"], "_raw.pdf")
+    txt_filename = db.safe_filename(project["title"], ".txt")
+    alias_map = {
+        "book.pdf": ("book.pdf", pdf_filename),
+        pdf_filename: ("book.pdf", pdf_filename),
+        "book_raw.pdf": ("book_raw.pdf", raw_filename),
+        raw_filename: ("book_raw.pdf", raw_filename),
+        "book.txt": ("book.txt", txt_filename),
+        txt_filename: ("book.txt", txt_filename),
+    }
+    target_name, download_name = alias_map.get(filename, (filename, filename))
+    path = (out_dir / target_name).resolve()
     if not path.is_relative_to(out_dir) or not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(path)
+    return FileResponse(
+        path,
+        filename=download_name,
+        content_disposition_type="attachment" if download else "inline",
+    )

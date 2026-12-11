@@ -232,6 +232,50 @@ class SmartDewarpTests(unittest.TestCase):
         self.assertEqual(backends[0], None)
         self.assertTrue(all(b == "rapidocr" for b in backends[1:]))
 
+    def test_two_column_localized_spine_curl_does_not_pincushion_flat_column(self):
+        image = np.full((1400, 1000, 3), 245, np.uint8)
+        for index, y in enumerate(range(100, 1300, 28)):
+            cv2.putText(
+                image,
+                f"Spine column paragraph wording line {index:02d}",
+                (30, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.60,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                image,
+                f"Outer flat paragraph wording line {index:02d}",
+                (520, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.60,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+        h, w = image.shape[:2]
+        u = np.linspace(0.0, 1.0, w)
+        field = np.zeros((h, w, 2), np.float32)
+        # Localized binding fold along left gutter only; right half stays nearly flat.
+        spine_bump = u * ((1.0 - u) ** 3) * (64.0 / 27.0) * 18.0
+        field[..., 1] = -spine_bump[None, :]
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 80, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(image, field)
+
+        lines_before = text_lines(curved)
+        mesh = baseline_mesh(lines_before, curved.shape[:2], side="right")
+        self.assertIsNotNone(mesh)
+        self.assertTrue(mesh_is_safe(mesh))
+        dy = mesh[..., 1]
+        # Must not blow up flat outer column into a centered pincushion arch
+        self.assertLess(float(np.abs(dy[:, int(w * 0.65) :]).max()), 8.0)
+        result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE, side="right")
+        self.assertEqual(result.status, "accepted", result.metrics)
+        self.assertLess(curl_score(text_lines(result.image)), curl_score(lines_before) * 0.7)
+
 
 if __name__ == "__main__":
     unittest.main()

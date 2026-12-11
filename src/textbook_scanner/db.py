@@ -66,6 +66,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at TEXT,
     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -182,8 +187,18 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
     _ensure_columns(conn, "jobs", _V1_JOB_COLUMNS)
 
 
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+
+
 MIGRATIONS = {
     1: _migrate_v1,
+    2: _migrate_v2,
 }
 
 
@@ -203,6 +218,33 @@ def slugify(text: str) -> str:
     text = text.strip().lower()
     text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
     return text or "book"
+
+
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{idx}" for idx in range(1, 10)),
+        *(f"LPT{idx}" for idx in range(1, 10)),
+    }
+)
+
+
+def safe_filename(text: str, extension: str = ".pdf", fallback: str = "book") -> str:
+    """Turn a book title into a readable, Windows-safe filename."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", (text or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned or cleaned.upper() in _WINDOWS_RESERVED_NAMES:
+        cleaned = fallback
+    cleaned = cleaned[:120].rstrip(" .") or fallback
+    ext = extension if extension.startswith(".") else f".{extension}"
+    return f"{cleaned}{ext}"
+
+
+def pdf_filename_for(title: str) -> str:
+    return safe_filename(title, ".pdf")
 
 
 def create_project(
@@ -490,3 +532,34 @@ def has_active_job(project_id: int) -> bool:
             ).fetchone()
             is not None
         )
+
+
+def delete_project(project_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+
+def get_setting(key: str, default: str = "") -> str:
+    try:
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+            return str(row[0]) if row is not None else default
+    except sqlite3.OperationalError:
+        return default
+
+
+def set_setting(key: str, value: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO app_settings (key, value) VALUES (?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+            (key, value),
+        )
+
+
+def get_all_settings() -> dict[str, str]:
+    with connect() as conn:
+        rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}
