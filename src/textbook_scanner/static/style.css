@@ -717,6 +717,23 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .page-filter-end { margin-left: auto; }
 .page-card.is-excluded { opacity: .55; }
 .backup-action { margin: 12px 0 8px; }
+.output-actions-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
+.output-actions-row .btn { flex: 1 1 130px; text-align: center; }
+.ocr-text-preview {
+  margin: 8px 0 0;
+  padding: 10px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #0c1218;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: .78rem;
+  line-height: 1.45;
+  color: var(--text);
+  user-select: text;
+}
 .comparison-pages { margin: 12px 0 4px; }
 .comparison-table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: .78rem; }
 .comparison-table caption { text-align: start; color: var(--muted); margin-bottom: 8px; }

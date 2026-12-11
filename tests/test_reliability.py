@@ -421,6 +421,42 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(updated[0]["approved"], 1)
         self.assertEqual(updated[1]["approved"], 0)
 
+    def test_create_project_route_derives_title_and_hides_routine_flags(self):
+        response = self.client.post(
+            "/projects",
+            data={
+                "title": "",
+                "source_dir": str(self.camera),
+                "language": "de-DE",
+                "page_size": "auto",
+                "start_process": "1",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        new_id = int(response.headers["location"].split("?")[0].split("/")[-1])
+        project = db.get_project(new_id)
+        self.assertEqual(project["title"], self.camera.name)
+        from textbook_scanner.jobs import manager
+
+        manager.cancel_all()
+        manager.wait_idle(timeout=5.0)
+
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        pages = db.list_pages(self.pid)
+        db.update_page(
+            pages[0]["id"],
+            flags="split_spread,orientation_checked,leveled_lighting,low_edge_confidence",
+        )
+        grid = self.client.get(f"/projects/{self.pid}/pages").text
+        self.assertIn("low edge confidence", grid)
+        self.assertNotIn(">split spread<", grid)
+        self.assertNotIn(">orientation checked<", grid)
+
+        detail = self.client.get(f"/api/projects/{self.pid}/pages/1").json()
+        self.assertIn("ocr_text", detail)
+
 
 if __name__ == "__main__":
     unittest.main()

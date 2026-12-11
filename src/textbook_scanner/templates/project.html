@@ -134,12 +134,14 @@
               <input type="number" name="first_printed_page" min="1" max="999999" step="1" value="{{ project['first_printed_page'] or '' }}" aria-describedby="printed-page-hint">
               <span class="hint" id="printed-page-hint">Optional PDF navigation labels that follow imported pages when moved or excluded.</span>
             </label>
+            <div class="form-actions">
+              <button class="btn" type="submit" name="start_import" value="1">Save &amp; import images only</button>
+            </div>
           </div>
         </details>
 
         <div class="form-actions">
           <button class="btn" type="submit">Save settings</button>
-          <button class="btn btn-primary" type="submit" name="start_import" value="1">Save &amp; import images</button>
         </div>
       </form>
 
@@ -243,7 +245,7 @@
       </div>
 
       <details class="advanced">
-        <summary>Run a single step</summary>
+        <summary>Single-step tools</summary>
         <label class="check"><input id="force-process" type="checkbox"><span>Reprocess all pages (ignore cache)</span></label>
         <div class="job-actions">
           <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Preprocess only</button>
@@ -263,8 +265,12 @@
         {% endif %}
         <a class="output-primary" href="/projects/{{ project['id'] }}/output/book.pdf" target="_blank">
           <span class="output-title">book.pdf</span>
-          <span class="output-sub">The searchable book — this is the file you keep.</span>
+          <span class="output-sub">The searchable book — click to open.</span>
         </a>
+        <div class="output-actions-row">
+          <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open output folder</button>
+          <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+        </div>
         <details class="output-more">
           <summary>More files</summary>
           {% if txt_exists %}
@@ -280,10 +286,12 @@
         </details>
       {% else %}
         <p class="muted small">Press “Process book” and the finished PDF appears here.</p>
+        <div class="output-actions-row">
+          <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open output folder</button>
+          <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+        </div>
       {% endif %}
-      <p class="hint">Point DocFetcher at the <code>out</code> folder after the book is done.</p>
-      <a class="btn backup-action" href="/projects/{{ project['id'] }}/backup">Export backup</a>
-      <p class="hint">Portable ZIP: current pages, original captures, calibration, settings and outputs.</p>
+      <p class="hint">Backup ZIP keeps current pages, original captures, settings, and outputs.</p>
     </section>
 
     <details class="card environment-panel"{% if comparison %} open{% endif %}>

@@ -104,6 +104,13 @@
     });
     document.getElementById('expected-phrases').value = data.expected_phrases.join('\n');
     document.getElementById('page-curl').value = data.curl;
+    const ocrTextBox = document.getElementById('preview-ocr-text');
+    const ocrPanel = document.getElementById('ocr-text-panel');
+    if (ocrTextBox && ocrPanel) {
+      const txt = (data.ocr_text || '').trim();
+      ocrTextBox.textContent = txt || 'No searchable text extracted yet for this page.';
+      ocrPanel.classList.toggle('hidden', data.excluded);
+    }
     document.getElementById('split-controls').classList.toggle('hidden', data.side === 'single');
     document.querySelector('[data-review-edit="exclude"]').textContent = data.excluded ? 'Include in PDF' : 'Exclude from PDF';
     sourceSelect.querySelector('[value="before"]').disabled = !data.images.before;
@@ -407,9 +414,29 @@
     if (window.pywebview?.api?.choose_directory) {
       document.querySelectorAll('[data-folder-picker]').forEach(button => button.classList.remove('hidden'));
     }
+    if (window.pywebview?.api?.open_folder) {
+      document.querySelectorAll('[data-open-folder]').forEach(button => button.classList.remove('hidden'));
+    }
   }
   window.addEventListener('pywebviewready', nativePickerReady);
   nativePickerReady();
+  const newSourceDir = document.getElementById('new-source-dir');
+  const newTitle = document.getElementById('new-title');
+  if (newSourceDir && newTitle) {
+    let manualTitle = Boolean(newTitle.value.trim());
+    newTitle.addEventListener('input', () => { manualTitle = Boolean(newTitle.value.trim()); });
+    const syncFolderTitle = () => {
+      if (manualTitle) return;
+      const parts = newSourceDir.value.trim().replace(/[\\/]+$/, '').split(/[\\/]/);
+      const leaf = parts[parts.length - 1] || '';
+      if (leaf) newTitle.value = leaf;
+    };
+    newSourceDir.addEventListener('change', syncFolderTitle);
+    newSourceDir.addEventListener('input', syncFolderTitle);
+  }
+  document.querySelectorAll('[data-open-folder]').forEach(button => button.addEventListener('click', () => {
+    window.pywebview?.api?.open_folder?.(button.dataset.openFolder);
+  }));
   document.querySelectorAll('[data-folder-picker]').forEach(button => button.addEventListener('click', async () => {
     if (busy || !window.pywebview?.api?.choose_directory) return;
     button.disabled = true;

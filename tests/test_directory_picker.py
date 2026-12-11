@@ -1,6 +1,9 @@
 import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from textbook_scanner import settings
 from textbook_scanner.desktop_bridge import DesktopAPI
 
 
@@ -21,4 +24,22 @@ class DirectoryPickerTests(unittest.TestCase):
         api = DesktopAPI("http://127.0.0.1:8141", window)
         with self.assertRaises(RuntimeError):
             api.choose_directory()
+        with self.assertRaises(RuntimeError):
+            api.open_folder("C:\\Windows")
         window.create_file_dialog.assert_not_called()
+
+    def test_open_folder_only_allows_directories_inside_projects_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            out = projects / "book-1" / "out"
+            outside = root / "other"
+            out.mkdir(parents=True)
+            outside.mkdir(parents=True)
+            window = Mock()
+            window.get_current_url.return_value = "http://127.0.0.1:8141/projects/1"
+            api = DesktopAPI("http://127.0.0.1:8141", window)
+            with patch.object(settings, "PROJECTS_DIR", projects):
+                self.assertFalse(api.open_folder(str(outside)))
+                with patch("textbook_scanner.desktop_bridge.os.startfile", create=True):
+                    self.assertTrue(api.open_folder(str(out)))

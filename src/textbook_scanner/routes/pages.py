@@ -8,12 +8,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pypdf import PdfReader
 
 from .. import db
 from ..jobs import ProjectBusy, manager
 from ..pipeline.calibration import geometry_path
 from ..pipeline.import_images import load_rgb
-from ..provenance import dewarp_paths, parse_json, read_json
+from ..provenance import dewarp_paths, output_pages, parse_json, read_json
 from .shared import PageEdit, _save_manifest, published_ocr_checks, templates
 
 router = APIRouter()
@@ -51,6 +52,21 @@ def page_metadata(project_id: int, page_no: int):
     phrases = parse_json(page["expected_phrases"], [])
     if not isinstance(phrases, list):
         phrases = []
+    ocr_text = ""
+    pdf_path = root / "out" / "book.pdf"
+    if not page["excluded"] and project["status"] == "done" and pdf_path.is_file():
+        included = output_pages(project, db.list_pages(project_id))
+        idx = next(
+            (i for i, item in enumerate(included) if item["page_no"] == page_no),
+            None,
+        )
+        if idx is not None:
+            try:
+                reader = PdfReader(pdf_path)
+                if idx < len(reader.pages):
+                    ocr_text = (reader.pages[idx].extract_text() or "").strip()[:16000]
+            except Exception:  # noqa: BLE001
+                ocr_text = ""
     return {
         "page_no": page_no,
         "name": page["source_name"],
@@ -63,6 +79,7 @@ def page_metadata(project_id: int, page_no: int):
         "expected_phrases": phrases,
         "curl": page["curl_override"],
         "ocr_check": published_ocr_checks(project).get(page_no, {}),
+        "ocr_text": ocr_text,
         "side": page["side"],
         "dewarp": report,
         "images": {

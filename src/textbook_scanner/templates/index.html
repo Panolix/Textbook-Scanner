@@ -52,21 +52,23 @@
         <h2>New book</h2>
       </div>
       <form method="post" action="/projects" class="settings-form">
-        <label class="field">
-          <span class="field-label">Title</span>
-          <input name="title" required placeholder="e.g. Geschichte 9 – Weimarer Republik">
-        </label>
-        <label class="field">
-          <span class="field-label">Author / publisher</span>
-          <input name="author" placeholder="e.g. Klett">
-        </label>
         <div class="field">
           <label class="field-label" for="new-source-dir">Source folder</label>
           <div class="folder-field">
             <input id="new-source-dir" name="source_dir" placeholder="D:\Fotos\Weimarer-Republik">
             <button type="button" class="btn hidden" data-folder-picker="new-source-dir">Choose folder…</button>
           </div>
-          <span class="hint">The folder with camera JPEGs. Originals are archived untouched.</span>
+          <span class="hint">Pick your camera JPEG folder; originals stay untouched.</span>
+        </div>
+        <div class="field-grid field-grid-2">
+          <label class="field">
+            <span class="field-label">Title</span>
+            <input id="new-title" name="title" placeholder="Auto-filled from folder or type title">
+          </label>
+          <label class="field">
+            <span class="field-label">Author / publisher</span>
+            <input name="author" placeholder="Optional, e.g. Klett">
+          </label>
         </div>
         <div class="field-grid field-grid-2">
           <label class="field">
@@ -90,7 +92,10 @@
           <input type="checkbox" name="split_spreads">
           <span>Split double-page spreads (two book pages per photo)</span>
         </label>
-        <button class="btn btn-primary btn-block" type="submit">Create book</button>
+        <div class="form-actions">
+          <button class="btn" type="submit">Create book</button>
+          <button class="btn btn-primary" type="submit" name="start_process" value="1">Create &amp; process</button>
+        </div>
       </form>
     </section>
 

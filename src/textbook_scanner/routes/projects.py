@@ -66,23 +66,27 @@ def home(request: Request):
 
 @router.post("/projects")
 def create_project_route(
-    title: str = Form(...),
+    title: str = Form(""),
     author: str = Form(""),
     source_dir: str = Form(""),
     language: str = Form("de-DE"),
     page_size: str = Form("auto"),
     split_spreads: str = Form(""),
+    start_process: str = Form(""),
 ):
+    clean_dir = source_dir.strip()
     title = title.strip()
+    if not title and clean_dir:
+        title = Path(clean_dir).name or clean_dir
     if not title:
-        raise HTTPException(status_code=400, detail="Title is required")
+        raise HTTPException(status_code=400, detail="Title or source folder is required")
     page_size = (
         page_size if page_size in settings.PAGE_SIZES or page_size == "auto" else "a4"
     )
     project_id = db.create_project(
         title=title,
         author=author,
-        source_dir=source_dir,
+        source_dir=clean_dir,
         language=language,
         page_size=page_size,
     )
@@ -92,6 +96,11 @@ def create_project_route(
         split_spreads=1 if split_spreads == "on" else 0,
         ocr_language=ocr_language,
     )
+    if start_process == "1" and clean_dir:
+        main_mod = sys.modules.get("textbook_scanner.main")
+        process_fn = getattr(main_mod, "JOBS", {}).get("process") if main_mod else None
+        if process_fn is not None:
+            manager.start(project_id, "process", process_fn)
     return redirect_project(project_id, "Project created")
 
 
@@ -154,6 +163,7 @@ def project_detail(request: Request, project_id: int):
             "checks": doctor_status(),
             "max_page": max((p["page_no"] for p in pages), default=0),
             "page_sizes": settings.PAGE_SIZES,
+            "out_dir": str(out_dir.resolve()),
             "pdf_exists": (out_dir / "book.pdf").exists(),
             "raw_exists": (out_dir / "book_raw.pdf").exists(),
             "txt_exists": (out_dir / "book.txt").exists(),
