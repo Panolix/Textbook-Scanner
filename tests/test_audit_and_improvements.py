@@ -298,6 +298,8 @@ class ImprovementTests(unittest.TestCase):
         with patch.dict(os.environ, {"TEXTBOOK_SCANNER_FORCE_CPU": "1"}):
             params_cpu = sample.rapidocr_params(fake_rapidocr)
         self.assertEqual(params_cpu["Det.box_thresh"], 0.3)
+        self.assertEqual(params_cpu["Det.model_type"], "small")
+        self.assertIn(params_cpu["Rec.model_type"], ("medium", "small"))
 
     def test_doclayout_reading_order_overlap_split_and_gutter_cleanup(self):
         # Antisymmetric ROOR: roor[i, j] > 0 means i precedes j

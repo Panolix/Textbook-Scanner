@@ -150,7 +150,7 @@ def ocr_document(
     """Run OCR in an owned child process so cancellation cannot damage published output."""
     env = settings.tesseract_env()
     if engine == "rapidocr":
-        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx"):
+        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_medium.onnx"):
             ensure_file("rapidocr", name, getattr(ctx, "check_cancelled", None))
     if not (settings.LAYOUT_DIR / "PP-DocLayoutV4.onnx").is_file():
         try:

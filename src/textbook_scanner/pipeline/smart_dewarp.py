@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from .. import gpu, settings
+from ..models import bundled_rapidocr_rec_type
 
 ANALYSIS_LONG_EDGE = 1600
 
@@ -307,11 +308,7 @@ _RAPID_GUARD_ENGINE = None
 
 
 def _rapid_models_available() -> bool:
-    directory = settings.RAPIDOCR_DIR
-    return all(
-        (directory / name).is_file()
-        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
-    )
+    return bundled_rapidocr_rec_type(settings.RAPIDOCR_DIR) is not None
 
 
 def _rapid_readability(image: np.ndarray) -> Readability | None:
@@ -320,6 +317,7 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
     if not _rapid_models_available():
         return None  # The guard must not initiate model downloads.
     directory = settings.RAPIDOCR_DIR
+    rec_type = bundled_rapidocr_rec_type(directory) or "medium"
     try:
         import rapidocr
 
@@ -333,6 +331,7 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
                 or key[0] != directory
                 or long_edge > key[1]
                 or key[2] != providers
+                or (len(key) > 3 and key[3] != rec_type)
             ):
                 next_max = max(4096, long_edge)
                 params = {
@@ -344,12 +343,12 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
                     "Det.model_type": rapidocr.ModelType("small"),
                     "Det.box_thresh": 0.3,
                     "Rec.ocr_version": rapidocr.OCRVersion("PP-OCRv6"),
-                    "Rec.model_type": rapidocr.ModelType("small"),
+                    "Rec.model_type": rapidocr.ModelType(rec_type),
                     "Rec.lang_type": rapidocr.LangRec("ch"),
                     **gpu.rapidocr_provider_params(),
                 }
                 _RAPID_GUARD_ENGINE = rapidocr.RapidOCR(params=params)
-                _RAPID_GUARD_KEY = (directory, next_max, providers)
+                _RAPID_GUARD_KEY = (directory, next_max, providers, rec_type)
             result = _RAPID_GUARD_ENGINE(image)
         texts = result.txts if result.txts is not None else []
         scores = result.scores if result.scores is not None else []

@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from .. import gpu, settings
+from ..models import bundled_rapidocr_rec_type
 
 _RAPID_ORIENT_LOCK = gpu.execution_lock()
 _RAPID_ORIENT_KEY: tuple | None = None
@@ -38,20 +39,17 @@ def _rotate(image: np.ndarray, angle: int) -> np.ndarray:
 
 
 def _rapidocr_available() -> bool:
-    directory = settings.RAPIDOCR_DIR
-    return all(
-        (directory / name).is_file()
-        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
-    )
+    return bundled_rapidocr_rec_type(settings.RAPIDOCR_DIR) is not None
 
 
 def _get_rapid_orient_engine():
     global _RAPID_ORIENT_KEY, _RAPID_ORIENT_ENGINE
-    if not _rapidocr_available():
-        return None
     directory = settings.RAPIDOCR_DIR
+    rec_type = bundled_rapidocr_rec_type(directory)
+    if rec_type is None:
+        return None
     providers = tuple(gpu.onnx_providers())
-    key = (directory, providers)
+    key = (directory, providers, rec_type)
     try:
         import rapidocr
 
@@ -66,7 +64,7 @@ def _get_rapid_orient_engine():
                     "Det.model_type": rapidocr.ModelType("small"),
                     "Det.box_thresh": 0.3,
                     "Rec.ocr_version": rapidocr.OCRVersion("PP-OCRv6"),
-                    "Rec.model_type": rapidocr.ModelType("small"),
+                    "Rec.model_type": rapidocr.ModelType(rec_type),
                     "Rec.lang_type": rapidocr.LangRec("ch"),
                     **gpu.rapidocr_provider_params(),
                 }

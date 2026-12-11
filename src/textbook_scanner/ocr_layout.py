@@ -21,6 +21,7 @@ from ocrmypdf.hocrtransform import BoundingBox, HocrParser, OcrClass, OcrElement
 from PIL import Image
 
 from . import gpu
+from .models import bundled_rapidocr_rec_type
 from .pipeline import doclayout
 
 
@@ -1009,6 +1010,11 @@ def _configure_rapidocr_gpu() -> None:
         # Default PP-OCRv6 Det.box_thresh (0.5) drops curled/low-contrast
         # margin/prose lines near textbook spines; 0.3 recovers them cleanly.
         params["Det.box_thresh"] = 0.3
+        if getattr(self.rec, "ocr_version", "") == "PP-OCRv6":
+            rec_tier = bundled_rapidocr_rec_type() or "medium"
+            params["Det.ocr_version"] = rapidocr.OCRVersion("PP-OCRv6")
+            params["Det.model_type"] = rapidocr.ModelType("small")
+            params["Rec.model_type"] = rapidocr.ModelType(rec_tier)
         if gpu.is_gpu_onnx_active():
             params.pop("EngineConfig.onnxruntime.intra_op_num_threads", None)
             params.pop("EngineConfig.onnxruntime.inter_op_num_threads", None)

@@ -43,6 +43,18 @@ def verify(path: Path, expected: str) -> bool:
     return True
 
 
+def bundled_rapidocr_rec_type(directory: Path | None = None) -> str | None:
+    """Return available bundled PP-OCRv6 rec tier ('medium' preferred, else 'small')."""
+    root = directory or settings.RAPIDOCR_DIR
+    if not (root / "PP-OCRv6_det_small.onnx").is_file():
+        return None
+    if (root / "PP-OCRv6_rec_medium.onnx").is_file():
+        return "medium"
+    if (root / "PP-OCRv6_rec_small.onnx").is_file():
+        return "small"
+    return None
+
+
 def status() -> list[dict]:
     return [
         {
