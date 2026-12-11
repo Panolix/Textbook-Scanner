@@ -629,6 +629,75 @@ class ImprovementTests(unittest.TestCase):
                 # Original camera photos must still exist
                 self.assertTrue((cam / "01.jpg").is_file())
 
+    def test_supersampled_dewarp_order_and_restore_text_crispness(self):
+        from textbook_scanner.pipeline.preprocess import preprocess_project, restore_text_crispness
+        from textbook_scanner.pipeline.smart_dewarp import SmartDewarpResult
+
+        # Restore clarity sharpens text edges while preserving smooth low-variance regions
+        canvas = np.full((1200, 1000, 3), 238, np.uint8)
+        rng = np.random.default_rng(3)
+        canvas[50:300, 50:450] = np.clip(
+            canvas[50:300, 50:450].astype(np.int16) + rng.integers(-1, 2, (250, 400, 3)),
+            0,
+            255,
+        ).astype(np.uint8)
+        cv2.putText(canvas, "Scharfe Typografie", (120, 620), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (25, 25, 25), 3, cv2.LINE_AA)
+        canvas = cv2.GaussianBlur(canvas, (0, 0), sigmaX=0.9, sigmaY=0.9)
+        sharpened = restore_text_crispness(canvas, amount=0.22, sigma=0.55)
+        self.assertGreater(
+            float(cv2.Laplacian(sharpened[520:700, 80:900], cv2.CV_64F).var()),
+            float(cv2.Laplacian(canvas[520:700, 80:900], cv2.CV_64F).var()),
+        )
+        # Smooth low-amplitude grain must stay unamplified
+        self.assertAlmostEqual(
+            float(sharpened[60:290, 60:440].std()),
+            float(canvas[60:290, 60:440].std()),
+            delta=0.2,
+        )
+
+        # Smart dewarp receives full source resolution BEFORE fit_to_page downsamples to 300 DPI
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Supersample Test", "", str(cam), page_size="a4")
+                db.update_project(pid, dpi=300, auto_rotate=0, smart_crop=1, smart_dewarp=1, level_lighting=0)
+                scene = np.full((4600, 3400, 3), (120, 140, 160), np.uint8)
+                cv2.rectangle(scene, (200, 200), (3200, 4400), (242, 242, 240), -1)
+                Image.fromarray(cv2.cvtColor(scene, cv2.COLOR_BGR2RGB)).save(cam / "01.jpg")
+
+                seen_shapes = []
+
+                def fake_dewarp(img, *_args, **_kw):
+                    seen_shapes.append(img.shape[:2])
+                    return SmartDewarpResult(img.copy(), "accepted", "test_ok", {})
+
+                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None, cache=False)
+                import_images(pid, ctx)
+                imported = db.list_pages(pid)[0]
+                with patch("textbook_scanner.pipeline.preprocess.smart_dewarp_page", side_effect=fake_dewarp):
+                    preprocess_project(pid, ctx)
+
+                self.assertEqual(seen_shapes, [(imported["height"], imported["width"])])
+                self.assertGreater(seen_shapes[0][0], 3508)
+                updated = db.list_pages(pid)[0]
+                self.assertEqual((updated["width"], updated["height"]), (2480, 3508))
+                self.assertIn("clarity_restored", updated["flags"])
+                before = Path(updated["work_path"]).with_name(Path(updated["work_path"]).stem + "_before_dewarp.jpg")
+                self.assertTrue(before.is_file())
+                with Image.open(before) as bim:
+                    self.assertEqual(bim.size, (2480, 3508))
+
 
 if __name__ == "__main__":
     unittest.main()

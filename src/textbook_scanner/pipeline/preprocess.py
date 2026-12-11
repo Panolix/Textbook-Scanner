@@ -292,6 +292,25 @@ def fit_to_page(
     return image, dpi_meta
 
 
+def restore_text_crispness(
+    image: np.ndarray, *, amount: float = 0.22, sigma: float = 0.55
+) -> np.ndarray:
+    """Recover subtle post-warp/downscale typography clarity on luminance edges only.
+
+    Uses soft-cored Y-channel unsharp masking so smooth paper backgrounds,
+    subtle gradients, and color chroma stay free of amplification noise.
+    """
+    if min(image.shape[:2]) < 1000 or amount <= 0.0:
+        return image
+    ycrcb = cv2.cvtColor(image, cv2.COLOR_BGR2YCrCb)
+    y = ycrcb[..., 0].astype(np.float32)
+    blurred = cv2.GaussianBlur(y, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    detail = y - blurred
+    mask = np.clip((np.abs(detail) - 2.5) / 8.0, 0.0, 1.0)
+    ycrcb[..., 0] = np.clip(y + detail * (amount * mask), 0, 255).astype(np.uint8)
+    return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
+
+
 def save_jpeg(image: np.ndarray, path: Path, dpi: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
@@ -533,13 +552,6 @@ def _preprocess_one_page(
         if page["rotation_override"]:
             image = apply_rotation(image, page["rotation_override"])
             flags.append(f"manual_rotation:{page['rotation_override']}")
-        image, dpi_meta = fit_to_page(
-            image,
-            project["page_size"],
-            int(project["dpi"]),
-            project["page_width_mm"],
-            project["page_height_mm"],
-        )
         side = page["side"] if "side" in page.keys() and page["side"] else "single"
         if project["level_lighting"] and "flatfield" not in flags:
             image = level_page_lighting(image, side=side)
@@ -553,8 +565,10 @@ def _preprocess_one_page(
             "metrics": {},
         }
         use_curl = curl_enabled(project, page)
+        before_dewarp_image = None
         if use_curl and ("page_rectified" in flags or "page_warped" in flags):
             try:
+                # Run curl correction before downsampling so remapping samples full camera detail.
                 correction = smart_dewarp_page(
                     image, project["ocr_language"] or "deu", None, side
                 )
@@ -564,8 +578,7 @@ def _preprocess_one_page(
                     "metrics": correction.metrics,
                 }
                 if correction.status == "accepted":
-                    save_jpeg(image, before_dewarp, dpi_meta)
-                    report["before_hash"] = file_hash(before_dewarp)
+                    before_dewarp_image = image
                     image = correction.image
                     flags.append("smart_dewarped")
                 elif correction.status == "review":
@@ -592,6 +605,36 @@ def _preprocess_one_page(
                 "reason": "page_geometry_uncertain",
                 "metrics": {},
             }
+        image, dpi_meta = fit_to_page(
+            image,
+            project["page_size"],
+            int(project["dpi"]),
+            project["page_width_mm"],
+            project["page_height_mm"],
+        )
+        was_resampled = (
+            "page_rectified" in flags
+            or "page_warped" in flags
+            or "smart_dewarped" in flags
+            or "dewarped" in flags
+            or any(f.startswith("deskewed:") for f in flags)
+        )
+        if was_resampled:
+            clarity_amount = 0.08 if "smart_dewarped" in flags else 0.22
+            image = restore_text_crispness(image, amount=clarity_amount)
+            flags.append("clarity_restored")
+        if before_dewarp_image is not None:
+            before_fitted, before_dpi = fit_to_page(
+                before_dewarp_image,
+                project["page_size"],
+                int(project["dpi"]),
+                project["page_width_mm"],
+                project["page_height_mm"],
+            )
+            if was_resampled:
+                before_fitted = restore_text_crispness(before_fitted, amount=0.22)
+            save_jpeg(before_fitted, before_dewarp, before_dpi)
+            report["before_hash"] = file_hash(before_dewarp)
         if "smart_dewarped" not in flags:
             before_dewarp.unlink(missing_ok=True)
         write_json(report_path, report)
