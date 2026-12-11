@@ -306,15 +306,20 @@ _RAPID_GUARD_KEY: tuple | None = None
 _RAPID_GUARD_ENGINE = None
 
 
+def _rapid_models_available() -> bool:
+    directory = settings.RAPIDOCR_DIR
+    return all(
+        (directory / name).is_file()
+        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
+    )
+
+
 def _rapid_readability(image: np.ndarray) -> Readability | None:
     """Use bundled offline OCR when an external Tesseract binary is unavailable."""
     global _RAPID_GUARD_KEY, _RAPID_GUARD_ENGINE
-    directory = settings.RAPIDOCR_DIR
-    if not all(
-        (directory / name).is_file()
-        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
-    ):
+    if not _rapid_models_available():
         return None  # The guard must not initiate model downloads.
+    directory = settings.RAPIDOCR_DIR
     try:
         import rapidocr
 
@@ -449,6 +454,10 @@ def readability_score(
         return _tesseract_readability(image, language)
     if backend == "rapidocr":
         return _rapid_readability(image)
+    if _rapid_models_available():
+        rapid = _rapid_readability(image)
+        if rapid is not None:
+            return rapid
     tesseract = settings.find_tesseract()
     if tesseract is None:
         return _rapid_readability(image)
@@ -482,6 +491,8 @@ def smart_dewarp_page(
     language: str = "deu",
     scorer: Callable[[np.ndarray, str], Readability | None] | None = None,
     side: str = "single",
+    *,
+    backend: str | None = None,
 ) -> SmartDewarpResult:
     """Try a smooth baseline warp; accept only regular, measurable, readable results."""
     sample = analysis_image(image)
@@ -529,7 +540,11 @@ def smart_dewarp_page(
             trials.append(trial)
             continue
         if before_readability is None:
-            before_readability = scorer(sample, language)
+            before_readability = (
+                readability_score(sample, language, backend=backend)
+                if scorer is readability_score
+                else scorer(sample, language)
+            )
         if before_readability is None:
             trial["rejected"] = "readability_guard_unavailable"
             trials.append(trial)
@@ -585,7 +600,7 @@ def smart_dewarp_page(
                 else scorer(corrected, language)
             )
             if native_after is None or not readability_not_worse(
-                native_before, native_after, min_retention=0.98
+                native_before, native_after, min_retention=0.95
             ):
                 native_trials.append(
                     {"strength": strength, "rejected": "full_resolution_readability"}

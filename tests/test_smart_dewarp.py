@@ -119,7 +119,7 @@ class SmartDewarpTests(unittest.TestCase):
                 PROFILE
                 if native_calls == 1
                 else Readability(
-                    99, 1500, frozenset(f"word{index}" for index in range(97)), "test"
+                    99, 1500, frozenset(f"word{index}" for index in range(90)), "test"
                 )
             )
 

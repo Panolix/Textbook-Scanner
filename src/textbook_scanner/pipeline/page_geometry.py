@@ -6,7 +6,14 @@ import cv2
 import numpy as np
 
 from .. import settings
-from .spread import page_aspect, quad_aspect
+from .spread import (
+    _contour_to_quad,
+    _quad_angles_ok,
+    _scaled_view,
+    grabcut_book_mask,
+    page_aspect,
+    quad_aspect,
+)
 
 
 def order_points(points: np.ndarray) -> np.ndarray:
@@ -44,7 +51,18 @@ def find_page_quad(image: np.ndarray) -> np.ndarray | None:
             continue
         if min(np.linalg.norm(quad[(i + 1) % 4] - quad[i]) for i in range(4)) < 50:
             continue
+        if not _quad_angles_ok(quad, min_deg=76.0, max_deg=104.0):
+            continue
         return quad
+    # Fallback for dark covers or pages on light-colored wood/table surfaces.
+    small, scale = _scaled_view(image, 1200)
+    gc = grabcut_book_mask(small, min_area_ratio=0.18)
+    if gc is not None:
+        quad_s = _contour_to_quad(gc[2], gc[0], gc[1])
+        if quad_s is not None:
+            quad = (quad_s / scale).astype("float32")
+            if min(np.linalg.norm(quad[(i + 1) % 4] - quad[i]) for i in range(4)) >= 50:
+                return quad
     return None
 
 

@@ -14,37 +14,312 @@ import numpy as np
 from .. import settings
 
 
-def _bright_mask(
+def _scaled_view(image: np.ndarray, target_long: int = 1200) -> tuple[np.ndarray, float]:
+    h, w = image.shape[:2]
+    scale = min(1.0, float(target_long) / max(1, h, w))
+    if scale >= 0.999:
+        return image, 1.0
+    small = cv2.resize(
+        image,
+        (max(1, round(w * scale)), max(1, round(h * scale))),
+        interpolation=cv2.INTER_AREA,
+    )
+    return small, scale
+
+
+def _foreground_mask_scaled(
     image: np.ndarray,
     min_area_ratio: float = 0.06,
-) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (9, 9), 0)
-    _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    kernel = np.ones((15, 15), np.uint8)
+) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray] | None:
+    """Segment white/tinted paper from dark cradles and colored/wood desks."""
+    h, w = image.shape[:2]
+    b, g, r = cv2.split(image)
+    min_ch = np.minimum(np.minimum(b, g), r).astype(np.float32)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    score = np.clip(0.70 * min_ch + 0.30 * gray, 0, 255).astype(np.float32)
+
+    # Check all four outer border strips so lamp-lit top/bottom wooden desk edges
+    # are detected alongside left/right table borders without affecting dark cradles.
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    sx = max(4, int(w * 0.03))
+    sy = max(4, int(h * 0.02))
+    strips = [
+        ("top", hsv[:sy, :], lab[:sy, :]),
+        ("bot", hsv[h - sy :, :], lab[h - sy :, :]),
+        ("left", hsv[:, :sx], lab[:, :sx]),
+        ("right", hsv[:, w - sx :], lab[:, w - sx :]),
+    ]
+    chromatic_strips = []
+    for _, shsv, slab in strips:
+        med_s = float(np.median(shsv[..., 1]))
+        med_v = float(np.median(shsv[..., 2]))
+        if med_s >= 42.0 and med_v >= 75.0:
+            chromatic_strips.append(np.median(slab.reshape(-1, 3), axis=0))
+
+    all_border_vals = np.concatenate(
+        [shsv[..., 2].ravel() for _, shsv, _ in strips]
+    )
+    overall_border_val = float(np.median(all_border_vals))
+    if len(chromatic_strips) >= 2 and overall_border_val >= 78.0:
+        # Match against each lit chromatic border strip individually so bright lamp
+        # hotspots on top/right wood are suppressed without affecting neutral white shadows.
+        min_edge_sat = min(float(np.median(shsv[..., 1])) for _, shsv, _ in strips if float(np.median(shsv[..., 1])) >= 42.0 and float(np.median(shsv[..., 2])) >= 75.0)
+        sat_floor = max(36.0, min_edge_sat * 0.52)
+        sat_mask = hsv[..., 1] >= sat_floor
+        is_desk = np.zeros((h, w), dtype=bool)
+        for edge_lab in chromatic_strips:
+            d_chroma = np.linalg.norm(lab[..., 1:3] - edge_lab[1:3], axis=2)
+            d_light = lab[..., 0] - edge_lab[0]
+            is_desk |= sat_mask & (d_chroma < 16.0) & (d_light < 22.0)
+        score[is_desk] = np.minimum(score[is_desk], 90.0)
+
+    blur = cv2.GaussianBlur(np.clip(score, 0, 255).astype(np.uint8), (9, 9), 0)
+    otsu_t, _ = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    threshold_val = float(otsu_t)
+    if len(chromatic_strips) >= 2 and overall_border_val >= 78.0:
+        center = blur[int(h * 0.15) : int(h * 0.85), int(w * 0.15) : int(w * 0.85)]
+        paper_peak = float(np.percentile(center, 85)) if center.size else float(otsu_t)
+        threshold_val = max(threshold_val, min(paper_peak * 0.68, 175.0))
+    _, mask = cv2.threshold(blur, threshold_val, 255, cv2.THRESH_BINARY)
+
+    ksize = max(9, int(round(min(h, w) * 0.014)) | 1)
+    kernel = np.ones((ksize, ksize), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
     best = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(best) < image.shape[0] * image.shape[1] * min_area_ratio:
+    if cv2.contourArea(best) < h * w * min_area_ratio:
         return None
-    x, y, w, h = cv2.boundingRect(best)
-    if w < 100 or h < 100:
+    x, y, bw, bh = cv2.boundingRect(best)
+    if bw < max(40, int(w * 0.08)) or bh < max(40, int(h * 0.08)):
         return None
     filled = np.zeros(mask.shape, np.uint8)
     cv2.drawContours(filled, [best], -1, 255, thickness=cv2.FILLED)
-    return filled, (x, y, w, h)
+    return filled, (x, y, bw, bh), best
+
+
+def grabcut_book_mask(
+    image: np.ndarray,
+    min_area_ratio: float = 0.10,
+) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray] | None:
+    """Segment a book or dark cover from a consistent outer desk/table background."""
+    h, w = image.shape[:2]
+    if min(h, w) < 60:
+        return None
+    scale = min(1.0, 360.0 / max(h, w))
+    small = (
+        cv2.resize(image, (max(32, round(w * scale)), max(32, round(h * scale))), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else image
+    )
+    sh, sw = small.shape[:2]
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    strip = max(4, int(sw * 0.05))
+    left_edge = lab[:, :strip].reshape(-1, 3)
+    right_edge = lab[:, sw - strip :].reshape(-1, 3)
+    left_med = np.median(left_edge, axis=0)
+    right_med = np.median(right_edge, axis=0)
+    if (
+        float(np.linalg.norm(left_med[1:] - right_med[1:])) > 20.0
+        and float(abs(left_med[0] - right_med[0])) > 35.0
+    ):
+        return None
+
+    t = np.linspace(0.0, 1.0, sw, dtype=np.float32)[None, :, None]
+    local_bg = left_med.reshape(1, 1, 3) * (1.0 - t) + right_med.reshape(1, 1, 3) * t
+    diff_vec = lab - local_bg
+    dist = np.sqrt(
+        (diff_vec[..., 0] * 0.45) ** 2 + diff_vec[..., 1] ** 2 + diff_vec[..., 2] ** 2
+    )
+    gc_mask = np.full((sh, sw), cv2.GC_PR_BGD, dtype=np.uint8)
+    margin_x = max(3, int(sw * 0.03))
+    margin_y = max(2, int(sh * 0.015))
+    top_med = np.median(lab[:margin_y, :].reshape(-1, 3), axis=0)
+    bot_med = np.median(lab[sh - margin_y :, :].reshape(-1, 3), axis=0)
+    side_chroma = (left_med[1:3] + right_med[1:3]) * 0.5
+    yy = np.arange(sh)[:, None]
+    xx = np.arange(sw)[None, :]
+    in_frame = (yy > sh * 0.03) & (yy < sh * 0.97) & (xx > sw * 0.05) & (xx < sw * 0.95)
+    gc_mask[in_frame & (dist >= 10.0)] = cv2.GC_PR_FGD
+    gc_mask[:, :margin_x] = cv2.GC_BGD
+    gc_mask[:, sw - margin_x :] = cv2.GC_BGD
+    if float(np.linalg.norm(top_med[1:3] - side_chroma)) <= 24.0:
+        gc_mask[:margin_y, :] = cv2.GC_BGD
+    if float(np.linalg.norm(bot_med[1:3] - side_chroma)) <= 24.0:
+        gc_mask[sh - margin_y :, :] = cv2.GC_BGD
+    gc_mask[
+        (dist >= 18.0)
+        & (yy > sh * 0.15)
+        & (yy < sh * 0.85)
+        & (xx > sw * 0.22)
+        & (xx < sw * 0.78)
+    ] = cv2.GC_FGD
+    if not np.any(gc_mask == cv2.GC_FGD):
+        return None
+    bgd = np.zeros((1, 65), np.float64)
+    fgd = np.zeros((1, 65), np.float64)
+    try:
+        cv2.grabCut(small, gc_mask, None, bgd, fgd, 3, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        return None
+    fg = ((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)).astype(np.uint8) * 255
+    fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8), iterations=2)
+    contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    best_sm = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(best_sm) < sh * sw * min_area_ratio:
+        return None
+    up = cv2.resize(fg, (w, h), interpolation=cv2.INTER_NEAREST)
+    up_contours, _ = cv2.findContours(up, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not up_contours:
+        return None
+    best = max(up_contours, key=cv2.contourArea)
+    x, y, bw, bh = cv2.boundingRect(best)
+    if bw < max(40, int(w * 0.08)) or bh < max(40, int(h * 0.08)):
+        return None
+    filled = np.zeros((h, w), np.uint8)
+    cv2.drawContours(filled, [best], -1, 255, thickness=cv2.FILLED)
+    return filled, (x, y, bw, bh), best
+
+
+def _bright_mask(
+    image: np.ndarray,
+    min_area_ratio: float = 0.06,
+) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
+    small, scale = _scaled_view(image, 1200)
+    found = _foreground_mask_scaled(small, min_area_ratio=min_area_ratio)
+    if found is None:
+        return None
+    filled_s, (sx, sy, sw, sh), _ = found
+    if scale >= 0.999:
+        if sw < 100 or sh < 100:
+            return None
+        return filled_s, (sx, sy, sw, sh)
+    h, w = image.shape[:2]
+    inv = 1.0 / scale
+    box = (
+        max(0, int(round(sx * inv))),
+        max(0, int(round(sy * inv))),
+        min(w, max(1, int(round(sw * inv)))),
+        min(h, max(1, int(round(sh * inv)))),
+    )
+    if box[2] < 100 or box[3] < 100:
+        return None
+    filled = cv2.resize(filled_s, (w, h), interpolation=cv2.INTER_NEAREST)
+    return filled, box
+
+
+def _trim_desk_box(small: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Conservatively trim uniform colored/wood desk margins around a full-bleed spread."""
+    sh, sw = small.shape[:2]
+    if min(sh, sw) < 120:
+        return None
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    sx, sy = max(3, int(sw * 0.015)), max(3, int(sh * 0.015))
+    max_x, max_y = int(sw * 0.14), int(sh * 0.14)
+    w_vec = np.array([0.45, 1.0, 1.0], np.float32)
+    out = [0, 0, sw, sh]
+    trimmed_sides = 0
+
+    def _edge_inward(patch: np.ndarray, strip_lab: np.ndarray, strip_hsv: np.ndarray, axis: int, reverse: bool) -> int | None:
+        if float(np.median(strip_hsv[..., 1])) < 35.0 or float(np.median(strip_hsv[..., 2])) < 70.0:
+            return None
+        if float(np.std(strip_lab[..., 1:3])) > 26.0:
+            return None
+        med = np.median(strip_lab.reshape(-1, 3), axis=0)
+        dist = np.sqrt((((patch - med) * w_vec) ** 2).sum(axis=2))
+        frac_fg = (dist > 14.0).mean(axis=axis)
+        if reverse:
+            frac_fg = frac_fg[::-1]
+        hits = np.flatnonzero(frac_fg > 0.65)
+        if hits.size == 0 or int(hits[0]) < 2:
+            return None
+        return max(0, int(hits[0]) - 2)
+
+    top_inset = _edge_inward(
+        lab[:max_y, int(sw * 0.15) : int(sw * 0.85)],
+        lab[:sy, int(sw * 0.10) : int(sw * 0.90)],
+        hsv[:sy, int(sw * 0.10) : int(sw * 0.90)],
+        axis=1,
+        reverse=False,
+    )
+    if top_inset is not None and top_inset > 0:
+        out[1] = top_inset
+        trimmed_sides += 1
+    bot_inset = _edge_inward(
+        lab[sh - max_y :, int(sw * 0.15) : int(sw * 0.85)],
+        lab[sh - sy :, int(sw * 0.10) : int(sw * 0.90)],
+        hsv[sh - sy :, int(sw * 0.10) : int(sw * 0.90)],
+        axis=1,
+        reverse=True,
+    )
+    if bot_inset is not None and bot_inset > 0:
+        out[3] = sh - bot_inset
+        trimmed_sides += 1
+    left_inset = _edge_inward(
+        lab[int(sh * 0.15) : int(sh * 0.85), :max_x],
+        lab[int(sh * 0.15) : int(sh * 0.85), :sx],
+        hsv[int(sh * 0.15) : int(sh * 0.85), :sx],
+        axis=0,
+        reverse=False,
+    )
+    if left_inset is not None and left_inset > 0:
+        out[0] = left_inset
+        trimmed_sides += 1
+    right_inset = _edge_inward(
+        lab[int(sh * 0.15) : int(sh * 0.85), sw - max_x :],
+        lab[int(sh * 0.15) : int(sh * 0.85), sw - sx :],
+        hsv[int(sh * 0.15) : int(sh * 0.85), sw - sx :],
+        axis=0,
+        reverse=True,
+    )
+    if right_inset is not None and right_inset > 0:
+        out[2] = sw - right_inset
+        trimmed_sides += 1
+
+    bw, bh = out[2] - out[0], out[3] - out[1]
+    if trimmed_sides >= 2 and bw >= sw * 0.72 and bh >= sh * 0.70:
+        return (out[0], out[1], bw, bh)
+    return None
 
 
 def bright_page_box(
     image: np.ndarray,
     min_area_ratio: float = 0.06,
 ) -> tuple[int, int, int, int] | None:
-    """Return (x, y, w, h) for the largest bright page region."""
-    found = _bright_mask(image, min_area_ratio)
-    return found[1] if found else None
+    """Return (x, y, w, h) for the largest book/page region."""
+    small, scale = _scaled_view(image, 1200)
+    sh, sw = small.shape[:2]
+    found = _foreground_mask_scaled(small, min_area_ratio=min_area_ratio)
+    box_s = found[1] if found else None
+    # On dark full-bleed spreads, brightness masks lose dark foreground art or hit the borders;
+    # prefer conservative uniform desk trimming over cropping half a picture away.
+    if box_s is None or (box_s[0] <= 2 and box_s[0] + box_s[2] >= sw - 2) or (
+        box_s[2] < sw * 0.78 or box_s[3] < sh * 0.72
+    ):
+        trimmed = _trim_desk_box(small)
+        if trimmed is not None:
+            box_s = trimmed
+        elif box_s is None or (box_s[0] <= 2 and box_s[0] + box_s[2] >= sw - 2):
+            gc = grabcut_book_mask(small, min_area_ratio=max(min_area_ratio, 0.10))
+            if gc is not None and gc[1][2] < sw * 0.96:
+                box_s = gc[1]
+    if box_s is None:
+        return None
+    h, w = image.shape[:2]
+    inv = 1.0 / scale
+    bx = max(0, int(round(box_s[0] * inv)))
+    by = max(0, int(round(box_s[1] * inv)))
+    bw = min(w - bx, max(1, int(round(box_s[2] * inv))))
+    bh = min(h - by, max(1, int(round(box_s[3] * inv))))
+    if bw < 100 or bh < 100:
+        return None
+    return (bx, by, bw, bh)
 
 
 def crop_box(
@@ -212,6 +487,45 @@ def _white_offset(
     return float(np.median(offsets))
 
 
+def _fit_outer_line(
+    coords_axis: np.ndarray, outer_vals: np.ndarray, side: str
+) -> np.ndarray:
+    """Fit a boundary line biased toward the physical outer paper edge so dark edge art cannot pull it inward."""
+    if len(coords_axis) < 20:
+        raise ValueError("page edge too short to fit")
+    bands = np.array_split(np.argsort(coords_axis), 8)
+    pct = 15 if side in ("left", "top") else 85
+    tol = max(6.0, float(np.ptp(outer_vals)) * 0.05 + 6.0)
+    band_targets = [float(np.percentile(outer_vals[idx], pct)) for idx in bands]
+    env = float(np.percentile(band_targets, 25 if side in ("left", "top") else 75))
+    notch_tol = max(14.0, float(np.ptp(coords_axis)) * 0.03)
+    kept = []
+    for idx, target in zip(bands, band_targets):
+        # Drop bands where interior dark art nibbled a deep notch into the paper mask.
+        if side in ("left", "top"):
+            if target > env + notch_tol:
+                continue
+        elif target < env - notch_tol:
+            continue
+        vals = outer_vals[idx]
+        kept.append(idx[np.abs(vals - target) <= tol])
+    if len(kept) >= 3:
+        sel = np.concatenate(kept)
+    else:
+        kept_all = [
+            idx[np.abs(outer_vals[idx] - target) <= tol]
+            for idx, target in zip(bands, band_targets)
+        ]
+        sel = np.concatenate(kept_all)
+    if len(sel) < 20:
+        sel = np.arange(len(coords_axis))
+    if side in ("left", "right"):
+        points = np.stack([outer_vals[sel], coords_axis[sel]], axis=1)
+    else:
+        points = np.stack([coords_axis[sel], outer_vals[sel]], axis=1)
+    return _fit_line(points)
+
+
 def _half_quad(
     profiles: dict,
     image: np.ndarray,
@@ -222,18 +536,18 @@ def _half_quad(
     cols, rows = profiles["cols"], profiles["rows"]
     gutter, top_fold, bottom_fold = fold
     xa, xb = (0.0, gutter) if side == "left" else (gutter, float(w))
-    inset = 0.12
+    inset = 0.10
     span = xb - xa
     cx = cols[(cols >= xa + span * inset) & (cols <= xb - span * inset)]
     ry = rows[(rows >= h * inset) & (rows <= h * (1 - inset))]
-    if len(cx) < 50 or len(ry) < 50:
+    if len(cx) < 35 or len(ry) < 35:
         raise ValueError("page edge too short to fit")
 
-    top_line = _fit_line(np.stack([cx, profiles["top"][cx]], axis=1))
-    bottom_line = _fit_line(np.stack([cx, profiles["bottom"][cx]], axis=1))
+    top_line = _fit_outer_line(cx, profiles["top"][cx], "top")
+    bottom_line = _fit_outer_line(cx, profiles["bottom"][cx], "bottom")
 
     bright_outer = profiles["left"] if side == "left" else profiles["right"]
-    outer_line = _fit_line(np.stack([bright_outer[ry], ry], axis=1))
+    outer_line = _fit_outer_line(ry, bright_outer[ry], side)
     offset = _white_offset(image, profiles, side, fold)
     if offset is not None and 0 < offset <= span * 0.08:
         a, b, c = outer_line
@@ -274,28 +588,30 @@ def _quad_ok(quad: np.ndarray, image: np.ndarray, min_area_ratio: float) -> bool
     h, w = image.shape[:2]
     if not np.isfinite(quad).all():
         return False
-    if quad[:, 0].min() < -0.01 * w or quad[:, 0].max() > 1.01 * w:
+    if quad[:, 0].min() < -0.03 * w or quad[:, 0].max() > 1.03 * w:
         return False
-    if quad[:, 1].min() < -0.01 * h or quad[:, 1].max() > 1.01 * h:
+    if quad[:, 1].min() < -0.03 * h or quad[:, 1].max() > 1.03 * h:
         return False
-    if not cv2.isContourConvex(quad.astype(np.float32)):
+    if not _quad_angles_ok(quad, min_deg=78.0, max_deg=102.0):
         return False
     if cv2.contourArea(quad.astype(np.float32)) < h * w * min_area_ratio:
         return False
-    width = (np.linalg.norm(quad[1] - quad[0]) + np.linalg.norm(quad[2] - quad[3])) / 2
-    height = (np.linalg.norm(quad[3] - quad[0]) + np.linalg.norm(quad[2] - quad[1])) / 2
+    top_w = float(np.linalg.norm(quad[1] - quad[0]))
+    bot_w = float(np.linalg.norm(quad[2] - quad[3]))
+    left_h = float(np.linalg.norm(quad[3] - quad[0]))
+    right_h = float(np.linalg.norm(quad[2] - quad[1]))
+    if min(top_w, bot_w) / max(1e-6, top_w, bot_w) < 0.86:
+        return False
+    if min(left_h, right_h) / max(1e-6, left_h, right_h) < 0.84:
+        return False
+    width = (top_w + bot_w) * 0.5
+    height = (left_h + right_h) * 0.5
     return width > 50 and 0.9 <= height / width <= 2.2
 
 
-def spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
-    """Return [left, right] page quadrilaterals, or None if unsure.
-
-    Corners are ordered top-left, top-right, bottom-right, bottom-left.
-    """
-    found = _bright_mask(image)
-    if found is None:
-        return None
-    mask, box = found
+def _quads_from_mask(
+    image: np.ndarray, mask: np.ndarray, box: tuple[int, int, int, int]
+) -> list[np.ndarray] | None:
     profiles = _profiles(mask, box)
     try:
         fold = _gutter(image, profiles)
@@ -306,7 +622,324 @@ def spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
         return None
     if not all(_quad_ok(quad, image, 0.10) for quad in quads):
         return None
+    lq, rq = quads
+    lw = (float(np.linalg.norm(lq[1] - lq[0])) + float(np.linalg.norm(lq[2] - lq[3]))) * 0.5
+    rw = (float(np.linalg.norm(rq[1] - rq[0])) + float(np.linalg.norm(rq[2] - rq[3]))) * 0.5
+    lh = (float(np.linalg.norm(lq[3] - lq[0])) + float(np.linalg.norm(lq[2] - lq[1]))) * 0.5
+    rh = (float(np.linalg.norm(rq[3] - rq[0])) + float(np.linalg.norm(rq[2] - rq[1]))) * 0.5
+    if min(lw, rw) / max(1e-6, lw, rw) < 0.82:
+        return None
+    if min(lh, rh) / max(1e-6, lh, rh) < 0.88:
+        return None
+    h = image.shape[0]
+    if abs(float(lq[1, 1] - rq[0, 1])) > h * 0.035:
+        return None
+    if abs(float(lq[2, 1] - rq[3, 1])) > h * 0.035:
+        return None
     return quads
+
+
+def _quad_angles_ok(quad: np.ndarray, min_deg: float = 78.0, max_deg: float = 102.0) -> bool:
+    if not np.isfinite(quad).all() or not cv2.isContourConvex(quad.astype(np.float32)):
+        return False
+    for i in range(4):
+        v1 = quad[(i - 1) % 4] - quad[i]
+        v2 = quad[(i + 1) % 4] - quad[i]
+        n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+        if n1 < 20.0 or n2 < 20.0:
+            return False
+        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+        deg = float(np.degrees(np.arccos(cos_a)))
+        if deg < min_deg or deg > max_deg:
+            return False
+    return True
+
+
+def _contour_to_quad(
+    contour: np.ndarray, mask: np.ndarray | None = None, box: tuple[int, int, int, int] | None = None
+) -> np.ndarray | None:
+    rect = cv2.minAreaRect(contour)
+    area = cv2.contourArea(contour)
+    rect_area = float(rect[1][0] * rect[1][1])
+    if rect_area <= 0 or area / rect_area < 0.83:
+        return None
+    if mask is not None and box is not None:
+        prof = _profiles(mask, box)
+        cols, rows = prof["cols"], prof["rows"]
+        pw, ph = prof["w"], prof["h"]
+        cx = cols[(cols >= pw * 0.10) & (cols <= pw * 0.90)]
+        ry = rows[(rows >= ph * 0.10) & (rows <= ph * 0.90)]
+        if len(cx) >= 25 and len(ry) >= 25:
+            def _trimmed(idx: np.ndarray, vals: np.ndarray) -> np.ndarray:
+                med = float(np.median(vals))
+                mad = max(2.0, float(np.median(np.abs(vals - med))))
+                keep = np.abs(vals - med) <= mad * 3.5 + 3.0
+                return idx[keep] if int(keep.sum()) >= 20 else idx
+
+            try:
+                kx, kb = _trimmed(cx, prof["top"][cx]), _trimmed(cx, prof["bottom"][cx])
+                kl, kr = _trimmed(ry, prof["left"][ry]), _trimmed(ry, prof["right"][ry])
+                top_l = _fit_line(np.stack([kx, prof["top"][kx]], 1))
+                bot_l = _fit_line(np.stack([kb, prof["bottom"][kb]], 1))
+                left_l = _fit_line(np.stack([prof["left"][kl], kl], 1))
+                right_l = _fit_line(np.stack([prof["right"][kr], kr], 1))
+                fitted = np.array(
+                    [
+                        _intersect(left_l, top_l),
+                        _intersect(right_l, top_l),
+                        _intersect(right_l, bot_l),
+                        _intersect(left_l, bot_l),
+                    ],
+                    np.float32,
+                )
+                fitted[:, 0] += prof["x"]
+                fitted[:, 1] += prof["y"]
+                if _quad_angles_ok(fitted):
+                    return fitted
+            except (ValueError, cv2.error):
+                pass
+    pts = cv2.boxPoints(rect).astype(np.float32)
+    out = np.zeros((4, 2), np.float32)
+    sums = pts.sum(axis=1)
+    diffs = np.diff(pts, axis=1)
+    out[0] = pts[np.argmin(sums)]
+    out[2] = pts[np.argmax(sums)]
+    out[1] = pts[np.argmin(diffs)]
+    out[3] = pts[np.argmax(diffs)]
+    return out if _quad_angles_ok(out) else None
+
+
+def detect_single_cover_quad(image: np.ndarray) -> tuple[bool, np.ndarray | None]:
+    """Return (True, quad_or_None) when a frame shows one centered portrait book/cover rather than an open spread."""
+    small, scale = _scaled_view(image, 1200)
+    sh, sw = small.shape[:2]
+    candidates: list[tuple[np.ndarray, tuple[int, int, int, int], np.ndarray]] = []
+    fg = _foreground_mask_scaled(small, min_area_ratio=0.06)
+    if fg is not None:
+        _, (fx, fy, fw, fh), _ = fg
+        ffold = _fold(_profiles(fg[0], fg[1]))
+        if (
+            ffold is None
+            and fx >= sw * 0.14
+            and (sw - (fx + fw)) >= sw * 0.14
+            and (fw / max(1, fh)) <= 0.94
+        ):
+            candidates.append(fg)
+    # Also test GrabCut when paper detection hits wide/full-frame or a large side margin
+    # (common on dark covers or white back covers next to a bright lit desk strip).
+    if not candidates and (
+        fg is None
+        or fg[1][0] >= sw * 0.12
+        or (sw - (fg[1][0] + fg[1][2])) >= sw * 0.12
+        or fg[1][2] / max(1, fg[1][3]) <= 1.25
+        or fg[1][0] <= 2
+        or fg[1][0] + fg[1][2] >= sw - 2
+    ):
+        gc = grabcut_book_mask(small, min_area_ratio=0.10)
+        if gc is not None:
+            gmask, (gx, gy, gw, gh), gcnt = gc
+            gfold = _fold(_profiles(gmask, (gx, gy, gw, gh)))
+            left_m = gx / max(1, sw)
+            right_m = (sw - (gx + gw)) / max(1, sw)
+            if (
+                gfold is None
+                and (gw / max(1, gh)) <= 0.94
+                and ((min(left_m, right_m) >= 0.08 and gw <= sw * 0.78) or sw < sh * 0.95)
+            ):
+                candidates.append(gc)
+    if not candidates:
+        return False, None
+    # Prefer GrabCut contour if both exist so dark artwork on a cover stays included.
+    best_mask, best_box, best_cnt = candidates[-1]
+    quad_s = _contour_to_quad(best_cnt, best_mask, best_box)
+    if quad_s is None:
+        return True, None
+    return True, (quad_s / scale).astype(np.float32)
+
+
+def find_spine_x(
+    image: np.ndarray, x0: int = 0, x1: int | None = None
+) -> float | None:
+    """Locate the book spine crease inside the central region of an open spread."""
+    small, scale = _scaled_view(image, 900)
+    sh, sw = small.shape[:2]
+    xa_roi = max(0, int(round(x0 * scale)))
+    xb_roi = sw if x1 is None else min(sw, int(round(x1 * scale)))
+    if xb_roi - xa_roi < 60 or sh < 60:
+        return None
+    y0 = int(sh * 0.15)
+    y1 = max(y0 + 10, int(sh * 0.85))
+    gray = cv2.cvtColor(small[y0:y1, xa_roi:xb_roi], cv2.COLOR_BGR2GRAY).astype(
+        np.float32
+    )
+    col_med = np.median(gray, axis=0)
+    win = max(15, int(gray.shape[1] * 0.07) | 1)
+    bg = cv2.GaussianBlur(col_med.reshape(1, -1), (win, 1), 0).ravel()
+    depth = bg - col_med
+    ia, ib = int(gray.shape[1] * 0.43), int(gray.shape[1] * 0.57)
+    if ib <= ia + 4:
+        return None
+    best_rel = ia + int(np.argmax(depth[ia:ib]))
+    prom = float(depth[best_rel] - np.median(depth[ia:ib]))
+    if prom < 8.0:
+        return None
+    return float((xa_roi + best_rel) / scale)
+
+
+def _fit_desk_side_line(
+    lab: np.ndarray,
+    hsv: np.ndarray,
+    side: str,
+    max_frac: float = 0.14,
+) -> np.ndarray | None:
+    """Fit a slight-tilt boundary line (<= 4.5 deg) where uniform chromatic desk meets book."""
+    sh, sw = lab.shape[:2]
+    is_horiz = side in ("top", "bot")
+    strip_px = max(3, int((sh if is_horiz else sw) * 0.012))
+    depth_lim = int((sh if is_horiz else sw) * max_frac)
+    lo = int((sw if is_horiz else sh) * 0.12)
+    hi = int((sw if is_horiz else sh) * 0.88)
+    if hi - lo < 40 or depth_lim < 12:
+        return None
+
+    # Transpose horizontal/vertical axes so one scan path handles all four edges.
+    if side == "top":
+        shsv, slab, band = hsv[:strip_px, lo:hi], lab[:strip_px, lo:hi], lab[:depth_lim, :]
+    elif side == "bot":
+        shsv, slab, band = hsv[sh - strip_px :, lo:hi], lab[sh - strip_px :, lo:hi], lab[sh - depth_lim :, :][::-1]
+    elif side == "left":
+        shsv, slab, band = hsv[lo:hi, :strip_px], lab[lo:hi, :strip_px], np.swapaxes(lab[:, :depth_lim], 0, 1)
+    else:
+        shsv, slab, band = hsv[lo:hi, sw - strip_px :], lab[lo:hi, sw - strip_px :], np.swapaxes(lab[:, sw - depth_lim :][:, ::-1], 0, 1)
+
+    if float(np.median(shsv[..., 1])) < 35.0 or float(np.median(shsv[..., 2])) < 70.0:
+        return None
+    if float(np.std(slab[..., 1:3])) > 26.0:
+        return None
+
+    med = np.median(slab.reshape(-1, 3), axis=0)
+    w_vec = np.array([0.45, 1.0, 1.0], np.float32)
+    kernel = np.ones(4, np.uint8)
+    span_len = sw if is_horiz else sh
+    pts = []
+    for coord in np.linspace(lo, hi, 16, dtype=int):
+        win = slice(max(0, coord - 4), min(span_len, coord + 5))
+        d = np.sqrt((((band[:, win] - med) * w_vec) ** 2).sum(axis=2)).mean(axis=1)
+        hits = np.flatnonzero(
+            np.convolve((d > 14.0).astype(np.uint8), kernel, "valid") == 4
+        )
+        if hits.size and int(hits[0]) >= 2:
+            step = float(hits[0])
+            if side == "top":
+                pts.append([float(coord), step])
+            elif side == "bot":
+                pts.append([float(coord), float(sh - 1) - step])
+            elif side == "left":
+                pts.append([step, float(coord)])
+            else:
+                pts.append([float(sw - 1) - step, float(coord)])
+    if len(pts) < 8:
+        return None
+    arr = np.array(pts, np.float32)
+    axis_vals = arr[:, 1] if is_horiz else arr[:, 0]
+    med_v = float(np.median(axis_vals))
+    mad_v = max(3.0, float(np.median(np.abs(axis_vals - med_v))))
+    arr = arr[np.abs(axis_vals - med_v) <= mad_v * 2.5 + 4.0]
+    if len(arr) < 6:
+        return None
+    line = _fit_line(arr)
+    slope = abs(line[0] / max(1e-6, abs(line[1]))) if is_horiz else abs(line[1] / max(1e-6, abs(line[0])))
+    return line if slope <= 0.08 else None
+
+
+def _find_desk_spread_quads(small: np.ndarray) -> list[np.ndarray] | None:
+    """Detect [left, right] spread quads from surrounding chromatic desk edges + spine crease."""
+    sh, sw = small.shape[:2]
+    if min(sh, sw) < 160:
+        return None
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    top_l = _fit_desk_side_line(lab, hsv, "top")
+    bot_l = _fit_desk_side_line(lab, hsv, "bot")
+    left_l = _fit_desk_side_line(lab, hsv, "left")
+    right_l = _fit_desk_side_line(lab, hsv, "right")
+    if any(line is None for line in (top_l, bot_l, left_l, right_l)):
+        return None
+    try:
+        outer = np.array(
+            [
+                _intersect(left_l, top_l),
+                _intersect(right_l, top_l),
+                _intersect(right_l, bot_l),
+                _intersect(left_l, bot_l),
+            ],
+            np.float32,
+        )
+    except ValueError:
+        return None
+    if not _quad_angles_ok(outer, 84.0, 96.0):
+        return None
+    x_min = max(0, int(round(max(float(outer[0, 0]), float(outer[3, 0])))))
+    x_max = min(sw, int(round(min(float(outer[1, 0]), float(outer[2, 0])))))
+    if x_max - x_min < sw * 0.65:
+        return None
+    spine = find_spine_x(small, x_min, x_max)
+    gutter_x = spine if spine is not None else (x_min + x_max) * 0.5
+    spine_l = np.array([1.0, 0.0, -gutter_x], np.float64)
+    try:
+        lq = np.array(
+            [outer[0], _intersect(spine_l, top_l), _intersect(spine_l, bot_l), outer[3]],
+            np.float32,
+        )
+        rq = np.array(
+            [_intersect(spine_l, top_l), outer[1], outer[2], _intersect(spine_l, bot_l)],
+            np.float32,
+        )
+    except ValueError:
+        return None
+    quads = [lq, rq]
+    return quads if all(_quad_ok(q, small, 0.10) for q in quads) else None
+
+
+def spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
+    """Return [left, right] page quadrilaterals, or None if unsure.
+
+    Corners are ordered top-left, top-right, bottom-right, bottom-left.
+    """
+    small, scale = _scaled_view(image, 1200)
+    sh, sw = small.shape[:2]
+    found = _foreground_mask_scaled(small)
+    quads_s: list[np.ndarray] | None = None
+    has_cradle_fold = False
+    if found is not None:
+        has_cradle_fold = _fold(_profiles(found[0], found[1])) is not None
+        quads_s = _quads_from_mask(small, found[0], found[1])
+    if quads_s is None or not has_cradle_fold:
+        desk_quads = _find_desk_spread_quads(small)
+        if desk_quads is not None:
+            if quads_s is None:
+                quads_s = desk_quads
+            else:
+                fg_area = sum(cv2.contourArea(q) for q in quads_s)
+                desk_area = sum(cv2.contourArea(q) for q in desk_quads)
+                if desk_area > fg_area * 1.04:
+                    quads_s = desk_quads
+    if quads_s is None:
+        gc = grabcut_book_mask(small, min_area_ratio=0.10)
+        if gc is not None:
+            gmask, gbox, gcnt = gc
+            gx, gy, gw, gh = gbox
+            left_m = gx / max(1, sw)
+            right_m = (sw - (gx + gw)) / max(1, sw)
+            if not (
+                _fold(_profiles(gmask, gbox)) is None
+                and (gw / max(1, gh)) <= 0.94
+                and ((min(left_m, right_m) >= 0.08 and gw <= sw * 0.78) or sw < sh * 0.95)
+            ):
+                quads_s = _quads_from_mask(small, gmask, gbox)
+    if quads_s is None:
+        return None
+    return [(quad / scale).astype(np.float32) for quad in quads_s]
 
 
 def page_aspect(

@@ -132,8 +132,9 @@ class SpreadRegressionTests(unittest.TestCase):
                 run_full_pipeline(pid, ctx)
                 pages = db.list_pages(pid)
                 self.assertEqual(len(pages), 1)
-                self.assertIn("page_rectified", pages[0]["flags"])
-                self.assertNotIn("dewarped", pages[0]["flags"])
+                flags = pages[0]["flags"].split(",")
+                self.assertIn("page_rectified", flags)
+                self.assertNotIn("dewarped", flags)
                 reader = PdfReader(book / "out" / "book.pdf")
                 self.assertEqual(len(reader.pages), 1)
                 text = reader.pages[0].extract_text() or ""

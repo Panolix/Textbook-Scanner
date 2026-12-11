@@ -457,6 +457,72 @@ def _coalesce_blocks(
     return merged
 
 
+def _recover_uncovered_text_blocks(
+    blocks: list[doclayout.LayoutBlock],
+    elements_full: list[tuple[int, int, int, int, str]],
+    fw: int,
+    fh: int,
+    med_h_full: float,
+    rules_full: list[tuple[int, int, int, int]],
+) -> list[doclayout.LayoutBlock]:
+    """Recover genuine ink text regions missed by the neural layout model without duplicating figures/blocks."""
+    if not blocks or not elements_full:
+        return blocks
+    pad = max(6, int(round(med_h_full * 0.45)))
+    uncovered = []
+    for wx0, wy0, wx1, wy1, kind in elements_full:
+        wcx = 0.5 * (wx0 + wx1)
+        wcy = 0.5 * (wy0 + wy1)
+        if any(
+            (bx0 - pad) <= wcx <= (bx1 + pad) and (by0 - pad) <= wcy <= (by1 + pad)
+            for bx0, by0, bx1, by1 in (b.bbox for b in blocks)
+        ):
+            continue
+        uncovered.append((wx0, wy0, wx1, wy1, kind))
+    if len(uncovered) < 5:
+        return blocks
+
+    raw = _split_xy(uncovered, (0, 0, fw, fh), med_h_full, rules_full)
+    coalesced = _coalesce_blocks(raw, uncovered, med_h_full)
+    added: list[doclayout.LayoutBlock] = []
+    min_w = max(40, int(round(med_h_full * 3.0)))
+    min_h = max(12, int(round(med_h_full * 0.7)))
+    visual_boxes = [b.bbox for b in blocks if b.is_visual]
+    for rx0, ry0, rx1, ry1 in coalesced:
+        members = [
+            (wx0, wy0, wx1, wy1)
+            for wx0, wy0, wx1, wy1, _ in uncovered
+            if rx0 <= 0.5 * (wx0 + wx1) <= rx1 and ry0 <= 0.5 * (wy0 + wy1) <= ry1
+        ]
+        if len(members) < 5:
+            continue
+        tb = (
+            min(m[0] for m in members),
+            min(m[1] for m in members),
+            max(m[2] for m in members),
+            max(m[3] for m in members),
+        )
+        if (tb[2] - tb[0]) < min_w or (tb[3] - tb[1]) < min_h:
+            continue
+        if any(
+            doclayout._bbox_overlap_metrics(tb, vb)[1] > 0.30
+            for vb in visual_boxes
+        ):
+            continue
+        added.append(
+            doclayout.LayoutBlock(
+                label="text",
+                score=0.75,
+                bbox=tb,
+                query_idx=len(blocks) + len(added),
+            )
+        )
+    if not added:
+        return blocks
+    combined = list(blocks) + added
+    return doclayout._order_blocks_column_coherent(combined, fw, fh)
+
+
 def _detect_layout_plan(
     full_bgr: np.ndarray,
 ) -> tuple[
@@ -528,6 +594,9 @@ def _detect_layout_plan(
                     continue
             expanded.append(blk)
 
+        expanded = _recover_uncovered_text_blocks(
+            expanded, elements_full, fw, fh, med_h_full, rules_full
+        )
         if not doclayout.has_complex_layout(expanded, fw, fh):
             return None, [(0, 0, fw, fh)], words_full, med_h_full
         blocks = [b.bbox for b in expanded]

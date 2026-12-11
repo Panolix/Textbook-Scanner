@@ -39,7 +39,7 @@ from .import_images import make_thumb_from_image
 from .orientation import apply_rotation, detect_rotation
 from .page_geometry import find_page_quad, order_points, single_page_aspect
 from .smart_dewarp import smart_dewarp_page
-from .spread import bright_page_box, crop_box, warp_spread_page
+from .spread import _quad_angles_ok, bright_page_box, crop_box, warp_spread_page
 
 
 def read_bgr(path: Path) -> np.ndarray:
@@ -494,11 +494,19 @@ def _preprocess_one_page(
             quad = find_page_quad(image)
             if quad is None and project["smart_crop"]:
                 box = bright_page_box(image)
-                if box is not None:
+                if box is not None and (
+                    box[2] >= image.shape[1] * 0.75 and box[3] >= image.shape[0] * 0.75
+                ):
                     image = crop_box(image, box, margin_ratio=0.012)
                     flags.append("smart_crop")
                     logs.append(f"Page {page_no}: smart-cropped to page area")
                     quad = find_page_quad(image)
+            if quad is not None:
+                qh, qw = image.shape[:2]
+                q_w = (float(np.linalg.norm(quad[1] - quad[0])) + float(np.linalg.norm(quad[2] - quad[3]))) * 0.5
+                q_h = (float(np.linalg.norm(quad[3] - quad[0])) + float(np.linalg.norm(quad[2] - quad[1]))) * 0.5
+                if not _quad_angles_ok(quad, 78.0, 102.0) or q_w < qw * 0.78 or q_h < qh * 0.78:
+                    quad = None
             if quad is None:
                 # Do not crop blindly: keeping the frame is safer than
                 # cutting a map or a poster. The flag tells the user to

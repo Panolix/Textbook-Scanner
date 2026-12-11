@@ -240,7 +240,10 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_portable_install_reports_unavailable_orientation_instead_of_checked(self):
         db.update_project(self.pid, auto_rotate=1, split_spreads=1)
-        with patch("textbook_scanner.settings.find_tesseract", return_value=None):
+        with (
+            patch("textbook_scanner.settings.find_tesseract", return_value=None),
+            patch("textbook_scanner.settings.RAPIDOCR_DIR", self.root / "missing-rapidocr"),
+        ):
             import_images(self.pid, self.ctx)
         self.assertTrue(
             all(

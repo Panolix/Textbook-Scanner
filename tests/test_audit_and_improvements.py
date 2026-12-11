@@ -23,8 +23,10 @@ from textbook_scanner.main import app
 from textbook_scanner.pipeline import dewarp, doclayout
 from textbook_scanner.pipeline import ocr as ocr_pipeline
 from textbook_scanner.pipeline.import_images import import_images
+from textbook_scanner.pipeline.orientation import apply_rotation, detect_rotation
 from textbook_scanner.pipeline.page_geometry import measure_page_quality
 from textbook_scanner.pipeline.preprocess import level_page_lighting
+from textbook_scanner.pipeline.spread import spread_page_quads
 from textbook_scanner.pipeline.smart_dewarp import (
     Readability,
     baseline_mesh,
@@ -445,6 +447,94 @@ class ImprovementTests(unittest.TestCase):
         grid_blocks = doclayout.detect_layout(cv2.cvtColor(np.asarray(im_g), cv2.COLOR_RGB2BGR))
         self.assertIsNotNone(grid_blocks)
         self.assertGreater(grid_blocks[-1].bbox[1], 1500)
+
+    def test_detect_rotation_rejects_false_osd_180_and_handles_all_angles(self):
+        # Synthesize a crisp horizontal upright multi-line German text page on warm desk
+        page = np.full((1200, 1600, 3), (125, 145, 175), np.uint8)
+        cv2.rectangle(page, (120, 40), (1480, 1160), (242, 242, 240), -1)
+        im = Image.fromarray(cv2.cvtColor(page, cv2.COLOR_BGR2RGB))
+        draw = ImageDraw.Draw(im)
+        font = ImageFont.load_default(size=28)
+        lines = [
+            "Geschichte und Gegenwart in Deutschland seit 1945",
+            "Die Potsdamer Konferenz und die Teilung Europas",
+            "Wirtschaft, Gesellschaft und Alltag in Ost und West",
+            "Quellenanalyse zur Nachkriegszeit und Verfassung",
+        ]
+        for idx, text_line in enumerate(lines):
+            draw.text((170, 140 + idx * 80), text_line, fill=(20, 20, 20), font=font)
+            draw.text((840, 140 + idx * 80), text_line, fill=(20, 20, 20), font=font)
+        bgr = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
+
+        if (settings.RAPIDOCR_DIR / "PP-OCRv6_det_small.onnx").is_file():
+            for applied in (0, 90, 180, 270):
+                rotated = apply_rotation(bgr, applied)
+                expected = (360 - applied) % 360
+                dec = detect_rotation(rotated, detailed=True, language="deu")
+                self.assertEqual(dec["angle"], expected)
+                self.assertEqual(dec["status"], "checked")
+
+        # Also ensure Tesseract OSD fallback refuses false 180 when 0° reads better
+        fake_osd = SimpleNamespace(stdout="Rotate: 180\nOrientation confidence: 8.5\n", stderr="")
+        with (
+            patch("textbook_scanner.pipeline.orientation._rapid_detect_rotation", return_value=None),
+            patch("textbook_scanner.settings.find_tesseract", return_value=Path("tesseract.exe")),
+            patch("textbook_scanner.settings.tesseract_languages", return_value={"deu", "eng"}),
+            patch("subprocess.run", return_value=fake_osd),
+            patch(
+                "textbook_scanner.pipeline.orientation._score_rotation",
+                side_effect=lambda _im, angle, _td, _lang: 1800.0 if angle == 0 else 250.0,
+            ),
+        ):
+            dec_fb = detect_rotation(bgr, detailed=True, language="deu")
+            self.assertEqual(dec_fb["angle"], 0)
+            self.assertEqual(dec_fb["status"], "checked")
+
+    def test_split_spreads_keeps_centered_single_cover_unsplit_and_numbers_sequentially(self):
+        # Warm textured desk (1200x800) with centered portrait cover (w=520, h=740) -> 1 page
+        cover_scene = np.full((800, 1200, 3), (102, 130, 168), np.uint8)
+        rng = np.random.default_rng(7)
+        cover_scene = np.clip(cover_scene.astype(np.int16) + rng.integers(-6, 7, cover_scene.shape), 0, 255).astype(np.uint8)
+        cv2.rectangle(cover_scene, (340, 30), (860, 770), (235, 232, 228), -1)
+        cv2.rectangle(cover_scene, (365, 180), (835, 650), (60, 115, 70), -1)
+
+        # Open spread on same warm desk -> 2 rectified pages
+        spread_scene = np.full((800, 1200, 3), (102, 130, 168), np.uint8)
+        spread_scene = np.clip(spread_scene.astype(np.int16) + rng.integers(-6, 7, spread_scene.shape), 0, 255).astype(np.uint8)
+        cv2.rectangle(spread_scene, (45, 25), (1155, 770), (242, 240, 236), -1)
+        # Draw an inward dark edge cutout on bottom-left margin (must still fit spread quad cleanly)
+        cv2.rectangle(spread_scene, (45, 520), (130, 720), (35, 35, 35), -1)
+        # Gutter shading
+        cv2.rectangle(spread_scene, (596, 25), (604, 770), (185, 185, 182), -1)
+        quads = spread_page_quads(spread_scene)
+        self.assertIsNotNone(quads)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            Image.fromarray(cv2.cvtColor(cover_scene, cv2.COLOR_BGR2RGB)).save(cam / "01_cover.png")
+            Image.fromarray(cv2.cvtColor(spread_scene, cv2.COLOR_BGR2RGB)).save(cam / "02_spread.png")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                db.init_db()
+                pid = db.create_project("Cover+Spread", "", str(cam), page_size="auto")
+                db.update_project(pid, split_spreads=1, auto_rotate=0, smart_crop=1)
+                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None)
+                import_images(pid, ctx)
+                pages = db.list_pages(pid)
+                self.assertEqual([p["page_no"] for p in pages], [1, 2, 3])
+                self.assertEqual([p["side"] for p in pages], ["single", "left", "right"])
+                self.assertIn("single_page", pages[0]["flags"])
+                self.assertIn("page_rectified", pages[0]["flags"])
+                self.assertIn("split_spread", pages[1]["flags"])
+                self.assertIn("page_rectified", pages[2]["flags"])
 
 
 if __name__ == "__main__":

@@ -24,12 +24,14 @@ from ..provenance import (
     project_for_job,
     save_manifest_safe,
 )
-from .calibration import save_geometry
+from .calibration import geometry_path, save_geometry
 from .orientation import apply_rotation, detect_rotation
 from .page_geometry import find_page_quad, measure_page_quality, single_page_aspect
 from .spread import (
     bright_page_box,
     crop_box,
+    detect_single_cover_quad,
+    find_spine_x,
     page_aspect,
     spread_aspect,
     spread_page_quads,
@@ -223,7 +225,7 @@ def _generate_one_image(
     path: Path,
     source_name: str,
     original_hash: str,
-    start_page_no: int,
+    file_stem: str,
     project,
     split_overrides: dict,
     source_out: Path,
@@ -233,7 +235,7 @@ def _generate_one_image(
     checkpoint(ctx)
     logs: list[str] = []
     out_records: list[dict] = []
-    page_no = start_page_no
+    slot = 0
     if project["split_spreads"]:
         img = load_rgb(path)
         frame_size = list(img.size)
@@ -261,6 +263,80 @@ def _generate_one_image(
         split = split_overrides.get(original_hash)
         if split is not None:
             flags.append("manual_split")
+        elif project["smart_crop"]:
+            is_cover, cover_quad = detect_single_cover_quad(bgr)
+            if is_cover:
+                single_flags = [
+                    "single_page" if flag == "split_spread" else flag
+                    for flag in flags
+                ]
+                geometry = {"frame_size": frame_size, "rotation": rotation}
+                if cover_quad is None:
+                    cover_quad = find_page_quad(bgr)
+                if cover_quad is not None:
+                    aspect = single_page_aspect(
+                        cover_quad,
+                        project["page_size"],
+                        project["page_width_mm"],
+                        project["page_height_mm"],
+                    )
+                    bgr = warp_spread_page(bgr, cover_quad, aspect)
+                    geometry.update(quad=cover_quad.tolist(), aspect=aspect)
+                    single_flags.append("page_rectified")
+                else:
+                    height, width = bgr.shape[:2]
+                    geometry["crop"] = [0, 0, width, height]
+                    single_flags.append("low_edge_confidence")
+                logs.append(
+                    f"{path.name}: single page or cover detected; kept unsplit"
+                )
+                quality = measure_page_quality(
+                    bgr,
+                    project["page_size"],
+                    project["page_width_mm"],
+                    project["page_height_mm"],
+                    quad=cover_quad,
+                )
+                geometry.update(
+                    effective_dpi=quality["effective_dpi"],
+                    sharpness=quality["sharpness"],
+                )
+                if quality["low_dpi"]:
+                    single_flags.append("low_dpi")
+                    logs.append(
+                        f"{path.name}: low effective DPI ({quality['effective_dpi']:.0f} DPI)"
+                    )
+                if quality["blurry"]:
+                    single_flags.append("blurry")
+                    logs.append(
+                        f"{path.name}: image looks blurry (sharpness {quality['sharpness']:.0f})"
+                    )
+                filename = f"{file_stem}_0.jpg"
+                destination = source_out / filename
+                thumb_img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+                thumb_img.save(
+                    destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
+                )
+                save_geometry(destination, geometry)
+                thumb = thumbs / filename
+                make_thumb_from_image(thumb_img, thumb)
+                height, width = bgr.shape[:2]
+                out_records.append(
+                    dict(
+                        page_no=0,
+                        source_name=source_name,
+                        source_path=str(destination),
+                        width=width,
+                        height=height,
+                        thumb_path=str(thumb),
+                        flags=",".join(single_flags),
+                        original_path=str(path),
+                        original_hash=original_hash,
+                        side="single",
+                        sort_order=0,
+                    )
+                )
+                return out_records, logs
         quads = (
             spread_page_quads(bgr)
             if project["smart_crop"] and split is None
@@ -301,7 +377,9 @@ def _generate_one_image(
             )
         elif project["smart_crop"] and split is None:
             box = bright_page_box(bgr)
-            if box is not None:
+            if box is not None and (
+                box[2] >= bgr.shape[1] * 0.72 and box[3] >= bgr.shape[0] * 0.68
+            ):
                 x, y, w, h = box
                 crop_origin = (max(0, x - int(w * 0.01)), max(0, y - int(h * 0.01)))
                 bgr = crop_box(bgr, box)
@@ -309,7 +387,11 @@ def _generate_one_image(
         if pages is None:
             img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
             width, height = img.size
-            half = round(width * split) if split is not None else width // 2
+            if split is not None:
+                half = round(width * split)
+            else:
+                spine = find_spine_x(bgr)
+                half = int(round(spine)) if spine is not None else width // 2
             # Keep a small gutter overlap so the split cannot cut off the
             # first or last letters of either page.
             overlap = max(8, int(width * 0.012))
@@ -354,17 +436,17 @@ def _generate_one_image(
                 logs.append(
                     f"{path.name} ({'left' if side == 0 else 'right'}): image looks blurry (sharpness {quality['sharpness']:.0f})"
                 )
-            filename = f"page_{page_no:04d}.jpg"
+            filename = f"{file_stem}_{slot}.jpg"
             destination = source_out / filename
             part.save(
                 destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
             )
             save_geometry(destination, geometry)
-            thumb = thumbs / f"page_{page_no:04d}.jpg"
+            thumb = thumbs / filename
             make_thumb_from_image(part, thumb)
             out_records.append(
                 dict(
-                    page_no=page_no,
+                    page_no=0,
                     source_name=source_name,
                     source_path=str(destination),
                     width=part.width,
@@ -374,10 +456,10 @@ def _generate_one_image(
                     original_path=str(path),
                     original_hash=original_hash,
                     side="left" if side == 0 else "right",
-                    sort_order=page_no,
+                    sort_order=0,
                 )
             )
-            page_no += 1
+            slot += 1
     else:
         img = load_rgb(path)
         frame_size = list(img.size)
@@ -435,7 +517,7 @@ def _generate_one_image(
         if quality["blurry"]:
             flags.append("blurry")
             logs.append(f"{path.name}: image looks blurry (sharpness {quality['sharpness']:.0f})")
-        filename = f"page_{page_no:04d}.jpg"
+        filename = f"{file_stem}_0.jpg"
         destination = source_out / filename
         if (
             path.suffix.lower() in (".jpg", ".jpeg")
@@ -450,12 +532,12 @@ def _generate_one_image(
                 destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
             )
         save_geometry(destination, geometry)
-        thumb = thumbs / f"page_{page_no:04d}.jpg"
+        thumb = thumbs / filename
         make_thumb_from_image(thumb_img, thumb)
         height, width = bgr.shape[:2]
         out_records.append(
             dict(
-                page_no=page_no,
+                page_no=0,
                 source_name=source_name,
                 source_path=str(destination),
                 width=width,
@@ -464,7 +546,8 @@ def _generate_one_image(
                 flags=",".join(flags),
                 original_path=str(path),
                 original_hash=original_hash,
-                sort_order=page_no,
+                side="single",
+                sort_order=0,
             )
         )
     return out_records, logs
@@ -506,7 +589,6 @@ def _generate_images(
         ctx.log(f"Archived {len(raws)} RAW file(s) in source/raw")
 
     split_overrides = json.loads(project["split_overrides"])
-    stride = 2 if project["split_spreads"] else 1
     total = len(images)
     workers = max(1, min(4, os.cpu_count() or 1, total))
     ordered: list[list[dict] | None] = [None] * total
@@ -520,7 +602,7 @@ def _generate_images(
                 path,
                 source_name,
                 hashes[path],
-                1 + index * stride,
+                f"src_{index:05d}",
                 project,
                 split_overrides,
                 source_out,
@@ -538,7 +620,7 @@ def _generate_images(
                     path,
                     names[str(path)],
                     hashes[path],
-                    1 + index * stride,
+                    f"src_{index:05d}",
                     project,
                     split_overrides,
                     source_out,
@@ -564,6 +646,23 @@ def _generate_images(
                 for future in futures:
                     future.cancel()
                 raise
+    next_page_no = 1
     for item_records in ordered:
-        if item_records:
-            records.extend(item_records)
+        for record in item_records or ():
+            old_src = Path(record["source_path"])
+            old_geom = geometry_path(old_src)
+            old_thumb = Path(record["thumb_path"])
+            new_src = source_out / f"page_{next_page_no:04d}.jpg"
+            new_geom = geometry_path(new_src)
+            new_thumb = thumbs / f"page_{next_page_no:04d}.jpg"
+            old_src.replace(new_src)
+            if old_geom.is_file():
+                old_geom.replace(new_geom)
+            if old_thumb.is_file():
+                old_thumb.replace(new_thumb)
+            record["page_no"] = next_page_no
+            record["sort_order"] = next_page_no
+            record["source_path"] = str(new_src)
+            record["thumb_path"] = str(new_thumb)
+            records.append(record)
+            next_page_no += 1
