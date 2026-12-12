@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 import requests
 import uvicorn
@@ -123,23 +124,41 @@ _SPLASH_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <style>
-  html, body { height: 100%; margin: 0; background: #0a0d12; color: #e8edf3; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; }
+  html, body { height: 100%; margin: 0; background: #0a0d12; color: #e8edf3; font: 14px/1.5 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; }
   .wrap { text-align: center; }
-  .mark { width: 46px; height: 46px; margin: 0 auto 14px; border-radius: 12px; background: #2563eb; display: grid; place-items: center; }
-  .spin { width: 22px; height: 22px; border: 2.5px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: s .75s linear infinite; }
-  h1 { margin: 0 0 4px; font-size: 1.05rem; font-weight: 600; }
-  p { margin: 0; color: #94a1b0; font-size: .84rem; }
+  .mark { width: 48px; height: 48px; margin: 0 auto 14px; border-radius: 12px; background: #2563eb; color: #fff; display: grid; place-items: center; box-shadow: 0 8px 24px rgba(37, 99, 235, .28); }
+  .spin { width: 18px; height: 18px; margin: 14px auto 0; border: 2px solid rgba(106,166,255,.22); border-top-color: #6aa6ff; border-radius: 50%; animation: s .75s linear infinite; }
+  h1 { margin: 0 0 4px; font-size: 1.07rem; font-weight: 600; }
+  p { margin: 0; color: #94a1b0; font-size: .857rem; }
   @keyframes s { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="mark"><div class="spin"></div></div>
+    <div class="mark">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11v17H4.5A2.5 2.5 0 0 0 2 22V5.5z"/>
+        <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13v17h6.5a2.5 2.5 0 0 1 2.5 2V5.5z"/>
+      </svg>
+    </div>
     <h1>Textbook Scanner</h1>
     <p>Starting local OCR engine…</p>
+    <div class="spin"></div>
   </div>
 </body>
 </html>"""
+
+
+def _app_icon_path() -> str | None:
+    candidates = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "assets" / "TextbookScanner.ico")
+    candidates.append(Path(__file__).resolve().parent / "assets" / "TextbookScanner.ico")
+    candidates.append(settings.APP_ROOT / "assets" / "TextbookScanner.ico")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def main() -> None:
@@ -242,7 +261,8 @@ def main() -> None:
                 except Exception:
                     pass
 
-        webview.start(func=boot_ui)
+        icon_path = _app_icon_path()
+        webview.start(func=boot_ui, icon=icon_path)
     except Exception as exc:  # noqa: BLE001
         _log("desktop startup failed:\n" + traceback.format_exc())
         _message_box(

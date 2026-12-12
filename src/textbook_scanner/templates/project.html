@@ -65,6 +65,11 @@
               <strong>{{ txt_filename }}</strong><span>plain text</span>
             </a>
           {% endif %}
+          {% if md_exists %}
+            <a class="output-link" href="/projects/{{ project['id'] }}/output/{{ md_filename }}" target="_blank">
+              <strong>{{ md_filename }}</strong><span>structured Markdown</span>
+            </a>
+          {% endif %}
           {% if raw_exists %}
             <a class="output-link" href="/projects/{{ project['id'] }}/output/{{ raw_filename }}" target="_blank">
               <strong>{{ raw_filename }}</strong><span>images only, before OCR</span>
@@ -170,7 +175,7 @@
       </div>
 
       <details class="advanced">
-        <summary>Image cleanup, OCR engine &amp; page numbering</summary>
+        <summary>Image cleanup, OCR engine &amp; export</summary>
         <div class="advanced-body">
           <div class="check-grid">
             <label class="check">
@@ -178,7 +183,7 @@
               <span>Auto-crop to paper edges</span>
             </label>
             <label class="check">
-              <input type="checkbox" name="level_lighting" {% if project['level_lighting'] %}checked{% endif %}>
+              <input type="checkbox" name="level_lighting" id="level-lighting-toggle" {% if project['level_lighting'] %}checked{% endif %}>
               <span>Even out uneven lighting</span>
             </label>
             <label class="check">
@@ -190,11 +195,23 @@
               <span>Neutralize paper tint</span>
             </label>
             <label class="check">
+              <input type="checkbox" name="glare_reduction" {% if project['glare_reduction'] %}checked{% endif %}>
+              <span>Reduce overhead glare</span>
+            </label>
+            <label class="check">
               <input type="checkbox" name="dewarp" {% if project['dewarp'] %}checked{% endif %}>
               <span>Deep neural unwarp (for heavily warped sheets)</span>
             </label>
           </div>
-          <div class="field-grid field-grid-2">
+          <div class="field-grid field-grid-3">
+            <label class="field">
+              <span class="field-label">Lighting &amp; gutter whitening</span>
+              <div class="range-field">
+                <input type="range" name="lighting_strength" id="lighting-strength" min="25" max="100" step="5" value="{{ project['lighting_strength'] or 75 }}" {% if not project['level_lighting'] %}disabled{% endif %}>
+                <output class="pill" id="lighting-strength-value" for="lighting-strength">{{ project['lighting_strength'] or 75 }}%</output>
+              </div>
+              <span class="hint">Higher strengthens subtle inner-spine whitening.</span>
+            </label>
             <label class="field">
               <span class="field-label">OCR engine</span>
               <select name="ocr_engine">
@@ -209,7 +226,11 @@
               <span class="hint" id="printed-page-hint">Optional PDF viewer page numbering.</span>
             </label>
           </div>
-          <div class="form-actions">
+          <div class="form-actions advanced-footer">
+            <label class="check">
+              <input type="checkbox" name="export_markdown" {% if project['export_markdown'] %}checked{% endif %}>
+              <span>Export structured Markdown (.md)</span>
+            </label>
             <button class="btn" type="submit" name="start_import" value="1">Import photos only</button>
           </div>
         </div>
@@ -356,33 +377,88 @@
           </div>
 
           <div class="ocr-benchmark-box">
-            <strong>Compare OCR engines</strong>
-            <p class="hint">Test representative pages side by side before committing to an engine.</p>
-            <div class="folder-field">
-              <input id="comparison-pages" placeholder="Optional page numbers (e.g. 1, 15, 40) or leave blank" aria-describedby="comparison-hint">
-              <button class="btn" type="button" data-job-kind="compare" data-project-id="{{ project['id'] }}">Compare OCR</button>
+            <div>
+              <strong>Compare OCR engines</strong>
+              <p class="hint">Test 1–10 pages (or leave blank for 3 sample pages) to inspect <strong>Neural OCR</strong> vs <strong>Classic Tesseract</strong> side by side without changing your book PDF.</p>
             </div>
-            <p id="comparison-hint" class="hint">Up to 10 comma-separated page numbers; blank compares first, middle, and last.</p>
+            <div class="folder-field">
+              <input id="comparison-pages" placeholder="Optional page numbers (e.g. 14, 130, 220) or leave blank" aria-describedby="comparison-hint">
+              {% if flagged_sample_str %}
+                <button class="btn" type="button" data-fill-compare="{{ flagged_sample_str }}">Use flagged</button>
+              {% endif %}
+              <button class="btn btn-primary" type="button" data-job-kind="compare" data-project-id="{{ project['id'] }}">Compare OCR</button>
+            </div>
+            <p id="comparison-hint" class="hint">Up to 10 comma-separated page numbers; blank automatically samples start, middle, and end content pages.</p>
             {% if comparison %}
-              <table class="comparison-table">
-                <caption>Selected-page comparison; character counts are not accuracy scores.</caption>
-                <thead><tr><th scope="col">Engine</th><th scope="col">Characters</th><th scope="col">Phrase recall</th></tr></thead>
-                <tbody>{% for engine, result in comparison['engines'].items() %}
-                  <tr><th scope="row">{{ engine }}</th><td>{{ result.get('characters', 'Unavailable') }}</td><td>{{ ((result['phrase_recall'] * 100)|round|int|string + '%') if result.get('phrase_recall') is not none else 'Not measured' }}</td></tr>
-                {% endfor %}</tbody>
-              </table>
-              <div class="advanced-tool-row">
-                {% for engine, result in comparison['engines'].items() %}
-                  {% if result['status'] == 'done' %}
-                    <a class="btn" href="/projects/{{ project['id'] }}/output/compare-{{ engine }}.pdf" target="_blank">Inspect {{ engine }} sample</a>
-                    <button class="btn" type="button" data-use-engine="{{ engine }}" data-project-id="{{ project['id'] }}">Use {{ engine }}</button>
-                  {% else %}<p class="hint">{{ engine }}: {{ result.get('error', 'Unavailable') }}</p>{% endif %}
+              <div class="compare-summary-grid">
+                {% for engine in ('rapidocr', 'tesseract') %}
+                  {% set result = comparison['engines'].get(engine) %}
+                  {% if result %}
+                    {% set label = 'Neural OCR (PP-OCRv6)' if engine == 'rapidocr' else 'Classic Tesseract' %}
+                    <div class="compare-engine-card{{ ' is-recommended' if comparison.get('recommended_engine') == engine else '' }}">
+                      <div class="compare-engine-head">
+                        <strong>{{ label }}</strong>
+                        {% if project['ocr_engine'] == engine %}
+                          <span class="badge badge-done">Selected</span>
+                        {% elif comparison.get('recommended_engine') == engine %}
+                          <span class="badge badge-done">Recommended</span>
+                        {% elif result.get('status') != 'done' %}
+                          <span class="badge badge-error">Unavailable</span>
+                        {% endif %}
+                      </div>
+                      {% if result.get('status') == 'done' %}
+                        <p class="hint">
+                          {{ result.get('words', '—') }} words · {{ result.get('characters', 0) }} chars
+                          {% if result.get('duration_s') is not none %} · {{ result['duration_s'] }}s{% endif %}
+                          {% if result.get('phrase_recall') is not none %} · {{ ((result['phrase_recall'] * 100)|round|int) }}% phrase match{% endif %}
+                        </p>
+                        <div class="compare-engine-actions">
+                          <button class="btn btn-sm btn-primary" type="button" data-use-engine="{{ engine }}" data-project-id="{{ project['id'] }}">Use {{ 'Neural OCR' if engine == 'rapidocr' else 'Tesseract' }}</button>
+                          <a class="btn btn-sm" href="/projects/{{ project['id'] }}/output/compare-{{ engine }}.pdf" target="_blank">Open sample PDF</a>
+                        </div>
+                      {% else %}
+                        <p class="hint">{{ result.get('error', 'Unavailable') }}</p>
+                      {% endif %}
+                    </div>
+                  {% endif %}
                 {% endfor %}
               </div>
+              {% if comparison_samples %}
+                <div class="compare-viewer">
+                  <div class="compare-tabs" role="tablist" aria-label="Sample page comparison">
+                    {% for sample in comparison_samples %}
+                      <button type="button" role="tab" class="btn btn-sm {{ 'btn-primary' if loop.first else '' }}" data-compare-tab="{{ sample['page_no'] }}" aria-selected="{{ 'true' if loop.first else 'false' }}">Page {{ sample['page_no'] }}</button>
+                    {% endfor %}
+                  </div>
+                  {% for sample in comparison_samples %}
+                    <div class="compare-split {{ '' if loop.first else 'hidden' }}" data-compare-panel="{{ sample['page_no'] }}">
+                      <div class="compare-page-preview">
+                        <div class="compare-col-head">
+                          <strong>Page {{ sample['page_no'] }}</strong>
+                          <span class="hint">Processed image</span>
+                        </div>
+                        <a href="/projects/{{ project['id'] }}/page/{{ sample['page_no'] }}/work" target="_blank" title="Open full page image">
+                          <img src="/projects/{{ project['id'] }}/page/{{ sample['page_no'] }}/thumb" alt="Page {{ sample['page_no'] }}">
+                        </a>
+                      </div>
+                      {% for engine, title in (('rapidocr', 'Neural OCR'), ('tesseract', 'Classic Tesseract')) %}
+                        {% set item = sample.get(engine) %}
+                        <div class="compare-text-pane">
+                          <div class="compare-col-head">
+                            <strong>{{ title }}</strong>
+                            {% if item %}
+                              <span class="pill">{{ item['words'] }} words · {{ item['characters'] }} chars</span>
+                            {% endif %}
+                          </div>
+                          <pre class="compare-text-box">{{ item['text'] if item and item['text'] else '(No text extracted or engine unavailable)' }}</pre>
+                        </div>
+                      {% endfor %}
+                    </div>
+                  {% endfor %}
+                </div>
+              {% endif %}
               {% if not comparison_current %}
-                <p class="hint">This is an earlier comparison. Run Compare OCR again to update Auto.</p>
-              {% elif comparison.get('recommended_engine') %}
-                <p class="hint">Auto uses {{ comparison['recommended_engine'] }} because it retained more of the supplied phrases on this sample.</p>
+                <p class="hint">This comparison is from an earlier setting. Run Compare OCR again to refresh.</p>
               {% endif %}
             {% endif %}
           </div>

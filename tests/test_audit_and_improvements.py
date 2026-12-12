@@ -791,6 +791,295 @@ class ImprovementTests(unittest.TestCase):
                 else:
                     self.assertEqual(resolved, custom_data)
 
+    def test_inter_font_favicon_and_app_icon_assets(self):
+        import desktop
+
+        repo_root = Path(__file__).resolve().parents[1]
+        font = repo_root / "src/textbook_scanner/static/fonts/InterVariable.woff2"
+        self.assertTrue(font.is_file())
+        self.assertEqual(font.read_bytes()[:4], b"wOF2")
+        favicon = repo_root / "src/textbook_scanner/static/favicon.svg"
+        self.assertTrue(favicon.is_file())
+        ico = repo_root / "assets/TextbookScanner.ico"
+        self.assertTrue(ico.is_file())
+        with Image.open(ico) as icon_img:
+            sizes = icon_img.info.get("sizes", set())
+            self.assertIn((256, 256), sizes)
+            self.assertIn((16, 16), sizes)
+        self.assertIsNotNone(desktop._app_icon_path())
+        css = (repo_root / "src/textbook_scanner/static/style.css").read_text(encoding="utf-8")
+        self.assertIn("/static/fonts/InterVariable.woff2", css)
+        base_html = (repo_root / "src/textbook_scanner/templates/base.html").read_text(encoding="utf-8")
+        self.assertIn('/static/favicon.svg', base_html)
+
+    def test_fast_orientation_sampling_and_outlier_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            for idx in range(14):
+                Image.new("RGB", (600, 800), (240, 240, 240)).save(cam / f"{idx:02d}.jpg")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Big Book", "", str(cam))
+                db.update_project(pid, auto_rotate=1, smart_crop=0)
+                full_calls = []
+                quick_calls = []
+
+                def fake_full(_bgr, **_kw):
+                    full_calls.append(1)
+                    return {"angle": 0, "status": "checked"}
+
+                def fake_quick(_bgr, expected, **_kw):
+                    quick_calls.append(expected)
+                    # Simulate one genuinely rotated photo among normal spreads
+                    if len(quick_calls) == 2:
+                        return {"angle": 180, "status": "checked"}
+                    return {"angle": expected, "status": "checked"}
+
+                logs = []
+                ctx = SimpleNamespace(log=logs.append, progress=lambda *_: None, check_cancelled=lambda: None)
+                with (
+                    patch("textbook_scanner.pipeline.import_images.detect_rotation", side_effect=fake_full),
+                    patch("textbook_scanner.pipeline.import_images.quick_verify_rotation", side_effect=fake_quick),
+                ):
+                    import_images(pid, ctx)
+
+                self.assertEqual(len(full_calls), 10)
+                self.assertEqual(len(quick_calls), 4)
+                self.assertTrue(any("fast single-pass verification" in m for m in logs))
+                pages = db.list_pages(pid)
+                self.assertTrue(any("rotated:180" in p["flags"] for p in pages))
+
+    def test_glare_reduction_and_extended_settings_persistence(self):
+        from textbook_scanner.pipeline.preprocess import reduce_glare
+
+        # Synthesize a glossy page with dark text whose black level was washed up by overhead glare
+        img = np.full((240, 320, 3), 245, dtype=np.uint8)
+        cv2.putText(img, "TEXT", (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (115, 115, 115), 5)
+        out = reduce_glare(img)
+        before_ink = float(np.percentile(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 2))
+        after_ink = float(np.percentile(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY), 2))
+        self.assertLess(after_ink, before_ink - 12.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            Image.new("RGB", (600, 800), "white").save(cam / "01.jpg")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Glare Book", "", str(cam))
+                client = TestClient(app)
+                resp = client.post(
+                    f"/projects/{pid}/settings?ajax=1",
+                    data={
+                        "title": "Glare Book",
+                        "source_dir": str(cam),
+                        "page_size": "auto",
+                        "dpi": "300",
+                        "ocr_engine": "auto",
+                        "ocr_language": "deu",
+                        "level_lighting": "on",
+                        "lighting_strength": "95",
+                        "glare_reduction": "on",
+                        "export_markdown": "on",
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                proj = db.get_project(pid)
+                self.assertEqual(proj["lighting_strength"], 95)
+                self.assertEqual(proj["glare_reduction"], 1)
+                self.assertEqual(proj["export_markdown"], 1)
+
+    def test_pdf_bookmarks_and_structured_markdown_export(self):
+        from ocrmypdf.hocrtransform import BoundingBox, OcrClass, OcrElement
+        from pypdf import PdfReader
+        from pypdf import PdfWriter
+        from textbook_scanner.ocr_layout import _extract_table_rows
+        from textbook_scanner.pipeline import ocr as ocr_mod
+        from textbook_scanner.pipeline.build_pdf import build_pdf
+        from textbook_scanner.pipeline.preprocess import preprocess_project
+
+        # Verify table cell reconstruction from OCR word boxes
+        table_tree = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=400, bottom=200),
+            children=[
+                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=20, top=20, right=80, bottom=40), text="Jahr"),
+                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=220, top=20, right=320, bottom=40), text="Ereignis"),
+                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=20, top=60, right=80, bottom=80), text="1949"),
+                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=220, top=60, right=340, bottom=80), text="Grundgesetz"),
+            ],
+        )
+        rows = _extract_table_rows(table_tree)
+        self.assertEqual(rows, [["Jahr", "Ereignis"], ["1949", "Grundgesetz"]])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            export_dir = root / "exports"
+            for idx in range(2):
+                Image.new("RGB", (600, 800), "white").save(cam / f"{idx:02d}.jpg")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                db.set_setting("default_output_dir", str(export_dir))
+                pid = db.create_project("Kapitel Buch", "", str(cam))
+                db.update_project(pid, export_markdown=1, smart_crop=0, auto_rotate=0, smart_dewarp=0)
+                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None, cache=False)
+                import_images(pid, ctx)
+                preprocess_project(pid, ctx)
+                build_pdf(pid, ctx)
+
+                def fake_ocr_document(source, output, sidecar, engine, languages, _ctx):
+                    src_reader = PdfReader(source)
+                    w = PdfWriter()
+                    for p in src_reader.pages:
+                        w.add_page(p)
+                    with Path(output).open("wb") as fh:
+                        w.write(fh)
+                    Path(sidecar).write_text("Kapitel 1\nEinleitung\f1.1 Unterpunkt\nInhalt", encoding="utf-8")
+                    structured_dir = Path(output).parent / "structured"
+                    structured_dir.mkdir(parents=True, exist_ok=True)
+                    (structured_dir / "page_000000.json").write_text(
+                        json.dumps(
+                            [
+                                {"label": "doc_title", "text": "Kapitel 1: Nachkriegszeit"},
+                                {"label": "text", "text": "Einleitungstext"},
+                                {"label": "table", "text": "Jahr Ereignis", "table_rows": rows},
+                            ]
+                        ),
+                        encoding="utf-8",
+                    )
+                    (structured_dir / "page_000001.json").write_text(
+                        json.dumps(
+                            [
+                                {"label": "paragraph_title", "text": "1.1 Die Besatzungszonen"},
+                                {"label": "aside_text", "text": "Hinweis im Randkasten"},
+                            ]
+                        ),
+                        encoding="utf-8",
+                    )
+
+                with (
+                    patch("textbook_scanner.pipeline.ocr.ocr_document", side_effect=fake_ocr_document),
+                    patch("textbook_scanner.pipeline.ocr._read_ocr_pdf") as mock_read,
+                ):
+                    def read_with_text(pdf_path, count):
+                        reader = PdfReader(pdf_path)
+                        return reader, ["Kapitel 1: Nachkriegszeit\nEinleitungstext", "1.1 Die Besatzungszonen\nHinweis im Randkasten"]
+
+                    mock_read.side_effect = read_with_text
+                    ocr_mod.run_ocr(pid, ctx)
+
+                proj = db.get_project(pid)
+                out_pdf = Path(proj["output_pdf"])
+                out_md = Path(proj["output_md"])
+                self.assertTrue(out_pdf.is_file())
+                self.assertTrue(out_md.is_file())
+                md_text = out_md.read_text(encoding="utf-8")
+                self.assertIn("### Kapitel 1: Nachkriegszeit", md_text)
+                self.assertIn("| Jahr | Ereignis |", md_text)
+                self.assertIn("#### 1.1 Die Besatzungszonen", md_text)
+                self.assertIn("> Hinweis im Randkasten", md_text)
+                self.assertTrue((export_dir / "Kapitel Buch.md").is_file())
+
+                reader = PdfReader(out_pdf)
+                self.assertGreaterEqual(len(reader.outline), 1)
+
+                client = TestClient(app)
+                html = client.get(f"/projects/{pid}").text
+                self.assertIn("Kapitel Buch.md", html)
+                md_resp = client.get(f"/projects/{pid}/output/Kapitel%20Buch.md")
+                self.assertEqual(md_resp.status_code, 200)
+                self.assertIn("| Jahr | Ereignis |", md_resp.text)
+
+    def test_compare_ocr_side_by_side_viewer(self):
+        from pypdf import PdfReader, PdfWriter
+        from textbook_scanner.jobs import JobContext
+        from textbook_scanner.pipeline.compare import compare_ocr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            for idx in range(3):
+                Image.new("RGB", (600, 800), "white").save(cam / f"{idx:02d}.jpg")
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                pid = db.create_project("Compare UI Book", "", str(cam))
+                db.update_project(pid, smart_crop=0, auto_rotate=0, smart_dewarp=0)
+                jid = db.create_job(pid, "compare", str(root / "j1.log"))
+                ctx = JobContext(jid, root / "j1.log", db.get_project(pid))
+                import_images(pid, ctx)
+
+                def fake_cmp_ocr(source, output, sidecar, engine, languages, _ctx):
+                    src_reader = PdfReader(source)
+                    writer = PdfWriter()
+                    for p in src_reader.pages:
+                        writer.add_page(p)
+                    with Path(output).open("wb") as fh:
+                        writer.write(fh)
+                    Path(sidecar).write_text(f"{engine} text", encoding="utf-8")
+
+                real_reader = PdfReader
+
+                def fake_cmp_reader(path):
+                    r = real_reader(path)
+                    if Path(path).name == "sample.pdf":
+                        eng = Path(path).parent.name
+                        return SimpleNamespace(
+                            pages=[SimpleNamespace(extract_text=lambda: f"Sample output from {eng}")]
+                        )
+                    return r
+
+                with (
+                    patch("textbook_scanner.pipeline.compare.ocr_document", side_effect=fake_cmp_ocr),
+                    patch("textbook_scanner.pipeline.compare.PdfReader", side_effect=fake_cmp_reader),
+                ):
+                    compare_ocr(pid, ctx, selected=[2])
+
+                client = TestClient(app)
+                html = client.get(f"/projects/{pid}").text
+                self.assertIn("Neural OCR (PP-OCRv6)", html)
+                self.assertIn("Classic Tesseract", html)
+                self.assertIn('data-compare-tab="2"', html)
+                self.assertIn("Sample output from rapidocr", html)
+                self.assertIn("Sample output from tesseract", html)
+
 
 if __name__ == "__main__":
     unittest.main()

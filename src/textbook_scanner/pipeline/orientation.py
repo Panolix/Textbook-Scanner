@@ -233,6 +233,25 @@ def detect_rotation(
     return {"angle": angle, "status": status} if detailed else angle
 
 
+def quick_verify_rotation(
+    image: np.ndarray, expected_angle: int, *, language: str = "deu"
+) -> dict:
+    """Verify the expected consensus angle in one pass; fall back to full check on outliers."""
+    engine = _get_rapid_orient_engine()
+    if engine is not None:
+        sample = _downscaled(image, 1600)
+        try:
+            _, chars, mean_conf = _rapid_score(engine, sample, int(expected_angle))
+            if chars >= 6 and mean_conf >= 0.72:
+                return {"angle": int(expected_angle), "status": "checked"}
+        except Exception:
+            pass
+        res = detect_rotation(sample, detailed=True, language=language)
+        return res if isinstance(res, dict) else {"angle": int(res), "status": "checked"}
+    res = detect_rotation(image, detailed=True, language=language)
+    return res if isinstance(res, dict) else {"angle": int(res), "status": "checked"}
+
+
 def _detect_rotation(
     image: np.ndarray, temp_dir: Path, language: str
 ) -> tuple[int, str]:

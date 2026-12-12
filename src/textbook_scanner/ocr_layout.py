@@ -9,7 +9,10 @@ pages and short-cell tables keep the fast untouched single-pass path.
 from __future__ import annotations
 
 import copy
+import json
+import os
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Sequence
 
@@ -837,6 +840,101 @@ def _psm_for_block(
     return 6 if is_narrow_prose else None
 
 
+def _extract_table_rows(tree: OcrElement | None) -> list[list[str]]:
+    """Reconstruct aligned cell rows from OCR word boxes inside a table region."""
+    if tree is None:
+        return []
+    tokens: list[tuple[float, float, float, float, str]] = []
+    for word in tree.iter_by_class(OcrClass.WORD):
+        bbox = getattr(word, "bbox", None)
+        txt = (getattr(word, "text", None) or word.get_text_recursive() or "").strip()
+        if bbox is None or not txt:
+            continue
+        tokens.append((float(bbox.left), float(bbox.top), float(bbox.right), float(bbox.bottom), txt))
+    if len(tokens) < 2:
+        return []
+    heights = sorted(max(4.0, b[3] - b[1]) for b in tokens)
+    med_h = heights[len(heights) // 2]
+
+    # Cluster words into visual horizontal lines.
+    row_groups: list[list] = []
+    for tok in sorted(tokens, key=lambda t: ((t[1] + t[3]) * 0.5, t[0])):
+        cy = (tok[1] + tok[3]) * 0.5
+        if row_groups and abs(cy - row_groups[-1][0]) <= med_h * 0.65:
+            row_groups[-1][1].append(tok)
+            row_groups[-1][0] = sum((p[1] + p[3]) * 0.5 for p in row_groups[-1][1]) / len(
+                row_groups[-1][1]
+            )
+        else:
+            row_groups.append([cy, [tok]])
+    if len(row_groups) < 2:
+        return []
+
+    # Merge tightly spaced words on each line into cells split by wider gaps (> 1.8 * med_h).
+    cell_rows: list[list[tuple[float, str]]] = []
+    all_x_starts: list[float] = []
+    for _, line_words in row_groups:
+        line_words.sort(key=lambda t: t[0])
+        cells: list[tuple[float, float, list[str]]] = [
+            (line_words[0][0], line_words[0][2], [line_words[0][4]])
+        ]
+        for wx0, _, wx1, _, wtxt in line_words[1:]:
+            prev_x0, prev_x1, parts = cells[-1]
+            if wx0 - prev_x1 <= med_h * 1.8:
+                parts.append(wtxt)
+                cells[-1] = (prev_x0, max(prev_x1, wx1), parts)
+            else:
+                cells.append((wx0, wx1, [wtxt]))
+        row_cells = [(cx0, " ".join(parts).strip()) for cx0, _, parts in cells if parts]
+        if row_cells:
+            cell_rows.append(row_cells)
+            all_x_starts.extend(cx0 for cx0, _ in row_cells)
+
+    if len(cell_rows) < 2 or not all_x_starts:
+        return []
+    # Cluster cell left positions into table column anchors.
+    anchors: list[float] = []
+    col_tol = max(18.0, med_h * 2.2)
+    for x in sorted(all_x_starts):
+        placed = False
+        for idx, anchor in enumerate(anchors):
+            if abs(x - anchor) <= col_tol:
+                anchors[idx] = (anchor + x) * 0.5
+                placed = True
+                break
+        if not placed:
+            anchors.append(x)
+    anchors.sort()
+    if len(anchors) < 2 or sum(len(r) >= 2 for r in cell_rows) < 2:
+        return []
+
+    grid: list[list[str]] = []
+    for row_cells in cell_rows:
+        out_row = [""] * len(anchors)
+        for cx0, ctxt in row_cells:
+            col_idx = min(range(len(anchors)), key=lambda idx: abs(anchors[idx] - cx0))
+            out_row[col_idx] = (out_row[col_idx] + " " + ctxt).strip() if out_row[col_idx] else ctxt
+        if any(out_row):
+            grid.append(out_row)
+    return grid
+
+
+def _record_page_structure(page_number: int, items: list[dict]) -> None:
+    """Persist structured per-page OCR blocks for bookmarks and Markdown export when requested."""
+    raw_dir = os.environ.get("TEXTBOOK_SCANNER_STRUCTURED_DIR", "").strip()
+    if not raw_dir or page_number < 0:
+        return
+    try:
+        out_dir = Path(raw_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        target = out_dir / f"page_{int(page_number):06d}.json"
+        tmp = out_dir / f".tmp-{uuid.uuid4().hex}.json"
+        tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        pass
+
+
 def _generate_layout_ocr(
     input_file: Path,
     options,
@@ -853,9 +951,19 @@ def _generate_layout_ocr(
         bool(dl_blocks)
         or any((bx1 - bx0) < fw * 0.90 for (bx0, _, bx1, _) in blocks)
     )
+    collect_structure = bool(os.environ.get("TEXTBOOK_SCANNER_STRUCTURED_DIR", "").strip())
 
     if not has_columns or len(blocks) <= 1:
-        return run_single(input_file, options, page_number, None, dpi)
+        tree, txt = run_single(input_file, options, page_number, None, dpi)
+        if collect_structure and txt and txt.strip():
+            lbl = dl_blocks[0].label if dl_blocks else "text"
+            entry: dict = {"label": lbl, "text": txt.strip()}
+            if lbl == "table":
+                rows = _extract_table_rows(tree)
+                if rows:
+                    entry["table_rows"] = rows
+            _record_page_structure(page_number, [entry])
+        return tree, txt
 
     all_siblings = (
         [(b.bbox[0], b.bbox[1], b.bbox[2], b.bbox[3], b.is_visual) for b in dl_blocks]
@@ -867,6 +975,7 @@ def _generate_layout_ocr(
         td_path = Path(td)
         page_children: list[OcrElement] = []
         text_parts: list[str] = []
+        structured_items: list[dict] = []
         for idx, block in enumerate(blocks):
             dl_blk = dl_blocks[idx] if dl_blocks else None
             if skip_image_blocks and dl_blk and dl_blk.label in {
@@ -903,7 +1012,19 @@ def _generate_layout_ocr(
                 _shift_element(child, dx, dy, float(fw), float(fh))
                 page_children.append(child)
             if blk_txt and blk_txt.strip():
-                text_parts.append(blk_txt.strip())
+                cleaned_blk = blk_txt.strip()
+                text_parts.append(cleaned_blk)
+                if collect_structure:
+                    lbl = dl_blk.label if dl_blk else "text"
+                    entry = {"label": lbl, "text": cleaned_blk}
+                    if lbl == "table":
+                        rows = _extract_table_rows(region_tree)
+                        if rows:
+                            entry["table_rows"] = rows
+                    structured_items.append(entry)
+
+    if collect_structure:
+        _record_page_structure(page_number, structured_items)
 
     root = OcrElement(
         ocr_class=OcrClass.PAGE,

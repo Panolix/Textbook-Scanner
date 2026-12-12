@@ -120,6 +120,10 @@ _V1_PROJECT_COLUMNS = {
     "raw_hash": "TEXT NOT NULL DEFAULT ''",
     "output_hash": "TEXT NOT NULL DEFAULT ''",
     "first_printed_page": "INTEGER",
+    "lighting_strength": "INTEGER NOT NULL DEFAULT 75",
+    "glare_reduction": "INTEGER NOT NULL DEFAULT 0",
+    "export_markdown": "INTEGER NOT NULL DEFAULT 0",
+    "output_md": "TEXT NOT NULL DEFAULT ''",
 }
 
 _V1_PAGE_COLUMNS = {
@@ -196,9 +200,23 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    _ensure_columns(
+        conn,
+        "projects",
+        {
+            "lighting_strength": "INTEGER NOT NULL DEFAULT 75",
+            "glare_reduction": "INTEGER NOT NULL DEFAULT 0",
+            "export_markdown": "INTEGER NOT NULL DEFAULT 0",
+            "output_md": "TEXT NOT NULL DEFAULT ''",
+        },
+    )
+
+
 MIGRATIONS = {
     1: _migrate_v1,
     2: _migrate_v2,
+    3: _migrate_v3,
 }
 
 
@@ -332,12 +350,16 @@ def update_project(project_id: int, **fields: Any) -> None:
         "ocr_language",
         "auto_wb",
         "level_lighting",
+        "lighting_strength",
+        "glare_reduction",
+        "export_markdown",
         "auto_rotate",
         "smart_crop",
         "dewarp",
         "smart_dewarp",
         "output_pdf",
         "output_txt",
+        "output_md",
         "original_catalog",
         "import_source_dir",
         "import_config",

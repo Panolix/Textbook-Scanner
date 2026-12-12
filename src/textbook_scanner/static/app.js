@@ -673,5 +673,32 @@
     } finally { button.disabled = busy; }
   }));
   filterPages();
+  const lightToggle = document.getElementById('level-lighting-toggle');
+  const lightRange = document.getElementById('lighting-strength');
+  const lightVal = document.getElementById('lighting-strength-value');
+  if (lightRange && lightVal) {
+    const syncLight = () => {
+      lightVal.textContent = `${lightRange.value}%`;
+      if (lightToggle) lightRange.disabled = busy || !lightToggle.checked;
+    };
+    lightRange.addEventListener('input', syncLight);
+    lightToggle?.addEventListener('change', syncLight);
+    syncLight();
+  }
+  document.querySelectorAll('[data-fill-compare]').forEach(button => button.addEventListener('click', () => {
+    const input = document.getElementById('comparison-pages');
+    if (input) { input.value = button.dataset.fillCompare || ''; input.focus(); }
+  }));
+  const compareTabs = [...document.querySelectorAll('[data-compare-tab]')];
+  const comparePanels = [...document.querySelectorAll('[data-compare-panel]')];
+  compareTabs.forEach(tab => tab.addEventListener('click', () => {
+    const pno = tab.dataset.compareTab;
+    compareTabs.forEach(t => {
+      const active = t.dataset.compareTab === pno;
+      t.classList.toggle('btn-primary', active);
+      t.setAttribute('aria-selected', String(active));
+    });
+    comparePanels.forEach(panelEl => panelEl.classList.toggle('hidden', panelEl.dataset.comparePanel !== pno));
+  }));
   if (panel?.dataset.jobId) { activeJob = panel.dataset.jobId; setBusy(true); pollJob(); }
 })();

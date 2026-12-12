@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -146,10 +147,18 @@ def _prune_pdf_history(history_dir: Path, keep: int = _MAX_PDF_HISTORY) -> None:
 
 
 def ocr_document(
-    source: Path, output: Path, sidecar: Path, engine: str, languages: list[str], ctx
+    source: Path,
+    output: Path,
+    sidecar: Path,
+    engine: str,
+    languages: list[str],
+    ctx,
 ) -> None:
     """Run OCR in an owned child process so cancellation cannot damage published output."""
     env = settings.tesseract_env()
+    structured_dir = Path(output).parent / "structured"
+    structured_dir.mkdir(parents=True, exist_ok=True)
+    env["TEXTBOOK_SCANNER_STRUCTURED_DIR"] = str(structured_dir)
     if engine == "rapidocr":
         for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_medium.onnx"):
             ensure_file("rapidocr", name, getattr(ctx, "check_cancelled", None))
@@ -182,10 +191,16 @@ def ocr_document(
         import ocrmypdf
 
         with _DIRECT_ENV_LOCK:
-            previous = {key: os.environ.get(key) for key in ("PATH", "TESSDATA_PREFIX")}
+            previous = {
+                key: os.environ.get(key)
+                for key in ("PATH", "TESSDATA_PREFIX", "TEXTBOOK_SCANNER_STRUCTURED_DIR")
+            }
             try:
                 for key in previous:
-                    os.environ[key] = env[key]
+                    if key in env:
+                        os.environ[key] = env[key]
+                    else:
+                        os.environ.pop(key, None)
                 code = ocrmypdf.ocr(
                     str(source),
                     str(output),
@@ -336,10 +351,136 @@ def _set_printed_labels(writer, first: int, pages) -> None:
     writer.set_page_label(start, len(pages) - 1, PageLabelStyle.DECIMAL, start=number)
 
 
+def _clean_heading_text(raw: str) -> str:
+    text = dehyphenate_text((raw or "").strip())
+    text = re.sub(r"\s+", " ", text).strip(" \t-–—·•|:")
+    if len(text) < 3 or len(text) > 110:
+        return ""
+    if not re.search(r"[A-Za-zÄÖÜäöüß]", text):
+        return ""
+    return text
+
+
+def _collect_structured_pages(structured_dir: Path, count: int) -> list[list[dict]]:
+    pages_data: list[list[dict]] = []
+    for idx in range(count):
+        path = structured_dir / f"page_{idx:06d}.json"
+        raw = read_json(path, [])
+        pages_data.append(raw if isinstance(raw, list) else [])
+    return pages_data
+
+
+def _extract_pdf_bookmarks(structured_pages: list[list[dict]]) -> list[tuple[int, int, str]]:
+    bookmarks: list[tuple[int, int, str]] = []
+    last_title = ""
+    for page_idx, items in enumerate(structured_pages):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            label = item.get("label")
+            if label not in ("doc_title", "paragraph_title"):
+                continue
+            title = _clean_heading_text(str(item.get("text") or ""))
+            if not title or title == last_title:
+                continue
+            level = 0 if label == "doc_title" else 1
+            bookmarks.append((page_idx, level, title))
+            last_title = title
+    return bookmarks
+
+
+def _set_pdf_bookmarks(writer: PdfWriter, bookmarks: list[tuple[int, int, str]]) -> int:
+    current_chapter = None
+    count = 0
+    for page_idx, level, title in bookmarks:
+        if level == 0:
+            current_chapter = writer.add_outline_item(title=title, page_number=page_idx)
+        else:
+            writer.add_outline_item(
+                title=title,
+                page_number=page_idx,
+                parent=current_chapter,
+            )
+        count += 1
+    return count
+
+
+def _format_table_md(rows: list[list[str]]) -> str:
+    if not rows:
+        return ""
+    cols = max(len(r) for r in rows)
+    if cols < 2:
+        return ""
+    def _esc(cell: str) -> str:
+        return re.sub(r"\s+", " ", (cell or "").strip()).replace("|", r"\|")
+    norm = [[_esc(r[c] if c < len(r) else "") for c in range(cols)] for r in rows]
+    header = "| " + " | ".join(norm[0]) + " |"
+    sep = "| " + " | ".join(["---"] * cols) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in norm[1:]]
+    return "\n".join([header, sep, *body])
+
+
+def _build_structured_markdown(
+    book_title: str,
+    structured_pages: list[list[dict]],
+    texts: list[str],
+    pages: list,
+    first_printed: int | None,
+) -> str:
+    lines: list[str] = [f"# {book_title.strip() or 'Textbook'}", ""]
+    skip_labels = {"header", "footer", "number", "header_image", "footer_image"}
+    for idx, (page, raw_text) in enumerate(zip(pages, texts, strict=True)):
+        display_no = (
+            first_printed + int(page["page_no"]) - 1
+            if first_printed is not None
+            else int(page["page_no"])
+        )
+        lines.append(f"## Page {display_no}")
+        lines.append("")
+        items = structured_pages[idx] if idx < len(structured_pages) else []
+        rendered_any = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "text")
+            if label in skip_labels:
+                continue
+            if label == "table" and isinstance(item.get("table_rows"), list):
+                table_md = _format_table_md(item["table_rows"])
+                if table_md:
+                    lines.append(table_md)
+                    lines.append("")
+                    rendered_any = True
+                    continue
+            body = dehyphenate_text(str(item.get("text") or "").strip())
+            if not body:
+                continue
+            rendered_any = True
+            if label == "doc_title":
+                heading = _clean_heading_text(body) or re.sub(r"\s+", " ", body)
+                lines.append(f"### {heading}")
+            elif label == "paragraph_title":
+                heading = _clean_heading_text(body) or re.sub(r"\s+", " ", body)
+                lines.append(f"#### {heading}")
+            elif label == "figure_title":
+                lines.append(f"*{re.sub(r'\\s+', ' ', body)}*")
+            elif label in ("aside_text", "abstract"):
+                lines.extend(f"> {line}" if line else ">" for line in body.splitlines())
+            else:
+                lines.append(body)
+            lines.append("")
+        if not rendered_any:
+            fallback = dehyphenate_text((raw_text or "").strip())
+            if fallback:
+                lines.append(fallback)
+                lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def _export_finished_pdf(
     project, output_pdf: Path, ctx: JobContext | StageContext
 ) -> Path | None:
-    """Copy finished searchable PDF to the configured output folder using the book title."""
+    """Copy finished searchable PDF (and Markdown sidecar if enabled) to the configured folder."""
     export_dir = db.get_setting("default_output_dir", "").strip()
     if not export_dir or not output_pdf.is_file():
         return None
@@ -352,6 +493,21 @@ def _export_finished_pdf(
         shutil.copy2(output_pdf, tmp)
         tmp.replace(dest)
         ctx.log(f"Saved finished PDF to {dest}")
+        export_md = (
+            bool(project["export_markdown"])
+            if "export_markdown" in project.keys()
+            else False
+        )
+        source_md = output_pdf.parent / "book.md"
+        if export_md and source_md.is_file():
+            md_dest = target_dir / db.safe_filename(project["title"], ".md")
+            md_tmp = md_dest.with_name(f".{md_dest.name}-{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                shutil.copy2(source_md, md_tmp)
+                md_tmp.replace(md_dest)
+                ctx.log(f"Saved structured Markdown to {md_dest}")
+            finally:
+                md_tmp.unlink(missing_ok=True)
         return dest
     except OSError as exc:
         if tmp is not None:
@@ -396,9 +552,11 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
     engine = choose_engine(project, pages)
     language_value = (project["ocr_language"] or "deu").strip()
     languages = [part for part in language_value.split("+") if part] or ["deu"]
+    proj_keys = set(project.keys()) if hasattr(project, "keys") else set(project)
+    export_md = bool(project["export_markdown"]) if "export_markdown" in proj_keys else False
     revision = fingerprint(
         {
-            "pipeline": 4,
+            "pipeline": 5,
             "runtime": runtime_versions(),
             "models": model_identity(),
             "raw": project["raw_hash"],
@@ -406,6 +564,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             "languages": languages,
             "expectations": [p["expected_phrases"] for p in pages],
             "first_printed_page": project["first_printed_page"],
+            "export_markdown": int(export_md),
         }
     )
     if (
@@ -425,6 +584,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         temporary = Path(directory)
         candidate = temporary / "book.pdf"
         sidecar = temporary / "book.txt"
+        structured_dir = temporary / "structured"
         ocr_document(raw_pdf, candidate, sidecar, engine, languages, ctx)
         reader, texts = _read_ocr_pdf(candidate, len(pages))
         expectations = [json.loads(page["expected_phrases"]) for page in pages]
@@ -438,7 +598,12 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         replacements = _retry_before_curl(
             project, pages, failed_indexes, temporary, engine, languages, ctx
         )
-        if replacements or project["first_printed_page"] is not None:
+        structured_pages = _collect_structured_pages(structured_dir, len(pages))
+        for replaced_idx in replacements:
+            if 0 <= replaced_idx < len(structured_pages):
+                structured_pages[replaced_idx] = []
+        bookmarks = _extract_pdf_bookmarks(structured_pages)
+        if replacements or bookmarks or project["first_printed_page"] is not None:
             checkpoint(ctx)
             writer = PdfWriter(clone_from=reader)
             for index, alternate in replacements.items():
@@ -452,6 +617,9 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
                 writer.compress_identical_objects(remove_duplicates=False)
             if project["first_printed_page"] is not None:
                 _set_printed_labels(writer, project["first_printed_page"], pages)
+            if bookmarks:
+                added_bookmarks = _set_pdf_bookmarks(writer, bookmarks)
+                ctx.log(f"Added {added_bookmarks} PDF chapter bookmark(s)")
             candidate = temporary / "validated.pdf"
             with candidate.open("wb") as stream:
                 writer.write(stream)
@@ -515,6 +683,21 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             (report_file, root / "out/report.json"),
             (candidate, output_pdf),
         ]
+        if export_md:
+            md_temp = temporary / "book.md"
+            md_temp.write_text(
+                _build_structured_markdown(
+                    project["title"],
+                    structured_pages,
+                    texts,
+                    pages,
+                    project["first_printed_page"],
+                ),
+                encoding="utf-8",
+            )
+            promote.insert(1, (md_temp, root / "out/book.md"))
+        else:
+            (root / "out/book.md").unlink(missing_ok=True)
         old_files = {}
         completed = []
         for _, destination in promote:
@@ -535,10 +718,12 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
                     destination.unlink(missing_ok=True)
             raise
     sidecar = root / "out/book.txt"
+    md_out = root / "out/book.md"
     db.update_project(
         project_id,
         output_pdf=str(output_pdf),
         output_txt=str(sidecar) if sidecar.exists() else "",
+        output_md=str(md_out) if (export_md and md_out.exists()) else "",
         status="done",
         ocr_revision=revision,
         output_hash=file_hash(output_pdf),

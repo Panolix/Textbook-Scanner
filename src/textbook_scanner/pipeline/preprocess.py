@@ -195,9 +195,61 @@ def level_page_lighting(
     target_rgb = target_white * (
         neutralize_cast + (1.0 - neutralize_cast) * (bg / np.maximum(bg_luma, 1.0))
     )
-    gain = np.clip(target_rgb / bg, 0.88, 1.48)
+    gain_cap = 1.48 + max(0.0, float(strength) - 0.75) * 1.4
+    gain = np.clip(target_rgb / bg, 0.88, gain_cap)
     blended_gain = (1.0 - strength) + gain * strength
     return np.clip(image.astype(np.float32) * blended_gain, 0, 255).astype(np.uint8)
+
+
+def reduce_glare(image: np.ndarray) -> np.ndarray:
+    """Recover local ink contrast inside washed-out overhead glare patches on glossy pages."""
+    h, w = image.shape[:2]
+    if min(h, w) < 32:
+        return image
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    luma = lab[..., 0]
+    chroma = np.sqrt((lab[..., 1] - 128.0) ** 2 + (lab[..., 2] - 128.0) ** 2)
+
+    scale = min(1.0, 640.0 / max(h, w))
+    sw, sh = max(32, round(w * scale)), max(32, round(h * scale))
+    small_l = cv2.resize(luma, (sw, sh), interpolation=cv2.INTER_AREA)
+    small_c = cv2.resize(chroma, (sw, sh), interpolation=cv2.INTER_AREA)
+
+    # Local bright paper ceiling and raised dark-ink floor indicate specular reflection.
+    k_bg = max(15, (min(sh, sw) // 16) | 1)
+    bright_local = cv2.GaussianBlur(
+        cv2.dilate(small_l, np.ones((9, 9), np.uint8)),
+        (0, 0),
+        sigmaX=max(8.0, k_bg * 0.45),
+        sigmaY=max(8.0, k_bg * 0.45),
+    )
+    ink_floor = cv2.GaussianBlur(
+        cv2.erode(small_l, np.ones((7, 7), np.uint8)),
+        (0, 0),
+        sigmaX=max(6.0, k_bg * 0.35),
+        sigmaY=max(6.0, k_bg * 0.35),
+    )
+    # Specular veil lifts both paper (>222) and printed strokes (>72) while flattening chroma.
+    veil_small = (
+        np.clip((bright_local - 218.0) / 30.0, 0.0, 1.0)
+        * np.clip((ink_floor - 52.0) / 85.0, 0.0, 1.0)
+        * np.clip((26.0 - small_c) / 18.0, 0.15, 1.0)
+    )
+    if float(np.percentile(veil_small, 95)) < 0.08:
+        return image
+
+    veil = cv2.resize(veil_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    local_paper = cv2.resize(bright_local, (w, h), interpolation=cv2.INTER_LINEAR)
+    local_floor = cv2.resize(ink_floor, (w, h), interpolation=cv2.INTER_LINEAR)
+    # Stretch only pixels sitting below the bright paper surface back toward true dark ink.
+    below = np.maximum(0.0, local_paper - luma)
+    span = np.maximum(24.0, local_paper - np.minimum(local_paper - 24.0, local_floor * 0.85))
+    normalized = np.clip(1.0 - (below / span), 0.0, 1.0)
+    gamma_l = np.clip((normalized ** 1.45) * 246.0, 0.0, 255.0)
+    # Only darken ink/midtones inside glare; keep white paper background bright.
+    mask = veil * np.clip((local_paper - luma - 6.0) / 28.0, 0.0, 1.0) * 0.80
+    lab[..., 0] = np.clip(luma * (1.0 - mask) + np.minimum(luma, gamma_l) * mask, 0.0, 255.0)
+    return cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def warp_page(image: np.ndarray, points: np.ndarray, margin: int = 12) -> np.ndarray:
@@ -553,10 +605,19 @@ def _preprocess_one_page(
             image = apply_rotation(image, page["rotation_override"])
             flags.append(f"manual_rotation:{page['rotation_override']}")
         side = page["side"] if "side" in page.keys() and page["side"] else "single"
+        proj_keys = set(project.keys()) if hasattr(project, "keys") else set(project)
+        raw_strength = project["lighting_strength"] if "lighting_strength" in proj_keys else 75
+        light_strength = max(0.25, min(1.0, float(raw_strength) / 100.0))
         if project["level_lighting"] and "flatfield" not in flags:
-            image = level_page_lighting(image, side=side)
+            image = level_page_lighting(image, side=side, strength=light_strength)
             flags.append("leveled_lighting")
-            logs.append(f"Page {page_no}: leveled uneven lighting (soft flatbed)")
+            logs.append(
+                f"Page {page_no}: leveled uneven lighting (strength {int(round(light_strength * 100))}%)"
+            )
+        if proj_keys and project["glare_reduction"] if "glare_reduction" in proj_keys else False:
+            image = reduce_glare(image)
+            flags.append("glare_reduced")
+            logs.append(f"Page {page_no}: reduced overhead highlight glare")
         before_dewarp = work_path.with_name(work_path.stem + "_before_dewarp.jpg")
         report_path = work_path.with_suffix(".dewarp.json")
         report = {

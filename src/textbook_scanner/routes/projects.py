@@ -185,6 +185,48 @@ def backup_book(project_id: int):
     )
 
 
+def _build_comparison_samples(comparison: dict | None, out_dir: Path) -> list[dict]:
+    if not isinstance(comparison, dict) or not isinstance(comparison.get("engines"), dict):
+        return []
+    engines = comparison["engines"]
+    sample_pages = list(comparison.get("sample_pages") or [])
+    per_engine: dict[str, dict[int, dict]] = {}
+    for eng in ("rapidocr", "tesseract"):
+        res = engines.get(eng) if isinstance(engines.get(eng), dict) else {}
+        by_page: dict[int, dict] = {}
+        pages_list = res.get("pages") if isinstance(res.get("pages"), list) else []
+        txt_file = out_dir / f"compare-{eng}.txt"
+        txt_parts = (
+            txt_file.read_text(encoding="utf-8", errors="replace").split("\n\f\n")
+            if txt_file.is_file()
+            else []
+        )
+        for idx, entry in enumerate(pages_list):
+            if not isinstance(entry, dict) or "page_no" not in entry:
+                continue
+            pno = int(entry["page_no"])
+            text = entry.get("text")
+            if text is None and idx < len(txt_parts):
+                text = txt_parts[idx]
+            text = str(text or "")
+            by_page[pno] = {
+                "text": text,
+                "characters": int(entry.get("characters", len(text))),
+                "words": int(entry.get("words", len(text.split()))),
+            }
+            if pno not in sample_pages:
+                sample_pages.append(pno)
+        per_engine[eng] = by_page
+    return [
+        {
+            "page_no": int(pno),
+            "rapidocr": per_engine["rapidocr"].get(int(pno)),
+            "tesseract": per_engine["tesseract"].get(int(pno)),
+        }
+        for pno in sample_pages
+    ]
+
+
 @router.get("/projects/{project_id}", response_class=HTMLResponse)
 def project_detail(request: Request, project_id: int):
     project = db.get_project(project_id)
@@ -209,11 +251,33 @@ def project_detail(request: Request, project_id: int):
     pdf_filename = db.pdf_filename_for(project["title"])
     raw_filename = db.safe_filename(project["title"], "_raw.pdf")
     txt_filename = db.safe_filename(project["title"], ".txt")
+    md_filename = db.safe_filename(project["title"], ".md")
     exported_pdf_path = ""
     if default_output_dir:
         candidate_export = Path(default_output_dir) / pdf_filename
         if candidate_export.is_file():
             exported_pdf_path = str(candidate_export.resolve())
+    comparison_valid = (
+        comparison
+        if isinstance(comparison, dict) and isinstance(comparison.get("engines"), dict)
+        else None
+    )
+    comparison_samples = _build_comparison_samples(comparison_valid, out_dir)
+    flagged_page_nos = [
+        p["page_no"]
+        for p in pages
+        if not p["excluded"]
+        and (
+            ocr_checks.get(p["page_no"], {}).get("warning") in ("no_text", "low_text")
+            or (
+                not p["approved"]
+                and (
+                    p["status"] == "error"
+                    or templates.env.tests["attention"](p["flags"])
+                )
+            )
+        )
+    ]
     return templates.TemplateResponse(
         request,
         "project.html",
@@ -230,34 +294,21 @@ def project_detail(request: Request, project_id: int):
             "pdf_filename": pdf_filename,
             "raw_filename": raw_filename,
             "txt_filename": txt_filename,
+            "md_filename": md_filename,
             "pdf_exists": (out_dir / "book.pdf").exists(),
             "raw_exists": (out_dir / "book_raw.pdf").exists(),
             "txt_exists": (out_dir / "book.txt").exists(),
+            "md_exists": (out_dir / "book.md").exists(),
             "stale_output": project["status"] != "done"
             or not project["ocr_revision"]
             or report_runtime != runtime_versions(),
-            "comparison": comparison
-            if isinstance(comparison, dict)
-            and isinstance(comparison.get("engines"), dict)
-            else None,
+            "comparison": comparison_valid,
+            "comparison_samples": comparison_samples,
             "comparison_current": comparison_current,
             "ocr_checks": ocr_checks,
             "included_count": sum(not p["excluded"] for p in pages),
-            "flagged_count": sum(
-                not p["excluded"]
-                and (
-                    ocr_checks.get(p["page_no"], {}).get("warning")
-                    in ("no_text", "low_text")
-                    or (
-                        not p["approved"]
-                        and (
-                            p["status"] == "error"
-                            or templates.env.tests["attention"](p["flags"])
-                        )
-                    )
-                )
-                for p in pages
-            ),
+            "flagged_count": len(flagged_page_nos),
+            "flagged_sample_str": ", ".join(str(n) for n in flagged_page_nos[:10]),
             "reference_wb_only_count": sum(
                 "reference_wb_only" in page["flags"] for page in pages
             ),
@@ -290,6 +341,9 @@ def save_settings(
     first_printed_page: str | None = Form(None),
     auto_wb: str = Form(""),
     level_lighting: str = Form(""),
+    lighting_strength: int = Form(75),
+    glare_reduction: str = Form(""),
+    export_markdown: str = Form(""),
     auto_rotate: str = Form(""),
     smart_crop: str = Form(""),
     dewarp: str = Form(""),
@@ -359,6 +413,9 @@ def save_settings(
         else "deu",
         auto_wb=1 if auto_wb == "on" else 0,
         level_lighting=1 if level_lighting == "on" else 0,
+        lighting_strength=max(25, min(100, int(lighting_strength))),
+        glare_reduction=1 if glare_reduction == "on" else 0,
+        export_markdown=1 if export_markdown == "on" else 0,
         auto_rotate=1 if auto_rotate == "on" else 0,
         smart_crop=1 if smart_crop == "on" else 0,
         dewarp=1 if dewarp == "on" else 0,
@@ -381,6 +438,8 @@ def save_settings(
                 "dpi",
                 "auto_wb",
                 "level_lighting",
+                "lighting_strength",
+                "glare_reduction",
                 "dewarp",
                 "smart_dewarp",
                 "flatfield_page",
@@ -392,7 +451,7 @@ def save_settings(
             db.update_project(project_id, status="needs_preprocess")
         elif any(
             project[key] != updated[key]
-            for key in ("ocr_engine", "ocr_language", "first_printed_page")
+            for key in ("ocr_engine", "ocr_language", "first_printed_page", "export_markdown")
         ):
             db.update_project(project_id, status="needs_ocr")
     if start_import == "1":
@@ -550,6 +609,7 @@ def output_file(project_id: int, filename: str, download: int = 0):
     pdf_filename = db.pdf_filename_for(project["title"])
     raw_filename = db.safe_filename(project["title"], "_raw.pdf")
     txt_filename = db.safe_filename(project["title"], ".txt")
+    md_filename = db.safe_filename(project["title"], ".md")
     alias_map = {
         "book.pdf": ("book.pdf", pdf_filename),
         pdf_filename: ("book.pdf", pdf_filename),
@@ -557,6 +617,8 @@ def output_file(project_id: int, filename: str, download: int = 0):
         raw_filename: ("book_raw.pdf", raw_filename),
         "book.txt": ("book.txt", txt_filename),
         txt_filename: ("book.txt", txt_filename),
+        "book.md": ("book.md", md_filename),
+        md_filename: ("book.md", md_filename),
     }
     target_name, download_name = alias_map.get(filename, (filename, filename))
     path = (out_dir / target_name).resolve()

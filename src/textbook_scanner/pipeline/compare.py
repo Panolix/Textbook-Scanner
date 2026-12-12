@@ -3,6 +3,7 @@
 import json
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
@@ -17,7 +18,7 @@ from ..provenance import (
     write_json,
     project_for_job,
 )
-from ..qa import phrase_check
+from ..qa import dehyphenate_text, phrase_check
 from .preprocess import preprocess_project
 from .build_pdf import build_pdf
 from .ocr import choose_engine, ocr_document
@@ -34,15 +35,19 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
     project = project_for_job(project_id, ctx)
     pages = output_pages(project)
     if not selected:
-        selected = list(
-            dict.fromkeys(
-                [
-                    pages[0]["page_no"],
-                    pages[len(pages) // 2]["page_no"],
-                    pages[-1]["page_no"],
-                ]
-            )
-        )
+        if len(pages) >= 6:
+            picks = [
+                pages[max(1, len(pages) // 10)]["page_no"],
+                pages[len(pages) // 2]["page_no"],
+                pages[min(len(pages) - 2, int(len(pages) * 0.85))]["page_no"],
+            ]
+        else:
+            picks = [
+                pages[0]["page_no"],
+                pages[len(pages) // 2]["page_no"],
+                pages[-1]["page_no"],
+            ]
+        selected = list(dict.fromkeys(picks))
     samples = [
         (index, page) for index, page in enumerate(pages) if page["page_no"] in selected
     ]
@@ -69,6 +74,7 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
             folder = temporary / engine
             folder.mkdir()
             candidate, sidecar = folder / "sample.pdf", folder / "sample.txt"
+            t0 = time.perf_counter()
             try:
                 ocr_document(
                     source,
@@ -78,14 +84,17 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
                     project["ocr_language"].split("+"),
                     StageContext(ctx, start, end),
                 )
+                elapsed = time.perf_counter() - t0
                 reader = PdfReader(candidate)
                 if len(reader.pages) != len(samples):
                     raise RuntimeError("Comparison engine returned an incomplete PDF")
-                texts = [p.extract_text() or "" for p in reader.pages]
+                texts = [dehyphenate_text(p.extract_text() or "") for p in reader.pages]
                 checks = [
                     dict(
                         page_no=page["page_no"],
                         characters=len(text),
+                        words=len(text.split()),
+                        text=text,
                         **phrase_check(text, json.loads(page["expected_phrases"])),
                     )
                     for (_, page), text in zip(samples, texts)
@@ -95,7 +104,9 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
                 report["engines"][engine] = {
                     "status": "done",
                     "pages": checks,
-                    "characters": sum(map(len, texts)),
+                    "characters": sum(p["characters"] for p in checks),
+                    "words": sum(p["words"] for p in checks),
+                    "duration_s": round(elapsed, 2),
                     "phrase_recall": (expected - missing) / expected
                     if expected
                     else None,

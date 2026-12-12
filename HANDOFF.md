@@ -1,6 +1,6 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-11. Current feature release: **1.0.0**.
+Updated 2026-12-12. Current feature release: **1.1.0**.
 
 Canonical exe: `Textbook Scanner.exe`, **240,975,714 bytes**, SHA-256
 `ADE670D008DDCFE0A9BC551DF25983E3D8461E298E4BBE453DE51CA64C9EA5B5` (0.2.1).

@@ -16,6 +16,7 @@ pypdf: https://github.com/py-pdf/pypdf
 pypdfium2/PDFium: https://github.com/pypdfium2-team/pypdfium2
 pikepdf: https://github.com/pikepdf/pikepdf
 pywebview: https://github.com/r0x0r/pywebview
+Inter font (SIL OFL 1.1): https://github.com/rsms/inter
 UVDoc: https://github.com/tanguymagne/UVDoc
 UVDoc ONNX export: https://huggingface.co/fredcallagan/uvdoc-grid-onnx
 Tesseract language data: https://github.com/tesseract-ocr/tessdata_best

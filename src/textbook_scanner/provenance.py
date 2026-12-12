@@ -25,6 +25,8 @@ PREP_FIELDS = (
     "dpi",
     "auto_wb",
     "level_lighting",
+    "lighting_strength",
+    "glare_reduction",
     "dewarp",
     "smart_dewarp",
     "smart_crop",
@@ -38,6 +40,7 @@ PATH_FIELDS = (
     "flatfield_path",
     "output_pdf",
     "output_txt",
+    "output_md",
 )
 
 _MANIFEST_CACHE_NAME = ".manifest-cache.json"
@@ -157,7 +160,15 @@ def prep_key(project, page, *, calibration_hash=...) -> str:
         )
         calibration_hash = reference_hash(reference_path(project, pages))
     use_curl = curl_enabled(project, page)
-    processing = {key: project[key] for key in PREP_FIELDS}
+    keys = set(project.keys()) if hasattr(project, "keys") else set(project)
+    processing = {
+        key: (
+            project[key]
+            if key in keys
+            else (75 if key == "lighting_strength" else 0)
+        )
+        for key in PREP_FIELDS
+    }
     processing["smart_dewarp"] = int(use_curl)
     if use_curl:
         # Accepted pages now need a verified copy of the pre-curl raster for OCR.

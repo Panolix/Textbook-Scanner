@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2=".3" y2="1">
+      <stop offset="0%" stop-color="#121c30"/>
+      <stop offset="100%" stop-color="#0a0f1a"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity=".2"/>
+      <stop offset="15%" stop-color="#7dd3fc"/>
+      <stop offset="50%" stop-color="#e0f2fe"/>
+      <stop offset="85%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity=".2"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#bg)" stroke="#334c72" stroke-width="1.5"/>
+  <rect x="9" y="14" width="46" height="36" rx="4" fill="#2563eb"/>
+  <path d="M12 17h15l4 2v28l-4-2H12a1.5 1.5 0 0 1-1.5-1.5v-25A1.5 1.5 0 0 1 12 17z" fill="#f8fafc"/>
+  <path d="M52 17H37l-4 2v28l4-2h15a1.5 1.5 0 0 0 1.5-1.5v-25A1.5 1.5 0 0 0 52 17z" fill="#e2e8f0"/>
+  <rect x="15" y="21" width="8" height="2" rx="1" fill="#2563eb"/>
+  <rect x="37" y="21" width="9" height="2" rx="1" fill="#3b82f6"/>
+  <rect x="15" y="25" width="11" height="2" rx="1" fill="#94a3b8"/>
+  <rect x="37" y="25" width="11" height="2" rx="1" fill="#64748b"/>
+  <rect x="15" y="37" width="11" height="2" rx="1" fill="#94a3b8"/>
+  <rect x="37" y="37" width="10" height="2" rx="1" fill="#64748b"/>
+  <rect x="7" y="30.5" width="50" height="3" rx="1.5" fill="url(#beam)"/>
+</svg>
