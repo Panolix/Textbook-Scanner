@@ -1080,6 +1080,102 @@ class ImprovementTests(unittest.TestCase):
                 self.assertIn("Sample output from rapidocr", html)
                 self.assertIn("Sample output from tesseract", html)
 
+    def test_review_fixes_atomic_delete_orientation_gate_collision_and_gpu_fallback(self):
+        from textbook_scanner import gpu
+        from textbook_scanner.pipeline import doclayout, ocr as ocr_mod, orientation
+
+        # REV-02: quick_verify_rotation requires >= 30 chars & >= 0.85 conf before skipping full check
+        with (
+            patch("textbook_scanner.pipeline.orientation._get_rapid_orient_engine", return_value=object()),
+            patch("textbook_scanner.pipeline.orientation._rapid_score", return_value=(4.0, 12, 0.90)),
+            patch("textbook_scanner.pipeline.orientation.detect_rotation", return_value={"angle": 180, "status": "checked"}) as mock_full,
+        ):
+            res = orientation.quick_verify_rotation(np.full((400, 300, 3), 240, dtype=np.uint8), 0)
+            self.assertEqual(res["angle"], 180)
+            mock_full.assert_called_once()
+
+        # REV-04: doclayout.detect_layout returns None cleanly on ONNX inference failure
+        class BrokenSess:
+            def run(self, *_args, **_kw):
+                raise RuntimeError("DML transient error")
+
+        with (
+            patch("textbook_scanner.pipeline.doclayout.is_available", return_value=True),
+            patch("textbook_scanner.pipeline.doclayout._session", return_value=BrokenSess()),
+        ):
+            self.assertIsNone(doclayout.detect_layout(np.full((400, 300, 3), 240, dtype=np.uint8)))
+
+        # REV-04: create_inference_session records runtime CPU fallback in acceleration_summary
+        calls = []
+
+        def fake_session(path, sess_options=None, providers=None):
+            calls.append(providers)
+            if providers and providers[0] != "CPUExecutionProvider":
+                raise RuntimeError("GPU init failed")
+            return object()
+
+        with (
+            patch.object(gpu, "_RUNTIME_CPU_FALLBACK", None),
+            patch("textbook_scanner.gpu.onnx_providers", wraps=gpu.onnx_providers),
+            patch("textbook_scanner.gpu.available_onnx_providers", return_value=("DmlExecutionProvider", "CPUExecutionProvider")),
+            patch("onnxruntime.InferenceSession", side_effect=fake_session),
+        ):
+            gpu.available_onnx_providers.cache_clear()
+            gpu.create_inference_session("dummy.onnx")
+            summary = gpu.acceleration_summary()
+            self.assertFalse(summary["gpu_active"])
+            self.assertIn("CPU fallback", str(summary["detail"]))
+        gpu.available_onnx_providers.cache_clear()
+
+        # Bookmark header deduplication across 3+ distinct pages
+        structured = [
+            [{"label": "doc_title", "text": "Running Book Title"}, {"label": "doc_title", "text": "Chapter One"}],
+            [{"label": "doc_title", "text": "Running Book Title"}, {"label": "paragraph_title", "text": "Section 1.1"}],
+            [{"label": "doc_title", "text": "Running Book Title"}, {"label": "paragraph_title", "text": "Section 1.2"}],
+        ]
+        bms = ocr_mod._extract_pdf_bookmarks(structured)
+        titles = [t for _, _, t in bms]
+        self.assertNotIn("Running Book Title", titles)
+        self.assertEqual(titles, ["Chapter One", "Section 1.1", "Section 1.2"])
+
+        # REV-01 & REV-03: locked-rename aborts without deleting files, and colliding titles disambiguate export names
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            Image.new("RGB", (600, 800), "white").save(cam / "01.jpg")
+            export_dir = root / "exports"
+            with patch.multiple(
+                settings,
+                APP_ROOT=root,
+                DATA_DIR=root / "data",
+                PROJECTS_DIR=root / "projects",
+                DB_PATH=root / "data/app.db",
+                LOG_DIR=root / "data/logs",
+            ):
+                settings.ensure_dirs()
+                db.init_db()
+                db.set_setting("default_output_dir", str(export_dir))
+                p1 = db.create_project("Same Book Title", "", str(cam))
+                p2 = db.create_project("Same Book Title", "", str(cam))
+                n1, col1 = db.export_filename_for(db.get_project(p1), ".pdf")
+                n2, col2 = db.export_filename_for(db.get_project(p2), ".pdf")
+                self.assertTrue(col1 and col2)
+                self.assertNotEqual(n1, n2)
+                self.assertTrue(n1.startswith("Same Book Title ("))
+
+                # Simulate Windows file lock on rename during delete: original project files & DB row stay untouched
+                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None)
+                import_images(p1, ctx)
+                sentinel = Path(db.get_project(p1)["root_dir"]) / "originals"
+                self.assertTrue(sentinel.exists())
+                client = TestClient(app)
+                with patch.object(Path, "rename", side_effect=PermissionError("locked PDF")):
+                    resp = client.post(f"/projects/{p1}/delete", follow_redirects=False)
+                self.assertEqual(resp.status_code, 303)
+                self.assertIsNotNone(db.get_project(p1))
+                self.assertTrue(sentinel.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

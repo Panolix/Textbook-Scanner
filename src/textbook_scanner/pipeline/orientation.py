@@ -242,7 +242,7 @@ def quick_verify_rotation(
         sample = _downscaled(image, 1600)
         try:
             _, chars, mean_conf = _rapid_score(engine, sample, int(expected_angle))
-            if chars >= 6 and mean_conf >= 0.72:
+            if chars >= 30 and mean_conf >= 0.85:
                 return {"angle": int(expected_angle), "status": "checked"}
         except Exception:
             pass

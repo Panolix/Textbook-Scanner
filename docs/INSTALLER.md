@@ -1,9 +1,9 @@
 # Windows installer and release assets
 
-Release **v1.1.0** provides:
+Release **v1.1.1** provides:
 
-- `TextbookScanner-1.1.0-Setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-1.1.0-Windows-x64.zip`: portable app and installation/release notes.
+- `TextbookScanner-1.1.1-Setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-1.1.1-Windows-x64.zip`: portable app and installation/release notes.
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
 The locally built and packaged-tested app payload is the 240,988,245-byte

@@ -6,6 +6,7 @@ import hashlib
 import re
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -249,12 +250,13 @@ def project_detail(request: Request, project_id: int):
     )
     default_output_dir = db.get_setting("default_output_dir", "").strip()
     pdf_filename = db.pdf_filename_for(project["title"])
+    export_pdf_name, export_collision = db.export_filename_for(project, ".pdf")
     raw_filename = db.safe_filename(project["title"], "_raw.pdf")
     txt_filename = db.safe_filename(project["title"], ".txt")
     md_filename = db.safe_filename(project["title"], ".md")
     exported_pdf_path = ""
     if default_output_dir:
-        candidate_export = Path(default_output_dir) / pdf_filename
+        candidate_export = Path(default_output_dir) / export_pdf_name
         if candidate_export.is_file():
             exported_pdf_path = str(candidate_export.resolve())
     comparison_valid = (
@@ -291,6 +293,8 @@ def project_detail(request: Request, project_id: int):
             "out_dir": str(out_dir.resolve()),
             "default_output_dir": default_output_dir,
             "exported_pdf_path": exported_pdf_path,
+            "export_pdf_name": export_pdf_name,
+            "export_collision": export_collision,
             "pdf_filename": pdf_filename,
             "raw_filename": raw_filename,
             "txt_filename": txt_filename,
@@ -579,13 +583,17 @@ def delete_project_route(project_id: int):
         )
     root = Path(project["root_dir"]).resolve()
     projects_root = settings.PROJECTS_DIR.resolve()
+    trashed: Path | None = None
     if root.exists():
         if root == projects_root or not root.is_relative_to(projects_root):
             raise HTTPException(
                 status_code=400, detail="Refusing to delete a folder outside projects"
             )
+        trashed = projects_root / f".deleting-{root.name}-{uuid.uuid4().hex[:8]}"
         try:
-            shutil.rmtree(root)
+            # Atomic folder rename fails immediately on Windows if any file inside is locked,
+            # leaving all originals, pages, and database rows intact rather than half-deleted.
+            root.rename(trashed)
         except OSError as exc:
             return redirect_project(
                 project_id,
@@ -594,6 +602,8 @@ def delete_project_route(project_id: int):
             )
     title = project["title"]
     db.delete_project(project_id)
+    if trashed is not None and trashed.exists():
+        shutil.rmtree(trashed, ignore_errors=True)
     return redirect_url(
         "/", f'Deleted "{title}". Original camera photos were kept untouched.'
     )

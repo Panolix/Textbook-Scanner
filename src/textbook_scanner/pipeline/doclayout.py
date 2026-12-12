@@ -8,6 +8,7 @@ reconciles local successor relations with global precedence into reading order.
 from __future__ import annotations
 
 import heapq
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -453,12 +454,19 @@ def detect_layout(bgr: np.ndarray) -> list[LayoutBlock] | None:
     im_shape = np.array([[800.0, 800.0]], dtype=np.float32)
     scale_factor = np.array([[800.0 / h, 800.0 / w]], dtype=np.float32)
 
-    with _SESSION_LOCK:
-        sess = _session()
-        outs = sess.run(
-            None,
-            {"im_shape": im_shape, "image": blob, "scale_factor": scale_factor},
+    try:
+        with _SESSION_LOCK:
+            sess = _session()
+            outs = sess.run(
+                None,
+                {"im_shape": im_shape, "image": blob, "scale_factor": scale_factor},
+            )
+    except Exception as exc:  # noqa: BLE001 - fall back to geometric XY-cut layout cleanly
+        logging.getLogger(__name__).warning(
+            "PP-DocLayoutV4 inference failed (%s); falling back to geometric layout",
+            exc,
         )
+        return None
 
     boxes = outs[0]
     count = min(int(outs[1][0]), len(boxes))

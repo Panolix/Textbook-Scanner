@@ -265,6 +265,24 @@ def pdf_filename_for(title: str) -> str:
     return safe_filename(title, ".pdf")
 
 
+def export_filename_for(project, extension: str = ".pdf") -> tuple[str, bool]:
+    """Return a Windows-safe export filename, adding the slug suffix if another project collides."""
+    base_name = safe_filename(project["title"], extension)
+    ext = extension if extension.startswith(".") else f".{extension}"
+    stem = base_name[: -len(ext)] if ext and base_name.endswith(ext) else base_name
+    pid = project["id"]
+    collides = any(
+        other["id"] != pid
+        and safe_filename(other["title"], extension).lower() == base_name.lower()
+        for other in list_projects()
+    )
+    if not collides:
+        return base_name, False
+    slug_val = str(project["slug"] or "")
+    suffix = slug_val.rsplit("-", 1)[-1] if "-" in slug_val else str(pid)
+    return f"{stem[:105]} ({suffix}){ext}", True
+
+
 def create_project(
     title: str,
     author: str,

@@ -11,6 +11,7 @@ from functools import lru_cache
 # DirectML shares a single D3D12 device queue per process; concurrent InferenceSession.run()
 # calls across threads (e.g. layout + OCR workers) can trigger access violations unless serialized.
 _EXECUTION_LOCK = threading.RLock()
+_RUNTIME_CPU_FALLBACK: str | None = None
 
 
 def execution_lock() -> threading.RLock:
@@ -74,7 +75,7 @@ def _cuda_runtime_usable() -> bool:
 
 def onnx_providers() -> list[str]:
     """Return prioritized ONNX Runtime execution providers for inference."""
-    if force_cpu_requested():
+    if force_cpu_requested() or _RUNTIME_CPU_FALLBACK is not None:
         return ["CPUExecutionProvider"]
     available = available_onnx_providers()
     providers: list[str] = []
@@ -93,6 +94,7 @@ def is_gpu_onnx_active() -> bool:
 
 def create_inference_session(model_path, sess_options=None):
     """Create an ONNX InferenceSession with automatic CPU fallback if GPU EP fails."""
+    global _RUNTIME_CPU_FALLBACK
     import onnxruntime as ort
 
     providers = onnx_providers()
@@ -100,14 +102,19 @@ def create_inference_session(model_path, sess_options=None):
         return ort.InferenceSession(
             str(model_path), sess_options=sess_options, providers=providers
         )
-    except Exception:
+    except Exception as exc:
         if providers == ["CPUExecutionProvider"]:
             raise
-        return ort.InferenceSession(
+        session = ort.InferenceSession(
             str(model_path),
             sess_options=sess_options,
             providers=["CPUExecutionProvider"],
         )
+        with _EXECUTION_LOCK:
+            _RUNTIME_CPU_FALLBACK = (
+                f"CPU ({providers[0]} failed at init: {type(exc).__name__}; using CPU fallback)"
+            )
+        return session
 
 
 @lru_cache(maxsize=1)
@@ -156,6 +163,8 @@ def acceleration_summary() -> dict[str, object]:
         detail = f"CUDA ({gpu_name or 'NVIDIA GPU'})"
     elif active == "DmlExecutionProvider":
         detail = f"DirectML ({gpu_name or 'GPU'})"
+    elif _RUNTIME_CPU_FALLBACK is not None:
+        detail = _RUNTIME_CPU_FALLBACK
     elif gpu_name:
         detail = f"CPU (GPU detected: {gpu_name}; run scripts/setup_gpu_studio.ps1 for CUDA)"
     else:

@@ -371,8 +371,8 @@ def _collect_structured_pages(structured_dir: Path, count: int) -> list[list[dic
 
 
 def _extract_pdf_bookmarks(structured_pages: list[list[dict]]) -> list[tuple[int, int, str]]:
-    bookmarks: list[tuple[int, int, str]] = []
-    last_title = ""
+    raw_candidates: list[tuple[int, int, str]] = []
+    page_hits: dict[str, set[int]] = {}
     for page_idx, items in enumerate(structured_pages):
         for item in items:
             if not isinstance(item, dict):
@@ -381,11 +381,22 @@ def _extract_pdf_bookmarks(structured_pages: list[list[dict]]) -> list[tuple[int
             if label not in ("doc_title", "paragraph_title"):
                 continue
             title = _clean_heading_text(str(item.get("text") or ""))
-            if not title or title == last_title:
+            if not title:
                 continue
             level = 0 if label == "doc_title" else 1
-            bookmarks.append((page_idx, level, title))
-            last_title = title
+            raw_candidates.append((page_idx, level, title))
+            page_hits.setdefault(title.casefold(), set()).add(page_idx)
+
+    # Suppress running headers/footers that repeat identically across 3+ distinct pages.
+    bookmarks: list[tuple[int, int, str]] = []
+    last_title = ""
+    for page_idx, level, title in raw_candidates:
+        if len(page_hits.get(title.casefold(), ())) >= 3:
+            continue
+        if title == last_title:
+            continue
+        bookmarks.append((page_idx, level, title))
+        last_title = title
     return bookmarks
 
 
@@ -485,14 +496,20 @@ def _export_finished_pdf(
     if not export_dir or not output_pdf.is_file():
         return None
     target_dir = Path(export_dir)
-    dest = target_dir / db.pdf_filename_for(project["title"])
+    export_pdf_name, collided = db.export_filename_for(project, ".pdf")
+    dest = target_dir / export_pdf_name
     tmp: Path | None = None
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
         shutil.copy2(output_pdf, tmp)
         tmp.replace(dest)
-        ctx.log(f"Saved finished PDF to {dest}")
+        if collided:
+            ctx.log(
+                f"Another book shares '{db.pdf_filename_for(project['title'])}'; saved finished PDF to {dest}"
+            )
+        else:
+            ctx.log(f"Saved finished PDF to {dest}")
         export_md = (
             bool(project["export_markdown"])
             if "export_markdown" in project.keys()
@@ -500,7 +517,8 @@ def _export_finished_pdf(
         )
         source_md = output_pdf.parent / "book.md"
         if export_md and source_md.is_file():
-            md_dest = target_dir / db.safe_filename(project["title"], ".md")
+            md_name, _ = db.export_filename_for(project, ".md")
+            md_dest = target_dir / md_name
             md_tmp = md_dest.with_name(f".{md_dest.name}-{uuid.uuid4().hex[:8]}.tmp")
             try:
                 shutil.copy2(source_md, md_tmp)
