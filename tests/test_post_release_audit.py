@@ -365,6 +365,43 @@ class ReleaseConsistencyTests(unittest.TestCase):
         self.assertIn('--title "Textbook Scanner v$env:VERSION"', workflow)
         self.assertNotIn("TextbookScanner-$env:VERSION-Setup.exe", workflow)
 
+    def test_process_ui_uses_explicit_full_rebuild_action(self):
+        template = (
+            self.root / "src/textbook_scanner/templates/project.html"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn('id="force-process"', template)
+        self.assertIn('data-force="true"', template)
+        self.assertIn(">Reprocess all pages from scratch</button>", template)
+        self.assertIn("<strong>Single stages</strong>", template)
+        self.assertIn("<strong>Full rebuild</strong>", template)
+        self.assertIn('id="process-tools"', template)
+        self.assertIn("Reprocess, rebuild &amp; OCR tools", template)
+        self.assertIn(">Reprocess pages only</button>", template)
+        self.assertIn(">Rebuild PDF only</button>", template)
+        self.assertLess(
+            template.index('id="process-tools"'), template.index('id="pages"')
+        )
+        app_js = (self.root / "src/textbook_scanner/static/app.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("force-process", app_js)
+        self.assertIn("job.dataset.force === 'true'", app_js)
+        self.assertIn("if (force) url += '?force=true';", app_js)
+        self.assertIn("['done', 'cancelled'].includes(data.status)", app_js)
+
+    def test_dialogs_lock_background_scroll(self):
+        app_js = (self.root / "src/textbook_scanner/static/app.js").read_text(
+            encoding="utf-8"
+        )
+        css = (self.root / "src/textbook_scanner/static/style.css").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("function syncModalScrollLock()", app_js)
+        self.assertIn("document.documentElement.classList.toggle('modal-open'", app_js)
+        self.assertIn("syncModalScrollLock();", app_js)
+        self.assertIn("html.modal-open { overflow: hidden; }", css)
+        self.assertIn("overscroll-behavior: contain", css)
+
     def test_readme_and_docs_match_current_release_and_installation_notes(self):
         readme = (self.root / "README.md").read_text(encoding="utf-8")
         version = tomllib.loads(

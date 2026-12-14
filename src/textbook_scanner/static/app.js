@@ -18,6 +18,9 @@
   const dirtyBadge = document.getElementById('settings-dirty-badge');
   const approveAllBtn = document.getElementById('approve-all-btn');
   const cards = () => [...document.querySelectorAll('.page-card')];
+  function syncModalScrollLock() {
+    document.documentElement.classList.toggle('modal-open', Boolean(document.querySelector('dialog[open]')));
+  }
   let currentCard = null, currentData = null, image = null, returnFocus = null;
   let cropOverlay = null, splitOverlay = null, compareSavedSource = null;
   let viewToken = 0, filter = 'all', changing = false, busy = false, settingsDirty = false;
@@ -243,6 +246,7 @@
     if (!modal.open) {
       returnFocus = document.activeElement;
       modal.showModal();
+      syncModalScrollLock();
     }
     currentCard = card;
     currentData = null;
@@ -281,6 +285,7 @@
     if (!modal?.open) return;
     ++viewToken;
     modal.close();
+    syncModalScrollLock();
     stage.replaceChildren();
     cropOverlay = null;
     splitOverlay = null;
@@ -415,7 +420,7 @@
       timing(data);
       if (['done', 'error', 'cancelled'].includes(data.status)) {
         setBusy(false);
-        if (data.status === 'done') window.setTimeout(() => window.location.reload(), 400);
+        if (['done', 'cancelled'].includes(data.status)) window.setTimeout(() => window.location.reload(), 400);
         return;
       }
       pollTimer = window.setTimeout(pollJob, 1000);
@@ -425,11 +430,11 @@
     }
   }
 
-  async function startJob(kind, projectId) {
+  async function startJob(kind, projectId, force = false) {
     if (busy) return;
     let options = {method: 'POST'};
     let url = `/projects/${projectId}/jobs/${kind}`;
-    if (document.getElementById('force-process')?.checked) url += '?force=true';
+    if (force) url += '?force=true';
     let pendingSettings = null;
     if (['process', 'import', 'preprocess', 'pdf', 'ocr'].includes(kind) && settingsForm && settingsDirty) {
       pendingSettings = new FormData(settingsForm);
@@ -524,7 +529,7 @@
     const pageFilter = event.target.closest('[data-page-filter]');
     if (pageFilter) { filter = pageFilter.dataset.pageFilter; filterPages(); }
     const job = event.target.closest('[data-job-kind]');
-    if (job) startJob(job.dataset.jobKind, job.dataset.projectId);
+    if (job) startJob(job.dataset.jobKind, job.dataset.projectId, job.dataset.force === 'true');
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && modal?.open) { event.preventDefault(); closePreview(); return; }
@@ -654,11 +659,13 @@
   const deleteDialog = document.getElementById('confirm-delete-dialog');
   const deleteBody = document.getElementById('delete-dialog-body');
   let pendingDeleteForm = null;
-  document.getElementById('delete-cancel-btn')?.addEventListener('click', () => { pendingDeleteForm = null; deleteDialog?.close(); });
+  document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('close', syncModalScrollLock));
+  document.getElementById('delete-cancel-btn')?.addEventListener('click', () => { pendingDeleteForm = null; deleteDialog?.close(); syncModalScrollLock(); });
   document.getElementById('delete-confirm-btn')?.addEventListener('click', () => {
     const form = pendingDeleteForm;
     pendingDeleteForm = null;
     deleteDialog?.close();
+    syncModalScrollLock();
     form?.submit();
   });
   document.querySelectorAll('[data-confirm-delete]').forEach(form => form.addEventListener('submit', event => {
@@ -668,6 +675,7 @@
       pendingDeleteForm = form;
       deleteBody.textContent = `Delete "${title}" and its generated files? Your original camera photos will not be deleted.`;
       deleteDialog.showModal();
+      syncModalScrollLock();
     } else if (!window.confirm(`Delete "${title}" and its generated files? Original camera photos will not be deleted.`)) {
       event.preventDefault();
     }

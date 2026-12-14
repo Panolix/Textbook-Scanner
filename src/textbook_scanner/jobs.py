@@ -174,6 +174,9 @@ class JobManager:
                 )
             except JobCancelled as exc:
                 ctx.log(str(exc))
+                current = db.get_project(project_id)
+                if current is not None and current["status"] == "preprocessing":
+                    db.update_project(project_id, status="needs_preprocess")
                 db.update_job(
                     job_id, status="cancelled", message=str(exc), finished_at=db.now()
                 )

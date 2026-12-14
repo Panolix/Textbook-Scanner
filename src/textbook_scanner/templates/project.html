@@ -352,31 +352,32 @@
     </div>
 
     {% if pages %}
-      <div class="page-filter" role="group" aria-label="Page filter">
-        <button class="btn btn-primary" data-page-filter="all" aria-pressed="true" type="button">All pages</button>
-        <button class="btn" data-page-filter="flagged" aria-pressed="false" type="button">Flagged (<span data-count-flagged>{{ flagged_count }}</span>)</button>
-        <button id="approve-all-btn" class="btn page-filter-end{% if not flagged_count %} hidden{% endif %}" type="button" data-approve-all="{{ project['id'] }}">Approve all flagged</button>
-      </div>
-      <p id="filter-empty" class="hint hidden" role="status">No unresolved flagged pages.</p>
-    {% endif %}
-
-    <div id="pages">
-      {% include "partials/pages.html" %}
-    </div>
-
-    {% if pages %}
-      <details class="advanced" {% if comparison %}open{% endif %}>
-        <summary>Advanced tools{% if not pdf_exists %}, backup{% endif %} &amp; OCR benchmark</summary>
+      <details class="advanced process-tools" id="process-tools" {% if comparison %}open{% endif %}>
+        <summary>Reprocess, rebuild &amp; OCR tools</summary>
         <div class="advanced-body">
-          <label class="check"><input id="force-process" type="checkbox"><span>Reprocess all pages from scratch (ignore cache)</span></label>
-          <div class="advanced-tool-row">
-            <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Preprocess only</button>
-            <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Build PDF only</button>
-            <button class="btn" type="button" data-job-kind="ocr" data-project-id="{{ project['id'] }}">Run OCR only</button>
-            {% if not pdf_exists %}
-              <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
-              <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open work folder</button>
-            {% endif %}
+          <div class="advanced-tool-group">
+            <div class="advanced-tool-head">
+              <strong>Single stages</strong>
+              <span class="hint">Run one pipeline step; still-valid cached results are reused.</span>
+            </div>
+            <div class="advanced-tool-row">
+              <button class="btn" type="button" data-job-kind="preprocess" data-project-id="{{ project['id'] }}">Reprocess pages only</button>
+              <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Rebuild PDF only</button>
+              <button class="btn" type="button" data-job-kind="ocr" data-project-id="{{ project['id'] }}">Run OCR only</button>
+              {% if not pdf_exists %}
+                <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+                <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open work folder</button>
+              {% endif %}
+            </div>
+          </div>
+          <div class="advanced-tool-group">
+            <div class="advanced-tool-head">
+              <strong>Full rebuild</strong>
+              <span class="hint">Ignore all caches, reprocess every included page, rebuild the PDF and rerun OCR. Original photos stay untouched.</span>
+            </div>
+            <div class="advanced-tool-row">
+              <button class="btn" type="button" data-job-kind="process" data-force="true" data-project-id="{{ project['id'] }}">Reprocess all pages from scratch</button>
+            </div>
           </div>
 
           <div class="ocr-benchmark-box">
@@ -468,6 +469,20 @@
         </div>
       </details>
     {% endif %}
+
+    {% if pages %}
+      <div class="page-filter" role="group" aria-label="Page filter">
+        <button class="btn btn-primary" data-page-filter="all" aria-pressed="true" type="button">All pages</button>
+        <button class="btn" data-page-filter="flagged" aria-pressed="false" type="button">Flagged (<span data-count-flagged>{{ flagged_count }}</span>)</button>
+        <button id="approve-all-btn" class="btn page-filter-end{% if not flagged_count %} hidden{% endif %}" type="button" data-approve-all="{{ project['id'] }}">Approve all flagged</button>
+      </div>
+      <p id="filter-empty" class="hint hidden" role="status">No unresolved flagged pages.</p>
+    {% endif %}
+
+    <div id="pages">
+      {% include "partials/pages.html" %}
+    </div>
+
   </section>
 </div>
 {% endblock %}

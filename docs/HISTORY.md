@@ -44,6 +44,10 @@ pre-0.2 README and dewarp-research snapshots into one place.
   shortcut, `TextbookScanner-<version>-windows-x64-setup.exe` naming, README
   installation/features accuracy, and consolidation of superseded docs into
   this historical archive.
+- **2026-12-14 — 1.1.4:** UI cleanup moving the reprocess/rebuild/OCR tools
+  panel to the top of Step 2 with explicit stage/full-rebuild actions, preview
+  dialog background scroll lock, and clean cancellation fixes (status reset
+  after cancelled preprocessing and UI refresh after cancellation).
 
 Detailed per-release changes remain in the preserved `docs/RELEASE_*.md` files.
 

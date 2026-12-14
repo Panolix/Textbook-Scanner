@@ -90,8 +90,12 @@ the book setup panel; deletion never removes the original camera folder.
 4. Click **Save options only** to just save, **Import photos only** to import
    without running the full pipeline, or **Start processing →** to save and run
    import → preprocess → PDF → OCR. After pages exist, use **Reprocess changes**
-   or **Process book**. Imports are staged before switching the page list; a
-   corrupt new photo cannot erase your previous book.
+   or **Process book** to reuse still-valid cached pages and rebuild only what
+   changed. The **Reprocess, rebuild & OCR tools** panel at the top of Step 2
+   has single-stage actions (**Reprocess pages only**, **Rebuild PDF only**,
+   **Run OCR only**) and **Reprocess all pages from scratch** (ignores caches;
+   original photos stay untouched). Imports are staged before switching the
+   page list; a corrupt new photo cannot erase your previous book.
 5. Review in **2. Process & Review pages**: use **Flagged (N)**, click a page
    card, arrow keys, **Next flagged**, zoom, and the **Processed** /
    **Rectified / before manual edits** / **Camera photo (upright)** /
@@ -249,7 +253,7 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes: [docs/RELEASE_1.1.3.md](docs/RELEASE_1.1.3.md).
+Release notes: [docs/RELEASE_1.1.4.md](docs/RELEASE_1.1.4.md).
 Earlier reviews, audits, research notes and build history are preserved in
 [docs/HISTORY.md](docs/HISTORY.md).
 

@@ -1,6 +1,8 @@
 """Behavioral safety tests at the pipeline and HTTP boundaries, using disposable books."""
 
 import tempfile
+import threading
+import time
 import unittest
 import io
 import json
@@ -124,6 +126,42 @@ class ReliabilityTests(unittest.TestCase):
         )
         self.assertTrue(self.client.get(f"/api/jobs/{job}").json()["cancel_requested"])
 
+    def test_running_preprocess_job_can_be_cancelled_cleanly(self):
+        from textbook_scanner.pipeline import preprocess as preprocess_mod
+
+        import_images(self.pid, self.ctx)
+        started = threading.Event()
+
+        def slow_preprocess(*args, **kwargs):
+            started.set()
+            ctx = args[-1]
+            for _ in range(300):
+                ctx.check_cancelled()
+                time.sleep(0.01)
+            raise AssertionError("job was not cancelled in time")
+
+        with patch.object(
+            preprocess_mod, "_preprocess_one_page", side_effect=slow_preprocess
+        ):
+            response = self.client.post(f"/projects/{self.pid}/jobs/preprocess")
+            self.assertEqual(response.status_code, 200)
+            job_id = response.json()["job_id"]
+            self.assertTrue(started.wait(5))
+            cancel = self.client.post(f"/api/jobs/{job_id}/cancel")
+            self.assertEqual(cancel.status_code, 200)
+            self.assertTrue(cancel.json()["cancel_requested"])
+            deadline = time.monotonic() + 10
+            data = {}
+            while time.monotonic() < deadline:
+                data = self.client.get(f"/api/jobs/{job_id}").json()
+                if data["status"] in ("cancelled", "error", "done"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(data.get("status"), "cancelled", data)
+            self.assertTrue(data.get("cancel_requested"))
+        self.assertEqual(db.get_project(self.pid)["status"], "needs_preprocess")
+        self.assertFalse(db.has_active_job(self.pid))
+
     def test_unchanged_pages_are_reused_but_resolution_changes_are_reprocessed(self):
         self.ctx.cache = True
         import_images(self.pid, self.ctx)
@@ -242,7 +280,9 @@ class ReliabilityTests(unittest.TestCase):
         db.update_project(self.pid, auto_rotate=1, split_spreads=1)
         with (
             patch("textbook_scanner.settings.find_tesseract", return_value=None),
-            patch("textbook_scanner.settings.RAPIDOCR_DIR", self.root / "missing-rapidocr"),
+            patch(
+                "textbook_scanner.settings.RAPIDOCR_DIR", self.root / "missing-rapidocr"
+            ),
         ):
             import_images(self.pid, self.ctx)
         self.assertTrue(

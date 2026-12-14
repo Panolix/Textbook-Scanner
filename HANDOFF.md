@@ -1,14 +1,14 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current release: **1.1.3**.
+Updated 2026-12-14. Current release: **1.1.4**.
 
-Current locally built payload: `dist\Textbook Scanner.exe`, **429,124,995 bytes**,
+Current locally built payload: `dist\Textbook Scanner.exe`, **429,125,083 bytes**,
 SHA-256
-`4b34649fc5edee4f8ab900b0d0cde1aa02496d17a378980f152c9566059bff45`.
-Installer: `TextbookScanner-1.1.3-windows-x64-setup.exe`, SHA-256
-`b58ff87404fb811af76385d73d3f5388e499d64f49a748577cde6960dbeb2db7`.
-Portable ZIP (Textbook Scanner-specific extra): `TextbookScanner-1.1.3-Windows-x64.zip`,
-SHA-256 `953be4734dd8c77bde57f52675ede2029f0fb35329a6cdbb2aee9cce6891983d`.
+`39670b9dbbb6a38baac5ffdf6e4bd56e38f9f87761fda3866d1df1392c071390`.
+Installer: `TextbookScanner-1.1.4-windows-x64-setup.exe`, SHA-256
+`0fd7a80f0b2d1d049c08c4a93b3b2e6f95e94111b0aff1c83cb4f370260f90dc`.
+Portable ZIP (Textbook Scanner-specific extra): `TextbookScanner-1.1.4-Windows-x64.zip`,
+SHA-256 `45849d30a63b804ae6d2ddf3af35e3aeb1718c22811f535e8a1ce05fe7c88bd7`.
 Verified payload/version hashes are in `packaging/release-manifest.json`.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
@@ -59,6 +59,7 @@ Earlier history, reviews, audits and research are consolidated in
   through a shared execution lock; runtime version fingerprint covers
   `onnxruntime`, `onnxruntime-directml` and `onnxruntime-gpu`; automatic CPU
   fallback diagnostics in System health.
+- Release 1.1.4 UI/cancellation fixes: reprocess/rebuild/OCR tools moved to top of Step 2 with explicit stage/full-rebuild actions, preview modal background scroll lock, and cancelled preprocessing status/UI refresh fixes.
 - Release 1.1.3 licensing/installer/docs standardization: CC BY-NC-SA 4.0 license/notice files bundled in exe/installer/ZIP, publisher/copyright/license-page/start-menu uninstall shortcut, `TextbookScanner-<version>-windows-x64-setup.exe` naming and historical doc consolidation.
 - Release 1.1.2 audit fixes: serialized UVDoc inference, CUDA runtime fingerprint,
   `book.txt` page preview fast path, image path containment, flag deduplication,
@@ -93,7 +94,7 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 - Local single-file payload built with PyInstaller (`dist\Textbook Scanner.exe`,
   hash above); package regression passed native window, 2 pages, 2,777/2,876
   extracted characters, originals untouched, job `done`.
-- Local installer `TextbookScanner-1.1.3-windows-x64-setup.exe` built with Inno
+- Local installer `TextbookScanner-1.1.4-windows-x64-setup.exe` built with Inno
   Setup 6.7.3 + verified Microsoft WebView2 bootstrapper. Isolated installer
   test passed install, same-folder upgrade, native installed-app startup and
   uninstall with seeded data/photo markers intact, license docs verified and
