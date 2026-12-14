@@ -1,34 +1,38 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current release: **1.3.0**, published 2026-12-14 by the
-tag-triggered `.github/workflows/release.yml` workflow (`Release Windows
-installer`, run `49321584008`, all steps green: source regressions, single-file
-payload build, CI manifest refresh, Inno Setup 6.7.3 packaging, isolated
-installer smoke, asset verification, release upload):
+Updated 2026-12-14. Current release: **1.3.1**, published 2026-12-14 by the
+tag-triggered workflows (`v1.3.1` commit `3f424fc`):
 
-- `TextbookScanner-1.3.0-windows-x64-setup.exe` — 433,196,099 bytes, SHA-256
-  `ba70f3894350f7cdf7b95bee1200173720ac0c5e488852dc2b36f44fc281f442`.
-- `TextbookScanner-1.3.0-Windows-x64.zip` — 454,220,720 bytes, SHA-256
-  `2a47db3de5843bf9402179bde87d303799d0845537a8a2beb928a3fda471755b`.
-- `SHA256SUMS.txt` — attached to the release with both checksums.
-- `TextbookScanner_1.3.0_universal.dmg` — 834,103,698 bytes, SHA-256
-  `7adb7c005084713c3660d6f4e9117809d503a5bbc3593e34ba5c5e04c7768b35`
-  (universal macOS 15+ bundle: arm64 CoreML payload + x86_64 CPU payload;
-  replaces the earlier arm64-only ZIP).
-- `TextbookScanner_1.3.0_amd64.AppImage` — 639,461,880 bytes, SHA-256
-  `e4b05ef82f21fbe35044ca4eb84fb3f7244e40fd74620a7e645d441261fd6f98`.
-- `TextbookScanner_1.3.0_amd64.deb` — 589,766,410 bytes, SHA-256
-  `9b3f4f4836ebacba776439b30be152600527af63d3f100a6f8283cd6cdfc64c9`.
-- `TextbookScanner-1.3.0-1.x86_64.rpm` — 680,592,736 bytes, SHA-256
-  `6915b9599f8d430fa6cc5751e0ac1dfb00a6954f7dbfecf62c8bd66b9309e883`.
-- `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` — 682,531,997 bytes, SHA-256
-  `affbc6fc457888b7437a4fd2348e9ba95f03d2a64687da6dbdb103ac73123e67`.
-- `SHA256SUMS.txt` (all seven downloads), `SHA256SUMS-macos-universal.txt` and
+- `Release Windows installer` run `49347489302` — all green (source
+  regressions, single-file payload build, CI manifest refresh, Inno Setup 6.7.3
+  packaging, isolated installer smoke, asset verification, release upload).
+- `Release macOS and Linux packages` run `49347489421` — all green (Linux
+  x86_64 deb/AppImage/rpm/tarball, macOS arm64 + Intel payloads, universal DMG).
+- `Scanner regressions` run `49347489435` — green on `v1.3.1` (and `main` run
+  `49347483090` green).
+
+Release assets:
+
+- `TextbookScanner-1.3.1-windows-x64-setup.exe` — 433,195,494 bytes, SHA-256
+  `1a6f94aa2a0ab83e3b713fe65a5c6d4d136f96708a908f7016b7877f6b72718a`.
+- `TextbookScanner-1.3.1-Windows-x64.zip` — 454,219,393 bytes, SHA-256
+  `87f03a6b849295079a531bdd6fa4f05862bf2e169f23f84cd031663b60182b0c`.
+- `TextbookScanner_1.3.1_universal.dmg` — 833,300,845 bytes, SHA-256
+  `43c86620786c9abb9f2b37f40054e896e41b755ccd50accc7a2cf38295f96309`.
+- `TextbookScanner_1.3.1_amd64.AppImage` — 639,465,976 bytes, SHA-256
+  `e161e1ab6408001633193b644c6bd0f48198d4c0e112b20c6a08f33eef8a884b`.
+- `TextbookScanner_1.3.1_amd64.deb` — 589,757,878 bytes, SHA-256
+  `94c962bb1b747a9c4eee1b97719ee7584e634c2c103d92943d3441d31ff1b44a`.
+- `TextbookScanner-1.3.1-1.x86_64.rpm` — 680,593,271 bytes, SHA-256
+  `ee37ed7db1d738277802c88afa2120624c6c2aa65f10d6e8adcf52393008a96d`.
+- `TextbookScanner-1.3.1-Linux-x86_64.tar.gz` — 682,519,224 bytes, SHA-256
+  `4b99debe7d654e4e2bbdea0e2208c13cedaddf90f2384908e0526733f9df1b12`.
+- `SHA256SUMS.txt`, `SHA256SUMS-macos-universal.txt` and
   `SHA256SUMS-linux-x86_64.txt` — attached to the release.
-- Release URL: <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.0>.
+- Release URL: <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.1>.
 The Windows workflow refreshes `packaging/release-manifest.json` in CI with the
 freshly built single-file payload hash before building the installer; use the
-attached `SHA256SUMS.txt` as the authoritative asset checksums.
+attached `SHA256SUMS*.txt` files as the authoritative asset checksums.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
 
