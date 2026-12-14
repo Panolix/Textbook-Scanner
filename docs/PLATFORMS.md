@@ -1,4 +1,4 @@
-# Platform support: Windows, macOS (Apple Silicon) and Linux
+# Platform support: Windows, macOS (Intel + Apple Silicon) and Linux
 
 Textbook Scanner keeps one local-first Python core (FastAPI + SQLite + OpenCV +
 OCRmyPDF/RapidOCR + ONNX Runtime) and opens it in a **native desktop window on
@@ -7,8 +7,9 @@ every supported OS**:
 | Platform | Native window | Inference acceleration | Packaged output |
 | --- | --- | --- | --- |
 | Windows 10/11 x64 | WebView2 via pywebview/WinForms (already required by the installer) | DirectML by default; CUDA optional (`scripts/setup_gpu_studio.ps1`) | Single-file `Textbook Scanner.exe`, installer, portable ZIP |
-| macOS 15+ on Apple Silicon (M1 or newer) | WKWebView via pywebview/PyObjC | **CoreML** execution provider (GPU, Neural Engine, CPU; automatic CPU fallback) | `dist/release/TextbookScanner-<version>-macOS-arm64.zip` containing `Textbook Scanner.app` |
-| Linux x86_64 (glibc 2.34+) | Qt WebEngine via pywebview + PySide6 (bundled in the packaged build) | CPU (ONNX Runtime CPU EP) | `dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz` (one-folder, relocatable) |
+| macOS 15+ on Apple Silicon (M1 or newer) | WKWebView via pywebview/PyObjC | **CoreML** execution provider (GPU, Neural Engine, CPU; automatic CPU fallback) | `dist/release/TextbookScanner_<version>_universal.dmg` (universal launcher; arm64 payload with CoreML) |
+| macOS 15+ on Intel (x86_64) | WKWebView via pywebview/PyObjC | CPU (ONNX Runtime CPU EP) | Same universal DMG (x86_64 payload, Python 3.13 + Intel-compatible pinned wheels) |
+| Linux x86_64 (glibc 2.34+) | Qt WebEngine via pywebview + PySide6 (bundled in the packaged build) | CPU (ONNX Runtime CPU EP) | `TextbookScanner_<version>_amd64.deb`, `TextbookScanner_<version>_amd64.AppImage`, `TextbookScanner-<version>-1.x86_64.rpm`, portable `TextbookScanner-<version>-Linux-x86_64.tar.gz` |
 
 The desktop launcher (`desktop.py`) still falls back to the default browser if
 no native backend can start on macOS/Linux, or when `TEXTBOOK_SCANNER_BROWSER=1`
@@ -33,15 +34,19 @@ tests); `TEXTBOOK_SCANNER_MODELS` shares an existing verified model folder.
 The CoreML compile cache lives under `<data dir>/ml-cache/coreml` (override:
 `TEXTBOOK_SCANNER_COREML_CACHE_DIR`).
 
-## macOS (Apple Silicon)
+## macOS (Intel + Apple Silicon)
 
 Requirements:
 
-- Apple Silicon Mac (M1/M2/M3/M4 or newer).
-- macOS **15 or newer**: the pinned `opencv-python-headless` 5.1 and
-  `pikepdf` 10.18 wheels for macOS arm64 are built for macOS 15, and the pinned
-  `onnxruntime` 1.32 wheel targets macOS 14 arm64. Intel Macs are not supported
-  by the pinned ONNX Runtime wheel.
+- A Mac with **macOS 15 or newer**, either Apple Silicon (M1 or newer) or
+  Intel (x86_64). The universal DMG contains both native payloads.
+- Apple Silicon payload: locked environment on Python 3.14 (`onnxruntime` 1.32
+  with CoreML, `opencv-python-headless` 5.1, `pikepdf` 10.18).
+- Intel payload: Python 3.13 with the pinned Intel-compatible set in
+  `packaging/macos-intel/requirements.txt` (`onnxruntime` 1.23.2 on the CPU
+  provider, `pikepdf` 10.13.0.post1, `cryptography` 48.0.1; newer releases of
+  those three packages no longer publish macOS x86_64 wheels). Intel builds run
+  inference on CPU; CoreML is enabled only on Apple Silicon.
 - `uv` (installed automatically by `scripts/setup_macos.sh` if missing).
 
 ### Run from source
@@ -66,36 +71,52 @@ brew install tesseract
 Neural OCR (RapidOCR) is bundled and works without Tesseract. The pinned German
 and English tessdata are downloaded by `scripts/models.py`.
 
-### Build the `.app`
+### Build the universal DMG
 
 ```bash
+# On Apple Silicon macOS:
 bash scripts/build_macos.sh
+# On Intel macOS:
+bash scripts/build_macos_intel.sh
+# On either Mac, after both payload ZIPs exist:
+bash scripts/make_macos_universal_dmg.sh
 ```
 
-This builds an onedir PyInstaller app bundle (`TextbookScannerMac.spec` →
-`dist/Textbook Scanner.app`), embeds Python, the app code, Qt-free native
-WebKit window, models, license/notice docs and icon (`TextbookScanner.icns`),
-then packages it with `ditto` into
-`dist/release/TextbookScanner-<version>-macOS-arm64.zip` plus
-`SHA256SUMS-macos-arm64.txt`. Published builds are attached to the GitHub
-release by `.github/workflows/release-unix.yml` (`macos-15` runner).
+`build_macos.sh` builds the Apple Silicon onedir PyInstaller app bundle
+(`TextbookScannerMac.spec` → `dist/Textbook Scanner.app`) into
+`dist/release/TextbookScanner-<version>-macOS-arm64.zip`.
+`build_macos_intel.sh` creates a Python 3.13 virtualenv, installs the fully
+pinned Intel requirements with `--no-deps` and builds the x86_64 variant into
+`dist/release/TextbookScanner-<version>-macOS-x86_64.zip`.
+`make_macos_universal_dmg.sh` combines both into one outer
+`Textbook Scanner.app` whose launcher selects `Resources/arm64` or
+`Resources/x86_64` via `uname -m`, builds `TextbookScanner.icns`/Info.plist, and
+packages it with `hdiutil` into drag-to-Applications
+`dist/release/TextbookScanner_<version>_universal.dmg` plus
+`SHA256SUMS-macos-universal.txt`. Published builds are attached to the GitHub
+release by `.github/workflows/release-unix.yml` (`macos-15` arm64 payload,
+`macos-15-intel` x86_64 payload, `macos-15` universal merge job).
 
 Notes:
 
-- PyInstaller applies an ad-hoc signature. The build is not notarized with a
-  paid Apple Developer ID. On first launch, right-click **Textbook Scanner.app**
-  → **Open**, or clear the quarantine flag:
+- PyInstaller applies an ad-hoc signature and the outer bundle is ad-hoc signed
+  too. The build is not notarized with a paid Apple Developer ID. On first
+  launch, right-click **Textbook Scanner.app** → **Open**, or clear the
+  quarantine flag:
   `xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"`.
-- Builds must run on macOS (Apple Silicon runner `macos-15` in CI); cross-builds
-  from Windows/Linux are not supported by PyInstaller.
-- If the app was started from a read-only location, user data goes to
-  `~/Library/Application Support/Textbook Scanner`.
+- Builds must run on macOS (Apple Silicon runner `macos-15` and Intel runner
+  `macos-15-intel` in CI); cross-builds from Windows/Linux are not supported by
+  PyInstaller.
+- Both payloads store data in the same
+  `~/Library/Application Support/Textbook Scanner` folder, so projects are
+  shared if the app is run under either architecture.
 
 ### CoreML acceleration
 
 `gpu.py` selects execution providers in this order:
-**CUDA → DirectML → CoreML → CPU**. On macOS, the official `onnxruntime` wheel
-includes `CoreMLExecutionProvider`; it is used for:
+**CUDA → DirectML → CoreML → CPU**. CoreML is selected on Apple Silicon
+(`arm64`) macOS where the official `onnxruntime` wheel exposes
+`CoreMLExecutionProvider`; Intel Macs use CPU. On Apple Silicon it is used for:
 
 - UVDoc dewarp (`pipeline/dewarp.py`) and PP-DocLayoutV4 (`pipeline/doclayout.py`)
   through `gpu.create_inference_session()`.
@@ -220,11 +241,34 @@ bash scripts/build_linux.sh
 Builds `TextbookScannerLinux.spec` (one-folder `dist/TextbookScanner/`),
 collects PySide6/Qt WebEngine through PyInstaller's Qt hooks, stages docs,
 license notices (`licenses/LGPL-3.0.txt`, `qt-linux-notice.txt`), icon and a
-`.desktop` file, and creates
-`dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz` with
-`SHA256SUMS-linux-x86_64.txt`. Published builds are attached to the GitHub
-release by `.github/workflows/release-unix.yml` (`ubuntu-22.04` runner,
-glibc 2.35 baseline, compatible with the x86_64 glibc 2.34+ requirement).
+`.desktop` file, then creates in `dist/release/`:
+
+- `TextbookScanner_<version>_amd64.deb` — Debian/Ubuntu package installing to
+  `/opt/textbook-scanner`, with `/usr/bin/textbook-scanner`, menu entry and icon;
+  declares the Qt WebEngine runtime library dependencies.
+- `TextbookScanner_<version>_amd64.AppImage` — single-file portable executable
+  built with `appimagetool` (no installation needed).
+- `TextbookScanner-<version>-1.x86_64.rpm` — Fedora/RHEL/openSUSE package built
+  with `rpmbuild` when available (`apt-get install rpm`).
+- `TextbookScanner-<version>-Linux-x86_64.tar.gz` — portable one-folder archive
+  (optional per-user `scripts/install_linux.sh`).
+- `SHA256SUMS-linux-x86_64.txt` — checksums of all four assets.
+
+Published builds are attached to the GitHub release by
+`.github/workflows/release-unix.yml` (`ubuntu-22.04` runner, glibc 2.35
+baseline, compatible with the x86_64 glibc 2.34+ requirement).
+
+Install a package:
+
+```bash
+sudo apt install ./TextbookScanner_<version>_amd64.deb     # Debian/Ubuntu
+sudo dnf install ./TextbookScanner-<version>-1.x86_64.rpm  # Fedora/RHEL
+chmod +x TextbookScanner_<version>_amd64.AppImage && ./TextbookScanner_<version>_amd64.AppImage
+```
+
+Installed packages and AppImage runs are read-only, so books and settings are
+stored in `$XDG_DATA_HOME/textbook-scanner` (default
+`~/.local/share/textbook-scanner`).
 
 Extract and run `./textbook-scanner` directly (portable), or install per-user:
 
@@ -273,7 +317,10 @@ platform icon (`.ico`, `.icns`, `.png`).
 
 ## Known limits
 
-- macOS Intel and macOS < 15 are not supported by the pinned wheels.
+- macOS builds require macOS 15 or newer (both Apple Silicon and Intel
+  payloads); macOS < 15 is not supported by the pinned wheels.
+- Intel Macs use CPU inference (no CoreML) because the Intel-compatible
+  `onnxruntime` 1.23.2 build is pinned for wheel availability.
 - Linux packaged builds target x86_64; on Linux arm64 the PySide6 WebEngine
   wheel requires glibc 2.39+ (Ubuntu 24.04+), otherwise the browser fallback is
   used. PyInstaller Linux wheels are x86_64.
@@ -283,5 +330,6 @@ platform icon (`.ico`, `.icns`, `.png`).
 - CoreML speedups are model- and chip-dependent; unsupported ops stay on CPU.
   Benchmark on target hardware; the OCR quality gates and page review behavior
   are unchanged across platforms.
-- The macOS/Linux packaged builds have not been produced/published in this
-  Windows session; the specs and scripts are ready to run on macOS/Linux or CI.
+- The macOS universal DMG and Linux `.deb`/`.AppImage`/`.rpm` packages are
+  built and published by GitHub Actions on macOS and Ubuntu runners; the app was
+  not manually launched on macOS/Linux in the Windows development session.

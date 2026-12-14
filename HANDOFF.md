@@ -11,16 +11,24 @@ installer smoke, asset verification, release upload):
 - `TextbookScanner-1.3.0-Windows-x64.zip` — 454,220,720 bytes, SHA-256
   `2a47db3de5843bf9402179bde87d303799d0845537a8a2beb928a3fda471755b`.
 - `SHA256SUMS.txt` — attached to the release with both checksums.
-- `TextbookScanner-1.3.0-macOS-arm64.zip` — 382,572,204 bytes, SHA-256
-  `7438d83615f8bcf9b4dcbe5cb514a2ea0bd6aa0f1241f0d5c512749d6448a4d3`.
-- `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` — 682,537,812 bytes, SHA-256
-  `681a75d3f7edb72d39061cb74706fc6713abd75070f90c6a70490075748aa360`.
-- `SHA256SUMS-macos-arm64.txt` and `SHA256SUMS-linux-x86_64.txt` — attached
-  to the release with their platform checksums.
+- `TextbookScanner_1.3.0_universal.dmg` — 834,103,698 bytes, SHA-256
+  `7adb7c005084713c3660d6f4e9117809d503a5bbc3593e34ba5c5e04c7768b35`
+  (universal macOS 15+ bundle: arm64 CoreML payload + x86_64 CPU payload;
+  replaces the earlier arm64-only ZIP).
+- `TextbookScanner_1.3.0_amd64.AppImage` — 639,461,880 bytes, SHA-256
+  `e4b05ef82f21fbe35044ca4eb84fb3f7244e40fd74620a7e645d441261fd6f98`.
+- `TextbookScanner_1.3.0_amd64.deb` — 589,766,410 bytes, SHA-256
+  `9b3f4f4836ebacba776439b30be152600527af63d3f100a6f8283cd6cdfc64c9`.
+- `TextbookScanner-1.3.0-1.x86_64.rpm` — 680,592,736 bytes, SHA-256
+  `6915b9599f8d430fa6cc5751e0ac1dfb00a6954f7dbfecf62c8bd66b9309e883`.
+- `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` — 682,531,997 bytes, SHA-256
+  `affbc6fc457888b7437a4fd2348e9ba95f03d2a64687da6dbdb103ac73123e67`.
+- `SHA256SUMS.txt` (all seven downloads), `SHA256SUMS-macos-universal.txt` and
+  `SHA256SUMS-linux-x86_64.txt` — attached to the release.
 - Release URL: <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.0>.
-The workflow refreshes `packaging/release-manifest.json` in CI with the freshly
-built single-file payload hash before building the installer; use the attached
-`SHA256SUMS.txt` as the authoritative asset checksums.
+The Windows workflow refreshes `packaging/release-manifest.json` in CI with the
+freshly built single-file payload hash before building the installer; use the
+attached `SHA256SUMS.txt` as the authoritative asset checksums.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
 
@@ -221,12 +229,16 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   including the real CoreMLExecutionProvider registration check)**. Release
   workflow run `49321584008` passed all source-regression, payload-build,
   installer-smoke, asset-verification and publish steps and created release
-  `v1.3.0` with installer, portable ZIP and `SHA256SUMS.txt`. Release workflow
-  `Release macOS and Linux packages` run `49324386983` (dispatched on `v1.3.0`)
-  passed both jobs (`macos-15` Apple Silicon in 2m31s, `ubuntu-22.04` x86_64 in
-  3m18s) and uploaded `TextbookScanner-1.3.0-macOS-arm64.zip`,
-  `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` and their checksum files to the
-  same release.
+  `v1.3.0` with installer, portable ZIP and checksums. Release workflow
+  `Release macOS and Linux packages` run `49330844380` (dispatched on `v1.3.0`)
+  passed all four jobs: `macos-15-intel` 5m48s Intel payload + OCR/dependency
+  smoke (`onnxruntime` 1.23.2, `pikepdf` 10.13.0.post1, RapidOCR import, CPU
+  provider, `lipo -archs` x86_64), `macos-15` 1m47s arm64 payload, `macos-15`
+  3m13s universal DMG merge/publish, and `ubuntu-22.04` 15m59s Linux package
+  build/publish (`.deb`, `.AppImage`, `.rpm`, tarball). It published the
+  universal DMG and removed the earlier arm64-only ZIP/checksum; the published
+  release `SHA256SUMS.txt` was updated to list all seven downloads.
+  Earlier run `49324386983` built the initial arm64 ZIP + Linux tarball.
 - Note: the duplicate tag-push `Scanner regressions` run `49321583737` showed
   a Windows-only flake in `test_running_preprocess_job_can_be_cancelled_cleanly`
   (a background test job outlived its isolated temp DB on a slower runner).
@@ -291,11 +303,18 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 - Asset naming: `TextbookScanner-<version>-windows-x64-setup.exe` +
   `TextbookScanner-<version>-Windows-x64.zip` (portable extra) +
   `SHA256SUMS.txt`; release title `Textbook Scanner v<version>`.
-- macOS: `bash scripts/setup_macos.sh` → `bash scripts/build_macos.sh` →
-  `dist/release/TextbookScanner-<version>-macOS-arm64.zip` +
-  `SHA256SUMS-macos-arm64.txt`. Linux: `bash scripts/setup_linux.sh` →
-  `bash scripts/build_linux.sh` → `dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz`
-  + `SHA256SUMS-linux-x86_64.txt`; optional `bash scripts/install_linux.sh`.
+- macOS: `bash scripts/setup_macos.sh` → `bash scripts/build_macos.sh` (arm64
+  ZIP payload) → `bash scripts/build_macos_intel.sh` on Intel macOS (x86_64 ZIP
+  payload, Python 3.13, `packaging/macos-intel/requirements.txt` installed with
+  `--no-deps` from outside the repo) → `bash scripts/make_macos_universal_dmg.sh`
+  → `dist/release/TextbookScanner_<version>_universal.dmg` +
+  `SHA256SUMS-macos-universal.txt`.
+- Linux: `bash scripts/setup_linux.sh` → `bash scripts/build_linux.sh` →
+  `dist/release/TextbookScanner_<version>_amd64.deb`,
+  `TextbookScanner_<version>_amd64.AppImage`,
+  `TextbookScanner-<version>-1.x86_64.rpm`,
+  `TextbookScanner-<version>-Linux-x86_64.tar.gz` +
+  `SHA256SUMS-linux-x86_64.txt`; optional `bash scripts/install_linux.sh`.
 - Linux native-window extra: `linux-native` (PySide6 6.12.1 + QtPy 2.4.3 in
   `uv.lock`; LGPL-3.0; only installed on Linux). Linux wheel floor for PySide6:
   glibc 2.34 x86_64 / glibc 2.39 aarch64.
@@ -307,7 +326,13 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   ONNX Runtime DirectML 1.24.4 (Windows; `onnxruntime` 1.32.0 for non-Windows
   lock); Pillow 13.0.0; pywebview 6.2.1; PyInstaller 6.22.3; native Windows
   Tesseract 5.5.3 (optional). Python 3.15 lacks the required ONNX Runtime
-  Windows wheel.
+  Windows wheel. Intel macOS payload uses Python 3.13 with `onnxruntime`
+  1.23.2, `pikepdf` 10.13.0.post1 and `cryptography` 48.0.1
+  (`packaging/macos-intel/requirements.txt`), since newer releases have no
+  macOS x86_64 wheels. CoreML is selected only on arm64 macOS; Intel uses CPU.
+- Release `SHA256SUMS.txt` lists all seven published downloads; per-platform
+  checksum files are attached alongside it. The 1.3.0 checksum manifest is
+  verified against the uploaded assets and the release body lists all hashes.
 
 ## Remaining scope limits
 

@@ -44,23 +44,40 @@ time. Closing during a job asks before safely cancelling; completed pages and th
 last successful PDF are retained. Books can be deleted from the Home list or
 the book setup panel; deletion never removes the original camera folder.
 
-### macOS (Apple Silicon) and Linux
+### macOS (Intel + Apple Silicon) and Linux
 
 Both platforms run the same local-first FastAPI core, neural OCR/layout/dewarp
 pipeline and native dark app window, and ready-to-run packages are attached to
 the [GitHub release](https://github.com/Panolix/Textbook-Scanner/releases/latest):
 
-- **macOS 15+ on Apple Silicon (M-series):** native WKWebView window via pyobjc
-  and ONNX Runtime **CoreML** acceleration (GPU + Neural Engine, automatic CPU
-  fallback). Download `TextbookScanner-<version>-macOS-arm64.zip`, unzip and open
-  `Textbook Scanner.app` (right-click → Open on first launch; ad-hoc signed).
+- **macOS 15+ (universal Intel + Apple Silicon):** download
+  `TextbookScanner_<version>_universal.dmg`, open it and drag
+  **Textbook Scanner.app** to **Applications**. One app bundle contains native
+  Apple Silicon (arm64) and Intel (x86_64) payloads and starts the right one
+  automatically. It uses a native WKWebView window via pyobjc; Apple Silicon
+  uses ONNX Runtime **CoreML** acceleration (GPU + Neural Engine, automatic CPU
+  fallback), Intel runs the CPU execution provider. The app is ad-hoc signed
+  (not notarized), so on first launch right-click → Open, or clear quarantine:
+  `xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"`.
   From a source checkout: `bash scripts/setup_macos.sh && ./start.sh`; rebuild
-  the package with `bash scripts/build_macos.sh`.
+  the arm64 payload with `bash scripts/build_macos.sh`, the Intel payload with
+  `bash scripts/build_macos_intel.sh`, and the universal DMG with
+  `bash scripts/make_macos_universal_dmg.sh`.
 - **Linux x86_64 (glibc 2.34+):** native Qt WebEngine window via PySide6 (LGPLv3)
-  bundled in the package. Download `TextbookScanner-<version>-Linux-x86_64.tar.gz`,
-  extract and run `./textbook-scanner` inside `TextbookScanner/` (optional
-  `bash scripts/install_linux.sh --source ...` adds a menu entry). From a source
-  checkout: `bash scripts/setup_linux.sh && ./start.sh`; rebuild with
+  bundled in every package. Download an installer:
+  - Debian/Ubuntu: `TextbookScanner_<version>_amd64.deb`
+    (`sudo apt install ./TextbookScanner_<version>_amd64.deb`)
+  - Any distribution: `TextbookScanner_<version>_amd64.AppImage`
+    (`chmod +x` and run)
+  - Fedora/RHEL/openSUSE: `TextbookScanner-<version>-1.x86_64.rpm`
+    (`sudo dnf install ./TextbookScanner-<version>-1.x86_64.rpm`)
+  - Portable fallback: `TextbookScanner-<version>-Linux-x86_64.tar.gz`
+    (extract and run `./textbook-scanner` inside `TextbookScanner/`).
+  The `.deb`/`.rpm` install under `/opt/textbook-scanner` with a menu entry and
+  `textbook-scanner` command; AppImage runs without installing. Data goes to
+  `$XDG_DATA_HOME/textbook-scanner` for installed/AppImage runs, or stays
+  portable in a writable extracted tarball folder. From a source checkout:
+  `bash scripts/setup_linux.sh && ./start.sh`; rebuild packages with
   `bash scripts/build_linux.sh`. Browser mode remains available with
   `./start.sh --browser`.
 
@@ -307,10 +324,16 @@ macOS and Linux packages are built natively on their target OS with the shared
 asset collector and the same model/license bundle:
 
 ```bash
-# macOS 15+ Apple Silicon -> dist/release/TextbookScanner-<version>-macOS-arm64.zip
+# macOS 15+ Apple Silicon payload -> dist/release/TextbookScanner-<version>-macOS-arm64.zip
 bash scripts/build_macos.sh
 
-# Linux x86_64 -> dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz
+# macOS 15+ Intel payload (macos-15-intel runner, Python 3.13, pinned Intel wheels)
+bash scripts/build_macos_intel.sh
+
+# Universal DMG (Intel + Apple Silicon) -> dist/release/TextbookScanner_<version>_universal.dmg
+bash scripts/make_macos_universal_dmg.sh
+
+# Linux x86_64 -> .deb, .AppImage, .rpm and portable tarball in dist/release/
 bash scripts/build_linux.sh
 bash scripts/install_linux.sh          # optional per-user menu entry + symlink
 ```

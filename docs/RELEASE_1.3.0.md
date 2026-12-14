@@ -122,13 +122,18 @@ spine detection and warp rectification found during real-book testing.
     download/verify pinned models and check imports.
   - `start.sh` launches `desktop.py` from source (with Linux extra detection and
     `--browser` support).
-  - `scripts/build_macos.sh` produces
-    `dist/release/TextbookScanner-<version>-macOS-arm64.zip` +
-    `SHA256SUMS-macos-arm64.txt`; `scripts/build_linux.sh` produces
-    `dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz` +
-    `SHA256SUMS-linux-x86_64.txt`; `scripts/install_linux.sh` provides an
-    optional per-user `~/.local` menu entry/symlink and `--uninstall` that keeps
-    `data/` and `projects/`.
+  - `scripts/build_macos.sh` produces the arm64 payload ZIP;
+    `scripts/build_macos_intel.sh` builds the Intel x86_64 payload with Python
+    3.13 and the pinned Intel-compatible requirements
+    (`packaging/macos-intel/requirements.txt`: ONNX Runtime 1.23.2 CPU, pikepdf
+    10.13.0.post1, cryptography 48.0.1); `scripts/make_macos_universal_dmg.sh`
+    merges both into `dist/release/TextbookScanner_<version>_universal.dmg` +
+    `SHA256SUMS-macos-universal.txt`.
+  - `scripts/build_linux.sh` produces `.deb` (`dpkg-deb`), `.AppImage`
+    (`appimagetool`), `.rpm` (`rpmbuild`) and the portable tarball under
+    `dist/release/` + `SHA256SUMS-linux-x86_64.txt`; `scripts/install_linux.sh`
+    provides an optional per-user `~/.local` menu entry/symlink and
+    `--uninstall` that keeps `data/` and `projects/`.
   - `docs/PLATFORMS.md` documents the support matrix, data locations, macOS
     setup/CoreML details, Linux system libraries, packaging/install steps and
     known limits. README updated accordingly.
@@ -137,11 +142,12 @@ spine detection and warp rectification found during real-book testing.
     that `CoreMLExecutionProvider` is available and selected by
     `gpu.onnx_providers()`).
 
-- **Tests:** added `tests/test_cross_platform.py` (19 tests) covering CoreML
-  selection/options/RapidOCR params/session fallback/summary, compute-unit
-  validation, platform data directories, tessdata discovery/copy, platform
-  icons, browser fallback, close confirmation, Linux extra/frozen sandbox
-  settings, specs/scripts and workflow checks. Added
+- **Tests:** added `tests/test_cross_platform.py` (20 tests) covering CoreML
+  selection/options/RapidOCR params/session fallback/summary, Intel macOS
+  CPU-only selection, compute-unit validation, platform data directories,
+  tessdata discovery/copy, platform icons, browser fallback, close
+  confirmation, Linux extra/frozen sandbox settings, specs/scripts and workflow
+  checks. Added
   `tests/test_boundary_fixes.py` (5 tests) covering spiral-note-block spine
   false positives, warm page margins with dark content, dark cradle/clamp bars,
   bimodal raw-edge fitting and linear curve extrapolation, plus a new-book
@@ -174,17 +180,23 @@ spine detection and warp rectification found during real-book testing.
   - Windows installer/portable ZIP by `.github/workflows/release.yml` on tag
     push (source tests, payload build, manifest refresh, Inno Setup packaging
     and isolated installer smoke), published with `SHA256SUMS.txt`.
-  - macOS Apple Silicon `.app` ZIP and Linux x86_64 tarball by
-    `.github/workflows/release-unix.yml` (run `49324386983` on `v1.3.0`), with
-    `SHA256SUMS-macos-arm64.txt` and `SHA256SUMS-linux-x86_64.txt`.
-  All five archives are attached to
+  - Universal macOS DMG (Intel + Apple Silicon) and Linux x86_64 `.deb`,
+    `.AppImage`, `.rpm` and tarball by `.github/workflows/release-unix.yml`
+    (run `49330844380` on `v1.3.0`; jobs: `macos-15-intel` 5m48s Intel payload
+    and dependency smoke, `macos-15` 1m47s arm64 payload, `macos-15` 3m13s
+    universal DMG merge/publish, `ubuntu-22.04` 15m59s Linux package build and
+    publish), with `SHA256SUMS-macos-universal.txt` and
+    `SHA256SUMS-linux-x86_64.txt`.
+  All seven downloads plus the three checksum files are attached to
   <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.0>.
 
 ## Notes and limits
 
-- macOS requires **macOS 15+ on Apple Silicon (M-series)**: pinned OpenCV 5.1
-  and pikepdf 10.18 wheels target macOS 15 arm64 and ONNX Runtime 1.32 targets
-  macOS 14 arm64. Intel Macs are not supported by the pinned ONNX Runtime wheel.
+- macOS requires **macOS 15+** on Apple Silicon or Intel. The universal DMG
+  contains both payloads: Apple Silicon arm64 uses the locked Python 3.14
+  environment with ONNX Runtime 1.32 and CoreML; Intel x86_64 uses Python 3.13
+  with ONNX Runtime 1.23.2 (CPU), pikepdf 10.13.0.post1 and cryptography 48.0.1
+  because newer releases of those packages no longer publish Intel macOS wheels.
 - Linux packaged builds target **x86_64** (glibc 2.34+ for the PySide6 Qt extra;
   PySide6 aarch64 wheels require glibc 2.39+, e.g. Ubuntu 24.04 arm64). Older or
   non-x86_64 Linux systems can still run the base environment with the browser
@@ -195,11 +207,11 @@ spine detection and warp rectification found during real-book testing.
   on the target Mac if performance is unexpected. Real UVDoc/layout/RapidOCR
   accuracy gates are unchanged.
 - macOS and Linux distributables are built on their target OS by
-  `.github/workflows/release-unix.yml` (`macos-15` Apple Silicon and
-  `ubuntu-22.04` x86_64) and uploaded to the same GitHub release. macOS bundles
-  are ad-hoc signed (not notarized), and Linux builds are unsigned; the
-  macOS/Linux binaries are build/CI-verified rather than manually launched in
-  this Windows development session.
+  `.github/workflows/release-unix.yml` (`macos-15` Apple Silicon,
+  `macos-15-intel` Intel and `ubuntu-22.04` x86_64) and uploaded to the same
+  GitHub release. macOS bundles are ad-hoc signed (not notarized), and Linux
+  builds are unsigned; the macOS/Linux binaries are build/CI-verified rather
+  than manually launched in this Windows development session.
 - No changes to OCR/PDF quality gates, project data formats, backups or the
   Windows installer behavior. Existing projects keep their saved options; the
   new defaults apply to newly created books.
