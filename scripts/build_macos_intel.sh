@@ -25,7 +25,9 @@ fi
 # onnxruntime/pikepdf/cryptography; the pinned versions are in
 # packaging/macos-intel/requirements.txt.
 uv venv --python 3.13 --python-preference only-managed .venv-intel
-uv pip install --python .venv-intel/bin/python -r packaging/macos-intel/requirements.txt
+# requirements.txt is a fully pinned, already-resolved Intel set; --no-deps keeps
+# uv from re-resolving ocrmypdf's newer pikepdf floor (no Intel wheel exists).
+uv pip install --python .venv-intel/bin/python --no-deps -r packaging/macos-intel/requirements.txt
 uv pip install --python .venv-intel/bin/python --no-deps -e .
 
 .venv-intel/bin/python scripts/models.py --download
