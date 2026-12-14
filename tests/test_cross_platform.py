@@ -42,6 +42,7 @@ class CoreMLProviderTests(unittest.TestCase):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
         ):
@@ -73,10 +74,22 @@ class CoreMLProviderTests(unittest.TestCase):
             self.assertEqual(gpu.onnx_providers(), ["CPUExecutionProvider"])
             self.assertEqual(gpu.onnx_provider_args(), ["CPUExecutionProvider"])
 
+    def test_coreml_is_ignored_on_intel_macos(self):
+        available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
+        with (
+            patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu.platform, "machine", return_value="x86_64"),
+            patch.object(gpu, "available_onnx_providers", return_value=available),
+            patch.object(gpu, "_cuda_runtime_usable", return_value=False),
+        ):
+            self.assertEqual(gpu.onnx_providers(), ["CPUExecutionProvider"])
+            self.assertEqual(gpu.onnx_provider_args(), ["CPUExecutionProvider"])
+
     def test_force_cpu_disables_coreml(self):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.dict(os.environ, {"TEXTBOOK_SCANNER_FORCE_CPU": "1"}),
@@ -106,6 +119,7 @@ class CoreMLProviderTests(unittest.TestCase):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.object(gpu, "apple_gpu_name", return_value="Apple M3 Pro"),
@@ -125,6 +139,7 @@ class CoreMLProviderTests(unittest.TestCase):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.object(gpu, "apple_gpu_name", return_value="Apple M2"),
@@ -161,6 +176,7 @@ class CoreMLProviderTests(unittest.TestCase):
         result = Mock(returncode=0, stdout="Apple M4 Pro\n")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu.subprocess, "run", return_value=result) as run,
         ):
             self.assertEqual(gpu.apple_gpu_name(), "Apple M4 Pro")

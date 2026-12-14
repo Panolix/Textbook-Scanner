@@ -10,6 +10,10 @@ on:
         description: "Existing release tag to build macOS/Linux assets for, e.g. v1.3.0"
         required: true
         type: string
+      source_ref:
+        description: "Optional source ref to build from (defaults to the tag)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -19,46 +23,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  macos:
-    name: macOS Apple Silicon package
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      PYTHONUTF8: "1"
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.10"
-          enable-cache: true
-
-      - name: Build Textbook Scanner.app and ZIP
-        run: bash scripts/build_macos.sh
-
-      - name: Publish macOS package to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for _ in $(seq 1 90); do
-            if gh release view "$TAG" >/dev/null 2>&1; then break; fi
-            echo "Waiting for GitHub release $TAG..."
-            sleep 10
-          done
-          gh release view "$TAG" >/dev/null
-          gh release upload "$TAG" \
-            dist/release/TextbookScanner-*-macOS-arm64.zip \
-            dist/release/SHA256SUMS-macos-arm64.txt \
-            --clobber
-          gh release view "$TAG" --json assets --jq '.assets[].name'
-
   linux:
-    name: Linux x86_64 package
+    name: Linux x86_64 packages (.deb, .AppImage, .rpm, tarball)
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     env:
@@ -68,7 +34,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -76,7 +42,7 @@ jobs:
           version: "0.13.10"
           enable-cache: true
 
-      - name: Install Qt WebEngine runtime libraries for packaging
+      - name: Install Qt WebEngine runtime and packaging libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -84,12 +50,13 @@ jobs:
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
             libnss3 libnspr4 libgbm1 libasound2 libxcomposite1 \
-            libxdamage1 libxrandr2 libxtst6 libxkbfile1
+            libxdamage1 libxrandr2 libxtst6 libxkbfile1 \
+            rpm squashfs-tools desktop-file-utils file
 
-      - name: Build portable Linux tarball
+      - name: Build Linux packages
         run: bash scripts/build_linux.sh
 
-      - name: Publish Linux package to release
+      - name: Publish Linux packages to release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -99,8 +66,143 @@ jobs:
             sleep 10
           done
           gh release view "$TAG" >/dev/null
+          VERSION="${TAG#v}"
           gh release upload "$TAG" \
-            dist/release/TextbookScanner-*-Linux-x86_64.tar.gz \
+            "dist/release/TextbookScanner-${VERSION}-Linux-x86_64.tar.gz" \
+            "dist/release/TextbookScanner_${VERSION}_amd64.deb" \
+            "dist/release/TextbookScanner_${VERSION}_amd64.AppImage" \
+            "dist/release/TextbookScanner-${VERSION}-1.x86_64.rpm" \
             dist/release/SHA256SUMS-linux-x86_64.txt \
+            --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'
+
+  macos-arm64:
+    name: macOS Apple Silicon payload
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+
+      - name: Build arm64 Textbook Scanner.app payload
+        run: bash scripts/build_macos.sh
+
+      - name: Upload arm64 app artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-arm64-app
+          path: |
+            dist/release/TextbookScanner-*-macOS-arm64.zip
+            dist/release/SHA256SUMS-macos-arm64.txt
+          if-no-files-found: error
+          retention-days: 2
+
+  macos-intel:
+    name: macOS Intel payload
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+
+      - name: Build x86_64 Textbook Scanner.app payload
+        run: bash scripts/build_macos_intel.sh
+
+      - name: Intel macOS OCR/dependency compatibility smoke
+        run: |
+          .venv-intel/bin/python - <<'PY'
+          import onnxruntime
+          import pikepdf
+          import rapidocr
+          from textbook_scanner import gpu
+          print("onnxruntime:", onnxruntime.__version__, gpu.available_onnx_providers())
+          print("pikepdf:", pikepdf.__version__)
+          print("rapidocr:", rapidocr.__version__ if hasattr(rapidocr, "__version__") else "installed")
+          print("selected providers:", gpu.onnx_providers())
+          PY
+          lipo -archs "dist/Textbook Scanner.app/Contents/MacOS/Textbook Scanner"
+
+      - name: Upload Intel app artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-intel-app
+          path: |
+            dist/release/TextbookScanner-*-macOS-x86_64.zip
+            dist/release/SHA256SUMS-macos-x86_64.txt
+          if-no-files-found: error
+          retention-days: 2
+
+  macos-universal:
+    name: Universal macOS DMG (Intel + Apple Silicon)
+    needs: [macos-arm64, macos-intel]
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref }}
+
+      - name: Download arm64 payload
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: macos-arm64-app
+          path: artifacts/arm64
+
+      - name: Download Intel payload
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: macos-intel-app
+          path: artifacts/intel
+
+      - name: Build universal DMG
+        run: |
+          VERSION="${TAG#v}"
+          bash scripts/make_macos_universal_dmg.sh "$VERSION" \
+            "artifacts/arm64/TextbookScanner-${VERSION}-macOS-arm64.zip" \
+            "artifacts/intel/TextbookScanner-${VERSION}-macOS-x86_64.zip"
+
+      - name: Publish universal DMG to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 90); do
+            if gh release view "$TAG" >/dev/null 2>&1; then break; fi
+            echo "Waiting for GitHub release $TAG..."
+            sleep 10
+          done
+          gh release view "$TAG" >/dev/null
+          VERSION="${TAG#v}"
+          # Replace the earlier arm64-only ZIP with the universal DMG.
+          gh release delete-asset "$TAG" "TextbookScanner-${VERSION}-macOS-arm64.zip" --yes || true
+          gh release delete-asset "$TAG" "SHA256SUMS-macos-arm64.txt" --yes || true
+          gh release upload "$TAG" \
+            "dist/release/TextbookScanner_${VERSION}_universal.dmg" \
+            dist/release/SHA256SUMS-macos-universal.txt \
             --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'

@@ -1,0 +1,181 @@
+altgraph==0.17.5
+    # via
+    #   macholib
+    #   pyinstaller
+annotated-doc==0.0.7
+    # via fastapi
+annotated-types==0.8.0
+    # via pydantic
+anyio==4.16.0
+    # via
+    #   fastapi
+    #   starlette
+    #   watchfiles
+bottle==0.13.5
+    # via pywebview
+certifi==2026.11.20
+    # via requests
+cffi==2.1.1
+    # via cryptography
+charset-normalizer==3.5.3
+    # via
+    #   pdfminer-six
+    #   requests
+click==8.5.1
+    # via uvicorn
+cryptography==48.0.1
+    # via
+    #   --override x86over2.txt
+    #   pdfminer-six
+fastapi==0.168.0
+    # via -r x86req3.in
+fonttools==4.69.1
+    # via fpdf2
+fpdf2==2.9.0
+    # via ocrmypdf
+h11==0.16.0
+    # via uvicorn
+httptools==0.9.0
+    # via uvicorn
+idna==3.22
+    # via
+    #   anyio
+    #   requests
+img2pdf==0.6.3
+    # via
+    #   -r x86req3.in
+    #   ocrmypdf
+jinja2==3.1.6
+    # via -r x86req3.in
+lxml==6.2.1
+    # via pikepdf
+macholib==1.16.4
+    # via pyinstaller
+markdown-it-py==4.3.0
+    # via rich
+markupsafe==3.0.4
+    # via jinja2
+mdurl==0.1.2
+    # via markdown-it-py
+numpy==2.5.5
+    # via
+    #   -r x86req3.in
+    #   opencv-python-headless
+ocrmypdf==17.14.2
+    # via
+    #   --override x86over2.txt
+    #   -r x86req3.in
+opencv-python-headless==5.1.0.95
+    # via -r x86req3.in
+opentelemetry-api==1.46.1
+    # via fastapi
+packaging==26.4
+    # via
+    #   ocrmypdf
+    #   pikepdf
+    #   pyinstaller
+    #   pyinstaller-hooks-contrib
+pdfminer-six==20260107
+    # via ocrmypdf
+pikepdf==10.13.0.post1
+    # via
+    #   --override x86over2.txt
+    #   img2pdf
+    #   ocrmypdf
+pillow==13.0.0
+    # via
+    #   -r x86req3.in
+    #   fpdf2
+    #   img2pdf
+    #   ocrmypdf
+    #   pikepdf
+pluggy==1.7.0
+    # via ocrmypdf
+proxy-tools==0.1.0
+    # via pywebview
+pycparser==3.12
+    # via cffi
+pydantic==2.14.4
+    # via
+    #   fastapi
+    #   ocrmypdf
+pydantic-core==2.50.5
+    # via pydantic
+pygments==2.21.0
+    # via rich
+pyinstaller==6.22.3
+    # via
+    #   --override x86over2.txt
+    #   -r x86req3.in
+pyinstaller-hooks-contrib==2026.11
+    # via pyinstaller
+pyobjc-core==13.1
+    # via
+    #   pyobjc-framework-cocoa
+    #   pyobjc-framework-quartz
+    #   pyobjc-framework-security
+    #   pyobjc-framework-uniformtypeidentifiers
+    #   pyobjc-framework-webkit
+    #   pywebview
+pyobjc-framework-cocoa==13.1
+    # via
+    #   pyobjc-framework-quartz
+    #   pyobjc-framework-security
+    #   pyobjc-framework-uniformtypeidentifiers
+    #   pyobjc-framework-webkit
+    #   pywebview
+pyobjc-framework-quartz==13.1
+    # via pywebview
+pyobjc-framework-security==13.1
+    # via pywebview
+pyobjc-framework-uniformtypeidentifiers==13.1
+    # via pywebview
+pyobjc-framework-webkit==13.1
+    # via pywebview
+pypdf==7.4.0
+    # via -r x86req3.in
+pypdfium2==5.15.2
+    # via
+    #   -r x86req3.in
+    #   ocrmypdf
+python-dotenv==1.2.4
+    # via uvicorn
+python-multipart==0.0.34
+    # via -r x86req3.in
+pywebview==6.2.1
+    # via -r x86req3.in
+pyyaml==6.0.4
+    # via uvicorn
+requests==2.34.2
+    # via -r x86req3.in
+rich==15.0.0
+    # via ocrmypdf
+setuptools==84.2.1
+    # via pyinstaller
+starlette==1.10.0
+    # via fastapi
+typing-extensions==4.16.0
+    # via
+    #   anyio
+    #   fastapi
+    #   opentelemetry-api
+    #   pydantic
+    #   pydantic-core
+    #   pywebview
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via
+    #   fastapi
+    #   pydantic
+uharfbuzz==0.57.0
+    # via ocrmypdf
+urllib3==2.8.0
+    # via requests
+uvicorn==0.57.0
+    # via -r x86req3.in
+uvloop==0.24.0
+    # via uvicorn
+watchfiles==1.3.0
+    # via uvicorn
+websockets==17.4
+    # via uvicorn
