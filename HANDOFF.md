@@ -1,13 +1,19 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current release: **1.3.0**.
+Updated 2026-12-14. Current release: **1.3.0**, published 2026-12-14 by the
+tag-triggered `.github/workflows/release.yml` workflow (`Release Windows
+installer`, run `49321584008`, all steps green: source regressions, single-file
+payload build, CI manifest refresh, Inno Setup 6.7.3 packaging, isolated
+installer smoke, asset verification, release upload):
 
-Release 1.3.0 Windows assets are built and published by the tag-triggered
-`.github/workflows/release.yml` workflow (`Release Windows installer`):
-`TextbookScanner-1.3.0-windows-x64-setup.exe`,
-`TextbookScanner-1.3.0-Windows-x64.zip` and `SHA256SUMS.txt`. The workflow
-refreshes `packaging/release-manifest.json` in CI with the freshly built
-single-file payload hash before building the installer; use the attached
+- `TextbookScanner-1.3.0-windows-x64-setup.exe` — 433,196,099 bytes, SHA-256
+  `ba70f3894350f7cdf7b95bee1200173720ac0c5e488852dc2b36f44fc281f442`.
+- `TextbookScanner-1.3.0-Windows-x64.zip` — 454,220,720 bytes, SHA-256
+  `2a47db3de5843bf9402179bde87d303799d0845537a8a2beb928a3fda471755b`.
+- `SHA256SUMS.txt` — attached to the release with both checksums.
+- Release URL: <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.0>.
+The workflow refreshes `packaging/release-manifest.json` in CI with the freshly
+built single-file payload hash before building the installer; use the attached
 `SHA256SUMS.txt` as the authoritative asset checksums.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
@@ -203,6 +209,19 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   `uv lock --check` and `uv run --locked --extra linux-native` (no-op on
   Windows) pass. Opt-in dark-cradle camera fixture regression
   (`tests/test_spread_regression.py`) passes (aspect ~1.399).
+- GitHub CI: `Scanner regressions` run `49320536473` on `main` passed on
+  **Windows, Linux (`ubuntu-latest`) and macOS Apple Silicon (`macos-15`,
+  including the real CoreMLExecutionProvider registration check)**. Release
+  workflow run `49321584008` passed all source-regression, payload-build,
+  installer-smoke, asset-verification and publish steps and created release
+  `v1.3.0` with installer, portable ZIP and `SHA256SUMS.txt`.
+- Note: the duplicate tag-push `Scanner regressions` run `49321583737` showed
+  a Windows-only flake in `test_running_preprocess_job_can_be_cancelled_cleanly`
+  (a background test job outlived its isolated temp DB on a slower runner).
+  Fixed in the test suite after release by waiting for the job manager to go
+  idle in `ReliabilityTests.tearDown` and extending cancellation test waits;
+  `tests.test_reliability` (25 tests) passes locally after the fix. The release
+  workflow's own source-regression step passed before publishing.
 - Real-book validation: 131-photo textbook project audit (129/129 spread photos
   detected, 0 trapezoid width anomalies) and 12-page end-to-end reprocess of
   the reported problem photos; outputs visually checked full-page, balanced, no
@@ -212,16 +231,16 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   `TEXTBOOK_SCANNER_HOME`. `scripts/bundle_inputs.py` verified directly with a
   temporary PyInstaller workpath on Windows (icons + Windows hidden imports).
   macOS/Linux builds & CoreML runtime are left to CI/real hardware.
-- Local single-file payload built with PyInstaller (`dist\Textbook Scanner.exe`,
-  hash above); package regression passed native window, 2 pages, 2,829/2,732
-  extracted characters, originals untouched, job `done`.
-- Release 1.2.0 local installer (historical): built with Inno Setup 6.7.3 +
-  verified Microsoft WebView2 bootstrapper; isolated installer test passed
-  install, same-folder upgrade, native installed-app startup and uninstall with
-  seeded data/photo markers intact, license docs verified and production
-  shortcuts untouched. For 1.3.0 the installer, portable ZIP and checksums are
-  produced by `.github/workflows/release.yml` on the `v1.3.0` tag; verify
-  downloads against the release `SHA256SUMS.txt`.
+- Release 1.2.0 local single-file payload and installer (historical): package
+  regression passed native window, 2 pages, 2,829/2,732 extracted characters,
+  originals untouched, job `done`; Inno Setup + verified Microsoft WebView2
+  bootstrapper isolated install/upgrade/native-startup/uninstall smoke passed.
+- Release 1.3.0: assets are produced by `.github/workflows/release.yml` on the
+  `v1.3.0` tag (run `49321584008`): source regressions, PyInstaller single-file
+  payload, CI manifest refresh, Inno Setup installer + portable ZIP, isolated
+  silent installer install/upgrade/uninstall smoke (`--skip-native`), asset
+  verification and GitHub release publish all passed. Hashes above are from the
+  published release; verify downloads against its `SHA256SUMS.txt`.
 
 ## Important invariants
 

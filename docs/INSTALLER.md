@@ -6,13 +6,20 @@ Release **v1.3.0** provides:
 - `TextbookScanner-1.3.0-Windows-x64.zip`: portable app and documentation (kept as a Textbook Scanner-specific extra).
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The 1.3.0 assets are built and published by the tag-triggered
-`.github/workflows/release.yml` workflow (payload build, manifest refresh, Inno
-Setup packaging, isolated installer smoke and release upload). Authoritative
-checksums and sizes are attached to the GitHub release in `SHA256SUMS.txt`; the
-`packaging/release-manifest.json` hash is refreshed by the workflow for its own
-payload and the release `SHA256SUMS.txt` is authoritative. The 1.2.0 assets were
-built locally with the same scripts and verified with the packaged app
+The 1.3.0 assets were built and published by the tag-triggered
+`.github/workflows/release.yml` workflow (run `49321584008`: payload build,
+manifest refresh, Inno Setup packaging, isolated installer smoke, asset
+verification and release upload):
+
+- `TextbookScanner-1.3.0-windows-x64-setup.exe` — 433,196,099 bytes,
+  SHA-256 `ba70f3894350f7cdf7b95bee1200173720ac0c5e488852dc2b36f44fc281f442`.
+- `TextbookScanner-1.3.0-Windows-x64.zip` — 454,220,720 bytes,
+  SHA-256 `2a47db3de5843bf9402179bde87d303799d0845537a8a2beb928a3fda471755b`.
+- `SHA256SUMS.txt` — attached to the release with both checksums.
+
+The `packaging/release-manifest.json` hash is refreshed by the workflow for its
+own payload and the release `SHA256SUMS.txt` is authoritative. The 1.2.0 assets
+were built locally with the same scripts and verified with the packaged app
 regression and an isolated installer install/upgrade/native-startup/uninstall
 smoke. No user book photos, models copied from a user project, or application
 database are added by the installer/ZIP packaging step.

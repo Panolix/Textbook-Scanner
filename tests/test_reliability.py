@@ -57,6 +57,14 @@ class ReliabilityTests(unittest.TestCase):
         self.book = Path(db.get_project(self.pid)["root_dir"])
         self.ctx = Quiet()
 
+    def tearDown(self):
+        # Never let a background job from one test outlive its isolated DB;
+        # slower CI disks can otherwise keep the temp app.db locked.
+        from textbook_scanner.jobs import manager
+
+        manager.cancel_all()
+        manager.wait_idle(timeout=30.0)
+
     def test_failed_page_blocks_finalization_and_preserves_previous_pdf(self):
         import_images(self.pid, self.ctx)
         preprocess_project(self.pid, self.ctx)
@@ -146,11 +154,11 @@ class ReliabilityTests(unittest.TestCase):
             response = self.client.post(f"/projects/{self.pid}/jobs/preprocess")
             self.assertEqual(response.status_code, 200)
             job_id = response.json()["job_id"]
-            self.assertTrue(started.wait(5))
+            self.assertTrue(started.wait(20))
             cancel = self.client.post(f"/api/jobs/{job_id}/cancel")
             self.assertEqual(cancel.status_code, 200)
             self.assertTrue(cancel.json()["cancel_requested"])
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 20
             data = {}
             while time.monotonic() < deadline:
                 data = self.client.get(f"/api/jobs/{job_id}").json()
@@ -507,7 +515,7 @@ class ReliabilityTests(unittest.TestCase):
         from textbook_scanner.jobs import manager
 
         manager.cancel_all()
-        manager.wait_idle(timeout=5.0)
+        manager.wait_idle(timeout=30.0)
 
         import_images(self.pid, self.ctx)
         preprocess_project(self.pid, self.ctx)
