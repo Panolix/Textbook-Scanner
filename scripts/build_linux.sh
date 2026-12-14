@@ -145,6 +145,8 @@ cp assets/TextbookScanner.png "$APP_DIR/usr/share/icons/hicolor/256x256/apps/tex
 cp assets/TextbookScanner.png "$APP_DIR/textbook-scanner.png"
 ln -s textbook-scanner.png "$APP_DIR/.DirIcon"
 write_desktop_file "textbook-scanner" "$APP_DIR/usr/share/applications/textbook-scanner.desktop"
+# appimagetool also requires the .desktop file at the AppDir root.
+cp "$APP_DIR/usr/share/applications/textbook-scanner.desktop" "$APP_DIR/textbook-scanner.desktop"
 for doc in LICENSE NOTICE COMMERCIAL.md CLA.md THIRD_PARTY_LICENSES.md; do
   [[ -f "$doc" ]] && cp "$doc" "$APP_DIR/usr/share/doc/textbook-scanner/"
 done
