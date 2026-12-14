@@ -245,6 +245,35 @@ def tesseract_env() -> dict[str, str]:
     return env
 
 
+def ensure_tessdata() -> None:
+    """Keep a known-good local tessdata folder independent of Tesseract updates.
+
+    Copies missing language data, pdf.ttf, and the configs/tessconfigs folders
+    (needed e.g. for Tesseract's hocr output) from discovered system tessdata
+    directories into the app-local TESSDATA_DIR without overwriting pinned files.
+    """
+    TESSDATA_DIR.mkdir(parents=True, exist_ok=True)
+    source_dirs = tesseract_system_tessdata_dirs()
+    for name in ("deu.traineddata", "eng.traineddata", "osd.traineddata", "pdf.ttf"):
+        destination = TESSDATA_DIR / name
+        if destination.exists():
+            continue
+        for source_dir in source_dirs:
+            source = source_dir / name
+            if source.exists():
+                shutil.copy2(source, destination)
+                break
+    for name in ("configs", "tessconfigs"):
+        destination = TESSDATA_DIR / name
+        if destination.exists():
+            continue
+        for source_dir in source_dirs:
+            source = source_dir / name
+            if source.exists():
+                shutil.copytree(source, destination)
+                break
+
+
 def has_tesseract_german() -> bool:
     if (TESSDATA_DIR / "deu.traineddata").exists():
         return True

@@ -23,7 +23,7 @@ from ocrmypdf.builtin_plugins.tesseract_ocr import TesseractOcrEngine
 from ocrmypdf.hocrtransform import BoundingBox, HocrParser, OcrClass, OcrElement
 from PIL import Image
 
-from . import gpu
+from . import gpu, settings
 from .models import bundled_rapidocr_rec_type
 from .pipeline import doclayout
 
@@ -1077,6 +1077,8 @@ def _run_tesseract_single(
                 target_image = td_path / "upscaled.png"
                 up_im.save(target_image, dpi=(dpi * upscale, dpi * upscale))
         hocr_p, txt_p = td_path / "page.hocr", td_path / "page.txt"
+        # Direct plugin/OCRmyPDF calls also need hocr/configs next to tessdata.
+        settings.ensure_tessdata()
         TesseractOcrEngine.generate_hocr(target_image, hocr_p, txt_p, effective_opts)
         tree = HocrParser(hocr_p).parse()
         if upscale > 1.05:

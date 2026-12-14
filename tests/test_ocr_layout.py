@@ -57,12 +57,22 @@ class LayoutSegmentationTests(unittest.TestCase):
     def test_three_column_prose_with_gutter_numbers_splits_cleanly(self):
         img = Image.new("RGB", (1685, 2339), (244, 244, 242))
         draw = ImageDraw.Draw(img)
-        font = _load_font(22)
-        cols = [
-            (90, "Die erste Spalte handelt von Rom und dem Gesetz."),
-            (640, "Die zweite Spalte berichtet vom Forum Romanum."),
-            (1190, "Die dritte Spalte beschreibt die gesamte Stadt."),
+        texts = [
+            "Die erste Spalte handelt von Rom und dem Gesetz.",
+            "Die zweite Spalte berichtet vom Forum Romanum.",
+            "Die dritte Spalte beschreibt die gesamte Stadt.",
         ]
+        # Linux fonts (DejaVu) are wider than Arial; shrink if needed so the
+        # three columns keep a clean gap instead of overlapping.
+        font_size = 22
+        font = _load_font(font_size)
+        while font_size > 14:
+            font = _load_font(font_size)
+            widest = max(float(draw.textlength(text, font=font)) for text in texts)
+            if widest <= 500.0:
+                break
+            font_size -= 1
+        cols = list(zip((50, 600, 1150), texts))
         for row in range(24):
             y = 320 + row * 44
             for col_idx, (x, text) in enumerate(cols):

@@ -57,7 +57,7 @@ jobs:
         run: uv tool run ruff check src tests desktop.py
       - name: Install optional Classic OCR (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu fonts-dejavu-core
       - name: Install optional Classic OCR (macOS)
         if: runner.os == 'macOS'
         run: brew install tesseract

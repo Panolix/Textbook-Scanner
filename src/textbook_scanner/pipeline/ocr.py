@@ -45,26 +45,7 @@ from .build_pdf import write_image_pdf
 
 def _ensure_tessdata() -> None:
     """Keep a known-good local tessdata folder independent of Tesseract updates."""
-    settings.TESSDATA_DIR.mkdir(parents=True, exist_ok=True)
-    source_dirs = settings.tesseract_system_tessdata_dirs()
-    for name in ("deu.traineddata", "eng.traineddata", "osd.traineddata", "pdf.ttf"):
-        destination = settings.TESSDATA_DIR / name
-        if destination.exists():
-            continue
-        for source_dir in source_dirs:
-            source = source_dir / name
-            if source.exists():
-                shutil.copy2(source, destination)
-                break
-    for name in ("configs", "tessconfigs"):
-        destination = settings.TESSDATA_DIR / name
-        if destination.exists():
-            continue
-        for source_dir in source_dirs:
-            source = source_dir / name
-            if source.exists():
-                shutil.copytree(source, destination)
-                break
+    settings.ensure_tessdata()
 
 
 def choose_engine(project, pages) -> str:
