@@ -1,0 +1,106 @@
+name: Release macOS and Linux packages
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build macOS/Linux assets for, e.g. v1.3.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-unix-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS Apple Silicon package
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+
+      - name: Build Textbook Scanner.app and ZIP
+        run: bash scripts/build_macos.sh
+
+      - name: Publish macOS package to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 90); do
+            if gh release view "$TAG" >/dev/null 2>&1; then break; fi
+            echo "Waiting for GitHub release $TAG..."
+            sleep 10
+          done
+          gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" \
+            dist/release/TextbookScanner-*-macOS-arm64.zip \
+            dist/release/SHA256SUMS-macos-arm64.txt \
+            --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'
+
+  linux:
+    name: Linux x86_64 package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+
+      - name: Install Qt WebEngine runtime libraries for packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libnss3 libnspr4 libgbm1 libasound2 libxcomposite1 \
+            libxdamage1 libxrandr2 libxtst6 libxkbfile1
+
+      - name: Build portable Linux tarball
+        run: bash scripts/build_linux.sh
+
+      - name: Publish Linux package to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 90); do
+            if gh release view "$TAG" >/dev/null 2>&1; then break; fi
+            echo "Waiting for GitHub release $TAG..."
+            sleep 10
+          done
+          gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" \
+            dist/release/TextbookScanner-*-Linux-x86_64.tar.gz \
+            dist/release/SHA256SUMS-linux-x86_64.txt \
+            --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'
