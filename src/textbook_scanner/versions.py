@@ -15,7 +15,9 @@ def _source_package_version() -> str | None:
     try:
         import tomllib
 
-        return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
+        return str(
+            tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+        )
     except Exception:
         return None
 
@@ -44,12 +46,17 @@ def runtime_versions() -> dict:
             result[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             if name == "onnxruntime":
-                try:
-                    result[name] = "directml-" + importlib.metadata.version(
-                        "onnxruntime-directml"
-                    )
-                except importlib.metadata.PackageNotFoundError:
-                    result[name] = "unavailable"
+                fallback = None
+                for distribution, prefix in (
+                    ("onnxruntime-directml", "directml-"),
+                    ("onnxruntime-gpu", "gpu-"),
+                ):
+                    try:
+                        fallback = prefix + importlib.metadata.version(distribution)
+                        break
+                    except importlib.metadata.PackageNotFoundError:
+                        continue
+                result[name] = fallback or "unavailable"
             else:
                 result[name] = "unavailable"
     return result

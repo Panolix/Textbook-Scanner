@@ -53,20 +53,35 @@ def page_metadata(project_id: int, page_no: int):
     if not isinstance(phrases, list):
         phrases = []
     ocr_text = ""
-    pdf_path = root / "out" / "book.pdf"
-    if not page["excluded"] and project["status"] == "done" and pdf_path.is_file():
+    out_dir = root / "out"
+    pdf_path = out_dir / "book.pdf"
+    txt_path = out_dir / "book.txt"
+    if not page["excluded"] and project["status"] == "done":
         included = output_pages(project, db.list_pages(project_id))
         idx = next(
             (i for i, item in enumerate(included) if item["page_no"] == page_no),
             None,
         )
         if idx is not None:
-            try:
-                reader = PdfReader(pdf_path)
-                if idx < len(reader.pages):
-                    ocr_text = (reader.pages[idx].extract_text() or "").strip()[:16000]
-            except Exception:  # noqa: BLE001
-                ocr_text = ""
+            text_pages = None
+            if txt_path.is_file():
+                try:
+                    text_pages = txt_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).split("\n\f\n")
+                except OSError:
+                    text_pages = None
+            if text_pages is not None and len(text_pages) == len(included):
+                ocr_text = text_pages[idx].strip()[:16000]
+            elif pdf_path.is_file():
+                try:
+                    reader = PdfReader(pdf_path)
+                    if idx < len(reader.pages):
+                        ocr_text = (reader.pages[idx].extract_text() or "").strip()[
+                            :16000
+                        ]
+                except Exception:  # noqa: BLE001
+                    ocr_text = ""
     return {
         "page_no": page_no,
         "name": page["source_name"],
@@ -211,11 +226,14 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                     db.reorder_pages(project_id, order)
                 status = status or "needs_pdf"
             if status == "needs_preprocess":
+                flags = [flag for flag in page["flags"].split(",") if flag]
+                if "manual_pending" not in flags:
+                    flags.append("manual_pending")
                 updates.update(
                     prep_revision="",
                     approved=0,
                     status="imported",
-                    flags=page["flags"] + ",manual_pending",
+                    flags=",".join(flags),
                 )
             if updates:
                 db.update_page(page["id"], **updates)
@@ -244,6 +262,7 @@ def page_image(project_id: int, page_no: int, kind: str):
     page = db.get_page(project_id, page_no)
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found")
+    root = Path(project["root_dir"]).resolve()
     if kind == "camera":
         if not page["original_path"]:
             raise HTTPException(
@@ -255,8 +274,13 @@ def page_image(project_id: int, page_no: int, kind: str):
             if page["original_path"]
             else Path(page["source_path"])
         )
+        source = Path(page["source_path"])
+        if not original.resolve().is_relative_to(
+            root
+        ) or not source.resolve().is_relative_to(root):
+            raise HTTPException(status_code=404, detail="Image not found")
         rotation = 0
-        metadata = geometry_path(Path(page["source_path"]))
+        metadata = geometry_path(source)
         if page["original_path"] and metadata.is_file():
             geometry = read_json(metadata, {})
             if isinstance(geometry, dict) and geometry.get("rotation") in (
@@ -266,11 +290,7 @@ def page_image(project_id: int, page_no: int, kind: str):
                 270,
             ):
                 rotation = geometry["rotation"]
-        path = (
-            Path(project["root_dir"])
-            / "thumbs"
-            / f"camera_{page['original_hash']}_{rotation}.jpg"
-        )
+        path = root / "thumbs" / f"camera_{page['original_hash']}_{rotation}.jpg"
         if not path.is_file():
             image = load_rgb(original)
             if rotation:
@@ -302,12 +322,13 @@ def page_image(project_id: int, page_no: int, kind: str):
             else Path(page["source_path"])
         )
     elif kind == "before_dewarp":
-        path = dewarp_paths(Path(project["root_dir"]), page)[0]
+        path = dewarp_paths(root, page)[0]
     else:
         raise HTTPException(status_code=404, detail="Unknown image kind")
-    if not path.exists():
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root) or not resolved.is_file():
         raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(path)
+    return FileResponse(resolved)
 
 
 @router.get("/api/projects/{project_id}/pages/{page_no}/dewarp")

@@ -33,7 +33,8 @@
   <main class="container">
     {% set message = request.query_params.get('msg') %}
     {% if message %}
-      <div id="flash-toast" class="flash {{ request.query_params.get('level', 'ok') }}" role="status" aria-live="polite">
+      {% set flash_level = 'error' if request.query_params.get('level') == 'error' else 'ok' %}
+      <div id="flash-toast" class="flash {{ flash_level }}" role="status" aria-live="polite">
         <span>{{ message }}</span>
         <button type="button" class="flash-close" aria-label="Dismiss message" data-close-flash>×</button>
       </div>

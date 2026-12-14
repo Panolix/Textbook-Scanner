@@ -16,11 +16,6 @@ import onnxruntime as ort
 from .. import gpu, settings
 from ..models import ensure_file
 
-MODEL_DIR = settings.UVDOC_DIR
-MODEL_FILES = {
-    "UVDoc_grid.onnx": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/main/UVDoc_grid.onnx",
-    "UVDoc_grid.onnx.data": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/main/UVDoc_grid.onnx.data",
-}
 _SESSION: ort.InferenceSession | None = None
 _SESSION_LOCK = gpu.execution_lock()
 
@@ -38,7 +33,9 @@ def _session() -> ort.InferenceSession:
             if _SESSION is None:
                 model = ensure_model()
                 opts = ort.SessionOptions()
-                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.graph_optimization_level = (
+                    ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                )
                 opts.log_severity_level = 3
                 _SESSION = gpu.create_inference_session(model, sess_options=opts)
     return _SESSION
@@ -65,7 +62,8 @@ def dewarp_page(image: np.ndarray) -> np.ndarray:
     blob = resized.astype(np.float32) / 255.0
     blob = np.transpose(blob, (2, 0, 1))[None, ...]
     session = _session()
-    result = session.run(None, {session.get_inputs()[0].name: blob})[0]
+    with _SESSION_LOCK:
+        result = session.run(None, {session.get_inputs()[0].name: blob})[0]
     grid = np.transpose(result[0], (1, 2, 0))
     grid = _interpolate_grid(grid, width, height)
     map_x = ((grid[..., 0] + 1.0) / 2.0) * (width - 1)

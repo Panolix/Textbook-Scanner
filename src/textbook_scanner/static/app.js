@@ -32,12 +32,19 @@
   settingsForm?.addEventListener('change', () => setSettingsDirty(true));
 
   async function responseJSON(response) {
-    const data = await response.json();
+    const contentType = response.headers.get('content-type') || '';
+    let data = null;
+    if (contentType.includes('application/json')) {
+      try { data = await response.json(); } catch { data = null; }
+    }
     if (!response.ok) {
-      const detail = typeof data.detail === 'string' ? data.detail :
-        Array.isArray(data.detail) ? data.detail.map(item => item.msg).join('; ') : 'Request failed. Please try again.';
+      let detail = 'Request failed. Please try again.';
+      if (data && typeof data.detail === 'string') detail = data.detail;
+      else if (data && Array.isArray(data.detail)) detail = data.detail.map(item => item.msg).join('; ');
+      else if (response.status) detail = `Request failed (${response.status}${response.statusText ? ` ${response.statusText}` : ''}). Please try again.`;
       throw new Error(detail);
     }
+    if (data === null) throw new Error('The server returned an unexpected response. Please try again.');
     return data;
   }
 
@@ -343,6 +350,12 @@
       label.className = 'badge';
       label.textContent = data.excluded ? 'Excluded' : data.approved ? 'Approved' : 'Edits saved';
       meta.replaceChildren(label);
+      if (action === 'up' || action === 'down') {
+        const sibling = action === 'up' ? card.previousElementSibling : card.nextElementSibling;
+        if (sibling?.classList.contains('page-card')) {
+          card.parentNode.insertBefore(card, action === 'up' ? sibling : sibling.nextSibling);
+        }
+      }
       if (action !== 'approve') showStaleOutput();
       filterPages();
       if (token === viewToken && modal.open) {

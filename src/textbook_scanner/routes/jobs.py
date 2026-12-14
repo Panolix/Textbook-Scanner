@@ -109,6 +109,10 @@ def start_comparison(project_id: int, options: ComparisonRequest):
         raise HTTPException(status_code=404, detail="Project not found")
     if len(options.pages) > 10:
         raise HTTPException(status_code=400, detail="Compare at most 10 pages")
+    if any(page_no < 1 for page_no in options.pages):
+        raise HTTPException(
+            status_code=400, detail="Sample pages must be positive page numbers"
+        )
     try:
         job = manager.start(
             project_id, "compare", lambda pid, ctx: compare_ocr(pid, ctx, options.pages)
@@ -137,7 +141,9 @@ def job_log(project_id: int, job_id: str):
     job = db.get_job(job_id)
     if job is None or job["project_id"] != project_id:
         raise HTTPException(status_code=404, detail="Log not found")
+    if not job["log_path"]:
+        raise HTTPException(status_code=404, detail="Log not found")
     path = Path(job["log_path"])
-    if not path.exists():
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Log not found")
     return FileResponse(path, media_type="text/plain")

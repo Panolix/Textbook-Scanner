@@ -1,20 +1,21 @@
 # Windows installer and release assets
 
-Release **v1.1.1** provides:
+Release **v1.1.2** provides:
 
-- `TextbookScanner-1.1.1-Setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-1.1.1-Windows-x64.zip`: portable app and installation/release notes.
+- `TextbookScanner-1.1.2-Setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-1.1.2-Windows-x64.zip`: portable app and installation/release notes.
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The locally built and packaged-tested app payload is the 240,988,245-byte
+The locally built and packaged-tested app payload is the 429,106,678-byte
 single-file exe:
-`8c2a2e5a2e255dd07484062db7ec2214fdf7e9f34f3aec59bebe037ea169e6f3`.
+`30b48e62c5188065fdbaf1007d9c2af7b44384480aa24218a1d340f6b02befc5`.
 Local installer SHA-256:
-`02763f2b6b261158f232a61f9a8954034acb11d31ddf0e1741bf11648eb8fd10`;
+`7ed53286a44eebb38be5e0ca0bbd5872766569fdaaf0635270077d35befc5b2d`;
 portable ZIP SHA-256:
-`60e881936b49fef2d173986f26634c7629c8f2c45f736dcb13c191acdc4b6a71`.
-The tagged CI build uses its own payload hash and publishes the authoritative
-checksums in `SHA256SUMS.txt`.
+`3c9ea4998941ac24ae7d83373356a2a596cc44cdc7e8c32d4c7a858fb41191aa`.
+The release assets were built locally and verified with the isolated installer
+smoke test (including native installed-app startup) and the packaged app
+regression; authoritative checksums are attached in `SHA256SUMS.txt`.
 No user book photos, models copied from a user project, or application database
 are added by the installer/ZIP packaging step.
 
@@ -94,7 +95,7 @@ The workflow:
 
 `workflow_dispatch` can rebuild an existing tag, but the tag must exist. The
 hashes in this document describe the locally verified build; use the release's
-`SHA256SUMS.txt` for the exact CI-built assets. The native-window launch is
+`SHA256SUMS.txt` for the exact published assets. The native-window launch is
 verified locally rather than on the hosted runner.
 
 ## Isolated installer test
