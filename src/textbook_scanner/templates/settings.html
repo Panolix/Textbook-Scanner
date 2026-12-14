@@ -24,7 +24,7 @@
           <input id="default-output-dir" name="default_output_dir" value="{{ default_output_dir }}" placeholder="Leave empty to use Save PDF… manually per book">
           <button type="button" class="btn hidden" data-folder-picker="default-output-dir">Choose folder…</button>
         </div>
-        <span class="hint">When set, completed books copy directly here at the end of processing.</span>
+        <span class="hint">When set, completed books copy here automatically at the end of processing. Existing files are never overwritten: identical copies are skipped and changed books get a numbered version like <code>Title (2).pdf</code>.</span>
       </div>
       <div class="form-actions">
         <button class="btn" type="submit" onclick="document.getElementById('default-output-dir').value='';">Clear folder</button>

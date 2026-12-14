@@ -496,6 +496,82 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(updated[0]["approved"], 1)
         self.assertEqual(updated[1]["approved"], 0)
 
+    def test_preprocess_progress_counter_is_monotonic(self):
+        import_images(self.pid, self.ctx)
+        events = []
+
+        class Recorder(Quiet):
+            cache = False
+
+            def check_cancelled(self):
+                pass
+
+            def progress(self, percent, message=None):
+                events.append((percent, message))
+
+        preprocess_project(self.pid, Recorder())
+        page_messages = [
+            message
+            for _, message in events
+            if message and message.startswith("Processed ")
+        ]
+        self.assertEqual(page_messages, ["Processed 1/2 pages", "Processed 2/2 pages"])
+        percents = [percent for percent, _ in events]
+        self.assertEqual(percents, sorted(percents))
+
+    def test_low_text_flag_clears_after_approval(self):
+        import_images(self.pid, self.ctx)
+        preprocess_project(self.pid, self.ctx)
+        for page in db.list_pages(self.pid):
+            db.update_page(page["id"], flags="single_page,leveled_lighting")
+        book = Path(db.get_project(self.pid)["root_dir"])
+        (book / "out").mkdir(parents=True, exist_ok=True)
+        (book / "out" / "report.json").write_text(
+            json.dumps(
+                {
+                    "ocr_revision": "rev-low",
+                    "pages": [
+                        {"page_no": 1, "characters": 10, "warning": "low_text"},
+                        {"page_no": 2, "characters": 500, "warning": None},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        db.update_project(self.pid, status="done", ocr_revision="rev-low")
+        detail = self.client.get(f"/projects/{self.pid}").text
+        self.assertIn("Little searchable text", detail)
+        self.assertIn("data-count-flagged>1<", detail)
+        self.assertIn(
+            'data-page-no="1" data-excluded="false" data-attention="true"', detail
+        )
+
+        # Approving a single low-text page resolves its flagged state
+        approved = self.client.post(
+            f"/api/projects/{self.pid}/pages/1", json={"approved": True}
+        )
+        self.assertEqual(approved.status_code, 200)
+        detail = self.client.get(f"/projects/{self.pid}").text
+        self.assertIn("Little searchable text", detail)
+        self.assertIn("data-count-flagged>0<", detail)
+        self.assertIn(
+            'data-page-no="1" data-excluded="false" data-attention="false"', detail
+        )
+
+        # Approve all flagged also resolves low-text warnings
+        pages = db.list_pages(self.pid)
+        db.update_page(pages[0]["id"], approved=0)
+        self.assertIn(
+            "data-count-flagged>1<", self.client.get(f"/projects/{self.pid}").text
+        )
+        response = self.client.post(f"/api/projects/{self.pid}/pages/approve-all")
+        self.assertEqual(response.status_code, 200)
+        detail = self.client.get(f"/projects/{self.pid}").text
+        self.assertIn("data-count-flagged>0<", detail)
+        self.assertIn(
+            'data-page-no="1" data-excluded="false" data-attention="false"', detail
+        )
+
     def test_create_project_route_derives_title_and_hides_routine_flags(self):
         response = self.client.post(
             "/projects",

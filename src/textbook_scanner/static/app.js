@@ -449,7 +449,7 @@
       const data = await responseJSON(await fetch(`/api/projects/${card.dataset.projectId}/pages/${card.dataset.pageNo}`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
       }));
-      card.dataset.attention = String(!data.excluded && (Boolean(data.ocr_check?.warning) || (!data.approved && data.flags.some(flag => warnings.test(flag)))));
+      card.dataset.attention = String(!data.excluded && !data.approved && (data.status === 'error' || Boolean(data.ocr_check?.warning) || data.flags.some(flag => warnings.test(flag))));
       card.dataset.excluded = String(data.excluded);
       card.classList.toggle('is-excluded', data.excluded);
       const meta = card.querySelector('.page-meta');
@@ -600,12 +600,10 @@
       cards().forEach(card => {
         if (card.dataset.excluded === 'true') return;
         const meta = card.querySelector('.page-meta');
-        if (meta?.querySelector('.badge-error')) return;
-        const hasOcrWarn = [...(meta?.querySelectorAll('.flag-warn') || [])].some(el => /searchable text/i.test(el.textContent));
-        card.dataset.attention = String(hasOcrWarn);
-        meta?.querySelectorAll('.flag-warn').forEach(el => {
-          if (!/searchable text/i.test(el.textContent)) el.classList.remove('flag-warn');
-        });
+        const blocked = Boolean(meta?.querySelector('.badge:not(.badge-done)'));
+        card.dataset.attention = String(blocked);
+        if (blocked) return;
+        meta?.querySelectorAll('.flag-warn').forEach(el => el.classList.remove('flag-warn'));
         if (meta && !meta.querySelector('.badge-done')) {
           const badge = document.createElement('span');
           badge.className = 'badge badge-done';

@@ -980,8 +980,6 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
 
     if workers <= 1:
         for page in todo:
-            page_no = int(page["page_no"])
-            ctx.progress(5 + int(90 * (done + 1) / total), f"Page {page_no}/{total}")
             outcome, page_id, update, logs = _preprocess_one_page(
                 page,
                 project,
@@ -995,6 +993,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
                 ctx,
             )
             apply_result(outcome, page_id, update, logs)
+            ctx.progress(5 + int(90 * done / total), f"Processed {done}/{total} pages")
     else:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="prep") as pool:
             futures = {
@@ -1016,10 +1015,14 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             try:
                 for future in as_completed(futures):
                     checkpoint(ctx)
-                    page_no = futures[future]
                     outcome, page_id, update, logs = future.result()
                     apply_result(outcome, page_id, update, logs)
-                    ctx.progress(5 + int(90 * done / total), f"Page {page_no}/{total}")
+                    # Report completed count, not the finishing photo's page
+                    # number: parallel workers finish out of order and the
+                    # page number in this counter appeared to jump backwards.
+                    ctx.progress(
+                        5 + int(90 * done / total), f"Processed {done}/{total} pages"
+                    )
             except BaseException:
                 for future in futures:
                     future.cancel()

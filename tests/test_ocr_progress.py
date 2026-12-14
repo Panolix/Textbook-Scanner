@@ -18,3 +18,14 @@ class ProgressTests(unittest.TestCase):
                     progress.update(1)
                 progress.update(1)
                 self.assertIn('"current": 2', path.read_text(encoding="utf-8"))
+
+    def test_out_of_order_completed_counts_stay_monotonic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "progress.json"
+            with patch.dict(os.environ, {"TEXTBOOK_SCANNER_OCR_PROGRESS": str(path)}):
+                progress = FileProgress(total=260, desc="OCR", unit="page")
+                progress.update(completed=253)
+                progress.update(completed=246)
+                self.assertIn('"current": 253', path.read_text(encoding="utf-8"))
+                progress.update(completed=260)
+                self.assertIn('"current": 260', path.read_text(encoding="utf-8"))

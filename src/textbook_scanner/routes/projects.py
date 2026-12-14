@@ -42,7 +42,9 @@ router = APIRouter()
 
 def _max_upload_bytes() -> int:
     main_mod = sys.modules.get("textbook_scanner.main")
-    value = getattr(main_mod, "MAX_UPLOAD_BYTES", None) if main_mod is not None else None
+    value = (
+        getattr(main_mod, "MAX_UPLOAD_BYTES", None) if main_mod is not None else None
+    )
     return int(value) if value is not None else calibration_mod.MAX_UPLOAD_BYTES
 
 
@@ -134,7 +136,9 @@ def create_project_route(
     if not title and clean_dir:
         title = Path(clean_dir).name or clean_dir
     if not title:
-        raise HTTPException(status_code=400, detail="Title or source folder is required")
+        raise HTTPException(
+            status_code=400, detail="Title or source folder is required"
+        )
     page_size = (
         page_size if page_size in settings.PAGE_SIZES or page_size == "auto" else "a4"
     )
@@ -189,7 +193,9 @@ def backup_book(project_id: int):
 
 
 def _build_comparison_samples(comparison: dict | None, out_dir: Path) -> list[dict]:
-    if not isinstance(comparison, dict) or not isinstance(comparison.get("engines"), dict):
+    if not isinstance(comparison, dict) or not isinstance(
+        comparison.get("engines"), dict
+    ):
         return []
     engines = comparison["engines"]
     sample_pages = list(comparison.get("sample_pages") or [])
@@ -258,9 +264,23 @@ def project_detail(request: Request, project_id: int):
     md_filename = db.safe_filename(project["title"], ".md")
     exported_pdf_path = ""
     if default_output_dir:
-        candidate_export = Path(default_output_dir) / export_pdf_name
-        if candidate_export.is_file():
-            exported_pdf_path = str(candidate_export.resolve())
+        configured_dir = Path(default_output_dir)
+        export_record = read_json(out_dir / "export.json", {})
+        try:
+            configured_resolved = str(configured_dir.resolve())
+        except OSError:
+            configured_resolved = str(configured_dir)
+        if (
+            isinstance(export_record, dict)
+            and export_record.get("default_output_dir") == configured_resolved
+            and isinstance(export_record.get("pdf"), str)
+            and Path(export_record["pdf"]).is_file()
+        ):
+            exported_pdf_path = export_record["pdf"]
+        else:
+            candidate_export = configured_dir / export_pdf_name
+            if candidate_export.is_file():
+                exported_pdf_path = str(candidate_export.resolve())
     comparison_valid = (
         comparison
         if isinstance(comparison, dict) and isinstance(comparison.get("engines"), dict)
@@ -271,15 +291,11 @@ def project_detail(request: Request, project_id: int):
         p["page_no"]
         for p in pages
         if not p["excluded"]
+        and not p["approved"]
         and (
             ocr_checks.get(p["page_no"], {}).get("warning") in ("no_text", "low_text")
-            or (
-                not p["approved"]
-                and (
-                    p["status"] == "error"
-                    or templates.env.tests["attention"](p["flags"])
-                )
-            )
+            or p["status"] == "error"
+            or templates.env.tests["attention"](p["flags"])
         )
     ]
     return templates.TemplateResponse(
@@ -457,7 +473,12 @@ def save_settings(
             db.update_project(project_id, status="needs_preprocess")
         elif any(
             project[key] != updated[key]
-            for key in ("ocr_engine", "ocr_language", "first_printed_page", "export_markdown")
+            for key in (
+                "ocr_engine",
+                "ocr_language",
+                "first_printed_page",
+                "export_markdown",
+            )
         ):
             db.update_project(project_id, status="needs_ocr")
     if start_import == "1":
@@ -469,7 +490,9 @@ def save_settings(
         return redirect_project(project_id, "Import started")
     if ajax:
         current = db.get_project(project_id)
-        return JSONResponse({"ok": True, "status": current["status"] if current else ""})
+        return JSONResponse(
+            {"ok": True, "status": current["status"] if current else ""}
+        )
     return redirect_project(project_id, "Settings saved")
 
 

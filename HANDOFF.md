@@ -32,6 +32,44 @@ attached `SHA256SUMS.txt` as the authoritative asset checksums.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
 
+## Release 1.3.1 (boundary/full-bleed fixes, approval, progress & auto-export)
+
+- `pipeline/page_boundary.py`: `_scan_silhouette_candidates` now treats darker
+  desk pixels with the same hue/chroma as cast shadow (brighter warm margins and
+  coloured sidebars stay page-like), accepts sustained non-background page
+  content inward for dark/full-bleed pages while still rejecting very dark
+  cradle/clamp bars, and snaps candidates to LAB gradient peaks. On the Downloads
+  textbook batch (131 photos / 260 pages, 129 spreads + 2 singles, 0 failures):
+  DSCF4475 pages 8-9 now split at 48.3% with the full right page (old: 37.6%
+  split, right edge at 72.4% frame width, page 9 only 1998x3508); the ~0.7-1.4%
+  wood/shadow strip below pages is trimmed (176/260 pages moved inward >0.5% at
+  the bottom, median -0.67%); pages 134/135 and 158/159 regain the bottom ~4%
+  previously cut; left/right/top boundaries are otherwise unchanged within
+  ~0.1% median. The dark-cradle spread fixture (`test_spread_regression`) still
+  produces the exact 1.3.0 boundary quads and both tests pass.
+- Flagged/approval: `low_text`/`no_text` OCR warnings no longer count as
+  unresolved after a page is approved (or after "Approve all flagged") in
+  `routes/projects.py`, `templates/partials/pages.html` and `static/app.js`;
+  the warning chip remains as an informational neutral badge.
+- Progress: parallel preprocessing reports a monotonic completed count
+  (`Processed X/N pages`) instead of whichever page finished last (`Page
+  253/260` then `Page 246/260`); OCR progress counters clamp out-of-order
+  completions to stay monotonic.
+- Auto-export: `pipeline/ocr.py::_export_finished_pdf` never overwrites existing
+  files in the configured default output folder. Identical copies are skipped,
+  changed PDFs/Markdown get numbered versions (`Title (2).pdf`), and
+  `out/export.json` records the actual exported path. The project page shows
+  "Auto-export copy: ... (existing exports are never overwritten)" and the
+  settings/index copy explains the numbered-version behaviour.
+- Tests added: shadowed desk + full-bleed dark spread and multi-aspect/multi-
+  background spread boundary tests, flagged clearing for approved low-text
+  pages, monotonic preprocessing/OCR progress, and auto-export non-overwrite.
+  Verified with 207 tests (`TEXTBOOK_SCANNER_REGRESSION=1
+  TEXTBOOK_SCANNER_CORPUS=1`), `ruff check`, `node --check app.js`, and a
+  20-page end-to-end source run over the problem photos. Release notes:
+  `docs/RELEASE_1.3.1.md`; the `v1.3.1` tag triggers the Windows installer
+  workflow and the macOS/Linux package workflow.
+
 ## Release 1.3.0 (macOS/Linux native + Apple Silicon CoreML + boundary/warp fixes)
 
 Status: included in release 1.3.0. Implemented and tested at source level on

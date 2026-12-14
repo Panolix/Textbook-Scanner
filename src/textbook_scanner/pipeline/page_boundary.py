@@ -873,52 +873,70 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
     """Locate outer page edges by scanning inward from the frame background.
 
     The background colour is sampled from the frame strip on the same row or
-    column, so desk lighting gradients and wood-grain tone changes are followed.
-    Scanning stops at the first sustained non-background run (the book/page
-    silhouette), which is robust against dark photos and coloured sidebars
-    inside the page that otherwise capture mask-profile heuristics.
+    column. Darker pixels with the same hue/chroma are treated as a soft shadow
+    on the desk rather than as page content, so the book's cast shadow does not
+    drag the detected boundary out into the table. Inside the detected edge the
+    page may be bright paper *or* any sustained non-background content (dark
+    full-bleed photo pages), and the edge position is snapped to the strongest
+    local LAB gradient.
     """
     h, w = image.shape[:2]
     lab = cv2.GaussianBlur(
         cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
     )
+    ex, ey = _edge_maps(image)
     margin_x = max(6, int(w * 0.02))
     margin_y = max(6, int(h * 0.02))
-    threshold = 14.0
+    strip_x = max(6, int(w * 0.015))
+    strip_y = max(6, int(h * 0.018))
 
     def scan_line(
         profile: np.ndarray,
         background: np.ndarray,
+        edge_line: np.ndarray,
         start: int,
         end: int,
         step: int,
     ) -> int | None:
         bg = np.median(background, axis=0)
-        distance = np.linalg.norm(profile - bg, axis=1)
+        bg_chroma = bg[1:3] - 128.0
+        raw_distance = np.linalg.norm(profile - bg, axis=1)
+        chroma_distance = np.hypot(
+            profile[:, 1] - 128.0 - bg_chroma[0],
+            profile[:, 2] - 128.0 - bg_chroma[1],
+        )
+        ratio = profile[:, 0] / max(float(bg[0]), 6.0)
+        # Desk background or its darker cast shadow (same chromaticity, darker).
+        # Brighter warm margins/sidebars are deliberately NOT shadow candidates.
+        bg_like = (raw_distance <= 14.0) | (
+            (chroma_distance <= 11.0) & (ratio >= 0.30) & (ratio <= 0.97)
+        )
         length = len(profile)
         for idx in range(start, end, step):
-            # Require a sustained non-background run at this position.
             probe = [idx + k * step for k in range(4)]
             if any(pos < 0 or pos >= length for pos in probe):
                 break
-            if any(distance[pos] <= threshold for pos in probe):
+            if any(bg_like[pos] for pos in probe):
                 continue
-            # The edge must be followed by bright paper, not a dark clamp,
-            # cradle bar or book cover that merely differs from the frame.
-            if step > 0:
-                inward = profile[min(length, idx + 4) : min(length, idx + 18), 0]
-            else:
-                inward = profile[max(0, idx - 17) : max(0, idx - 3), 0]
-            if inward.size < 4 or float(np.median(inward)) < 150.0:
+            inward = [idx + (4 + k) * step for k in range(16)]
+            inward = [pos for pos in inward if 0 <= pos < length]
+            if len(inward) < 10:
+                break
+            inward_luma = float(np.median([profile[pos, 0] for pos in inward]))
+            inward_nonbg = float(np.mean([not bg_like[pos] for pos in inward]))
+            # Require page-like content inward: bright paper as before, or a
+            # sustained non-background region for dark/photo pages. Very dark
+            # regions (black cradle/clamp bars, deep desk shadows) are never
+            # accepted as page content; dark full-bleed photos still carry some
+            # luminance and non-background colour.
+            if inward_luma < 90.0 or (inward_luma < 150.0 and inward_nonbg < 0.65):
                 continue
             edge = idx
             lo = max(1, edge - 5)
             hi = min(length - 1, edge + 6)
             if hi - lo >= 2:
-                grad = np.linalg.norm(
-                    np.diff(profile[lo : hi + 1], axis=0), axis=1
-                )
-                edge = lo + int(np.argmax(grad)) + (1 if step > 0 else 0)
+                grad = edge_line[lo:hi]
+                edge = lo + int(np.argmax(grad))
             return int(edge)
         return None
 
@@ -928,9 +946,9 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
     bottom: list[tuple[int, int]] = []
     for y in range(int(h * 0.04), int(h * 0.96), 4):
         row = lab[y]
-        xl = scan_line(row, row[:margin_x], margin_x, int(w * 0.30), 1)
+        xl = scan_line(row, row[:strip_x], ex[y], margin_x, int(w * 0.30), 1)
         xr = scan_line(
-            row, row[w - margin_x :], w - margin_x - 1, int(w * 0.70), -1
+            row, row[w - strip_x :], ex[y], w - margin_x - 1, int(w * 0.70), -1
         )
         if xl is not None:
             left.append((xl, y))
@@ -938,9 +956,14 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
             right.append((xr, y))
     for x in range(int(w * 0.04), int(w * 0.96), 4):
         column = lab[:, x]
-        yt = scan_line(column, column[:margin_y], margin_y, int(h * 0.30), 1)
+        yt = scan_line(column, column[:strip_y], ey[:, x], margin_y, int(h * 0.30), 1)
         yb = scan_line(
-            column, column[h - margin_y :], h - margin_y - 1, int(h * 0.70), -1
+            column,
+            column[h - strip_y :],
+            ey[:, x],
+            h - margin_y - 1,
+            int(h * 0.70),
+            -1,
         )
         if yt is not None:
             top.append((x, yt))
@@ -1080,9 +1103,7 @@ def _fit_four_sides(
         if points is None or len(points) < 12:
             return None
         if horizontal:
-            return _fit_candidate_curve(
-                points[:, 0], points[:, 1], curvature_limit
-            )
+            return _fit_candidate_curve(points[:, 0], points[:, 1], curvature_limit)
         return _fit_candidate_curve(points[:, 1], points[:, 0], curvature_limit)
 
     left_fit = fit_points(candidates.get("left"), False, sw * 0.012)
@@ -1202,16 +1223,14 @@ def _fit_gutter_line(
         best_score = -1e9
         best = None
         for slope in slopes:
-            xmat = np.rint(
-                mids[:, None] + slope * (ys[None, :] - y_mid)
-            ).astype(np.int32)
+            xmat = np.rint(mids[:, None] + slope * (ys[None, :] - y_mid)).astype(
+                np.int32
+            )
             inside = (xmat >= lo[None, :]) & (xmat <= hi[None, :])
             values = response_at_rows[columns, np.clip(xmat, 0, w - 1)] * inside
             p20 = np.percentile(values, 20, axis=1)
             mean = values.mean(axis=1)
-            band = (
-                values[:, margin_mask].mean(axis=1) if margin_mask.any() else mean
-            )
+            band = values[:, margin_mask].mean(axis=1) if margin_mask.any() else mean
             score = p20 * 2.0 + mean * 0.8 + band * 1.0
             idx = int(np.argmax(score))
             if float(score[idx]) > best_score:
@@ -1645,7 +1664,8 @@ def _spread_geometry_sane(boundaries: list[BoundaryCurves]) -> bool:
         np.linalg.norm(left_q[2] - left_q[1]) + np.linalg.norm(left_q[3] - left_q[0])
     )
     rh = 0.5 * (
-        np.linalg.norm(right_q[2] - right_q[1]) + np.linalg.norm(right_q[3] - right_q[0])
+        np.linalg.norm(right_q[2] - right_q[1])
+        + np.linalg.norm(right_q[3] - right_q[0])
     )
     if min(lh, rh) / max(lh, rh, 1.0) < 0.90:
         return False
@@ -1661,7 +1681,8 @@ def _spread_geometry_sane(boundaries: list[BoundaryCurves]) -> bool:
         np.linalg.norm(left_q[1] - left_q[0]) + np.linalg.norm(left_q[2] - left_q[3])
     )
     rw = 0.5 * (
-        np.linalg.norm(right_q[1] - right_q[0]) + np.linalg.norm(right_q[2] - right_q[3])
+        np.linalg.norm(right_q[1] - right_q[0])
+        + np.linalg.norm(right_q[2] - right_q[3])
     )
     if min(lw, rw) / max(lw, rw, 1.0) < 0.70:
         return False

@@ -150,9 +150,13 @@ def ocr_document(
             ensure_file("rapidocr", name, getattr(ctx, "check_cancelled", None))
     if not (settings.LAYOUT_DIR / "PP-DocLayoutV4.onnx").is_file():
         try:
-            ensure_file("layout", "PP-DocLayoutV4.onnx", getattr(ctx, "check_cancelled", None))
+            ensure_file(
+                "layout", "PP-DocLayoutV4.onnx", getattr(ctx, "check_cancelled", None)
+            )
         except Exception as exc:  # noqa: BLE001 - fall back to geometric XY-cut offline
-            ctx.log(f"Layout model unavailable ({exc}); using geometric layout fallback")
+            ctx.log(
+                f"Layout model unavailable ({exc}); using geometric layout fallback"
+            )
     if engine == "tesseract":
         _ensure_tessdata()
         if not settings.find_tesseract():
@@ -179,7 +183,11 @@ def ocr_document(
         with _DIRECT_ENV_LOCK:
             previous = {
                 key: os.environ.get(key)
-                for key in ("PATH", "TESSDATA_PREFIX", "TEXTBOOK_SCANNER_STRUCTURED_DIR")
+                for key in (
+                    "PATH",
+                    "TESSDATA_PREFIX",
+                    "TEXTBOOK_SCANNER_STRUCTURED_DIR",
+                )
             }
             try:
                 for key in previous:
@@ -356,7 +364,9 @@ def _collect_structured_pages(structured_dir: Path, count: int) -> list[list[dic
     return pages_data
 
 
-def _extract_pdf_bookmarks(structured_pages: list[list[dict]]) -> list[tuple[int, int, str]]:
+def _extract_pdf_bookmarks(
+    structured_pages: list[list[dict]],
+) -> list[tuple[int, int, str]]:
     raw_candidates: list[tuple[int, int, str]] = []
     page_hits: dict[str, set[int]] = {}
     for page_idx, items in enumerate(structured_pages):
@@ -408,8 +418,10 @@ def _format_table_md(rows: list[list[str]]) -> str:
     cols = max(len(r) for r in rows)
     if cols < 2:
         return ""
+
     def _esc(cell: str) -> str:
         return re.sub(r"\s+", " ", (cell or "").strip()).replace("|", r"\|")
+
     norm = [[_esc(r[c] if c < len(r) else "") for c in range(cols)] for r in rows]
     header = "| " + " | ".join(norm[0]) + " |"
     sep = "| " + " | ".join(["---"] * cols) + " |"
@@ -474,28 +486,82 @@ def _build_structured_markdown(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _same_file_content(first: Path, second: Path) -> bool:
+    """Cheaply detect an identical existing export without reading both fully twice."""
+    try:
+        if first.stat().st_size != second.stat().st_size:
+            return False
+    except OSError:
+        return False
+    return file_hash(first) == file_hash(second)
+
+
+def _atomic_copy_file(source: Path, dest: Path) -> None:
+    tmp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        shutil.copy2(source, tmp)
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _numbered_export_path(
+    target_dir: Path, name: str, source: Path
+) -> tuple[Path, bool]:
+    """Find a free numbered ``Name (2).pdf`` variant or an identical existing one."""
+    path = Path(name)
+    for index in range(2, 10000):
+        candidate = target_dir / f"{path.stem} ({index}){path.suffix}"
+        if not candidate.exists():
+            return candidate, False
+        if _same_file_content(source, candidate):
+            return candidate, True
+    raise OSError(f"Could not find a free export filename for {name}")
+
+
 def _export_finished_pdf(
     project, output_pdf: Path, ctx: JobContext | StageContext
 ) -> Path | None:
-    """Copy finished searchable PDF (and Markdown sidecar if enabled) to the configured folder."""
+    """Copy finished searchable PDF (and Markdown sidecar if enabled) to the configured folder.
+
+    Existing files in the auto-export folder are never overwritten. Identical
+    copies are left in place; a changed PDF is saved under a numbered name so
+    earlier exports are preserved without asking.
+    """
     export_dir = db.get_setting("default_output_dir", "").strip()
     if not export_dir or not output_pdf.is_file():
         return None
     target_dir = Path(export_dir)
     export_pdf_name, collided = db.export_filename_for(project, ".pdf")
-    dest = target_dir / export_pdf_name
-    tmp: Path | None = None
+    preferred = target_dir / export_pdf_name
+    dest = preferred
+    kept_existing = False
+    md_dest: Path | None = None
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
-        shutil.copy2(output_pdf, tmp)
-        tmp.replace(dest)
-        if collided:
-            ctx.log(
-                f"Another book shares '{db.pdf_filename_for(project['title'])}'; saved finished PDF to {dest}"
-            )
+        if dest.exists():
+            if _same_file_content(output_pdf, dest):
+                ctx.log(f"Auto-export copy already up to date: {dest}")
+            else:
+                dest, already = _numbered_export_path(
+                    target_dir, export_pdf_name, output_pdf
+                )
+                if already:
+                    ctx.log(f"Auto-export copy already up to date: {dest}")
+                else:
+                    _atomic_copy_file(output_pdf, dest)
+                    kept_existing = True
+                    ctx.log(
+                        f"Kept existing export {preferred}; saved finished PDF as new version {dest}"
+                    )
         else:
-            ctx.log(f"Saved finished PDF to {dest}")
+            _atomic_copy_file(output_pdf, dest)
+            if collided:
+                ctx.log(
+                    f"Another book shares '{db.pdf_filename_for(project['title'])}'; saved finished PDF to {dest}"
+                )
+            else:
+                ctx.log(f"Saved finished PDF to {dest}")
         export_md = (
             bool(project["export_markdown"])
             if "export_markdown" in project.keys()
@@ -504,18 +570,37 @@ def _export_finished_pdf(
         source_md = output_pdf.parent / "book.md"
         if export_md and source_md.is_file():
             md_name, _ = db.export_filename_for(project, ".md")
-            md_dest = target_dir / md_name
-            md_tmp = md_dest.with_name(f".{md_dest.name}-{uuid.uuid4().hex[:8]}.tmp")
-            try:
-                shutil.copy2(source_md, md_tmp)
-                md_tmp.replace(md_dest)
+            md_preferred = target_dir / md_name
+            md_dest = md_preferred
+            if md_dest.exists():
+                if _same_file_content(source_md, md_dest):
+                    ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
+                else:
+                    md_dest, already = _numbered_export_path(
+                        target_dir, md_name, source_md
+                    )
+                    if already:
+                        ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
+                    else:
+                        _atomic_copy_file(source_md, md_dest)
+                        kept_existing = True
+                        ctx.log(
+                            f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
+                        )
+            else:
+                _atomic_copy_file(source_md, md_dest)
                 ctx.log(f"Saved structured Markdown to {md_dest}")
-            finally:
-                md_tmp.unlink(missing_ok=True)
-        return dest
+        write_json(
+            Path(project["root_dir"]) / "out" / "export.json",
+            {
+                "default_output_dir": str(target_dir.resolve()),
+                "pdf": str(dest.resolve()),
+                "md": str(md_dest.resolve()) if md_dest is not None else "",
+                "kept_existing": kept_existing,
+            },
+        )
+        return dest.resolve()
     except OSError as exc:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         ctx.log(f"Could not save finished PDF to {target_dir}: {exc}")
         return None
 
@@ -557,7 +642,9 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
     language_value = (project["ocr_language"] or "deu").strip()
     languages = [part for part in language_value.split("+") if part] or ["deu"]
     proj_keys = set(project.keys()) if hasattr(project, "keys") else set(project)
-    export_md = bool(project["export_markdown"]) if "export_markdown" in proj_keys else False
+    export_md = (
+        bool(project["export_markdown"]) if "export_markdown" in proj_keys else False
+    )
     revision = fingerprint(
         {
             "pipeline": 5,
@@ -651,9 +738,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             )
         checkpoint(ctx)
         if replacements or not sidecar.is_file():
-            sidecar.write_text(
-                dehyphenate_text("\n\f\n".join(texts)), encoding="utf-8"
-            )
+            sidecar.write_text(dehyphenate_text("\n\f\n".join(texts)), encoding="utf-8")
         else:
             raw_sidecar = sidecar.read_text(encoding="utf-8", errors="replace")
             sidecar.write_text(dehyphenate_text(raw_sidecar), encoding="utf-8")

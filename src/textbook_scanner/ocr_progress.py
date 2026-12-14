@@ -17,7 +17,10 @@ class FileProgress:
         return False
 
     def update(self, n=1, *, completed=None):
-        self.current = completed if completed is not None else self.current + n
+        value = completed if completed is not None else self.current + n
+        # Parallel OCR sub-tasks can complete out of order; keep the displayed
+        # counter monotonic so the UI never jumps backwards.
+        self.current = max(self.current, value)
         target = os.environ.get("TEXTBOOK_SCANNER_OCR_PROGRESS")
         if target:
             try:

@@ -99,6 +99,71 @@ class BoundaryFixTests(unittest.TestCase):
         self.assertLess(abs(float(right.quad[1, 1]) - 140.0), 8.0)
         self.assertLess(float(left.top[:, 1].max()), 152.0)
 
+    def test_shadowed_desk_and_full_bleed_dark_pages_keep_true_edges(self):
+        h, w = 800, 1200
+        rng = np.random.default_rng(21)
+        wood = np.array([105, 135, 170], np.float32)  # BGR, warm desk
+        scene = np.clip(
+            wood[None, None, :] + rng.integers(-4, 5, (h, w, 3)), 0, 255
+        ).astype(np.uint8)
+        # Cast shadow on desk below and right of the spread (darker same hue).
+        shadow = tuple(int(v) for v in (wood * 0.62))
+        cv2.rectangle(scene, (30, 742), (1175, 780), shadow, -1)
+        cv2.rectangle(scene, (1162, 35), (1190, 780), shadow, -1)
+        # Full-bleed dark photo pages reach the outer edges (luma < 150, no bright paper).
+        page = (118, 104, 92)
+        cv2.rectangle(scene, (40, 40), (1160, 740), page, -1)
+        cv2.line(scene, (600, 44), (600, 736), (78, 78, 78), 3)
+        cv2.rectangle(scene, (90, 90), (200, 200), (40, 70, 120), -1)
+        cv2.rectangle(scene, (900, 500), (1100, 700), (50, 80, 125), -1)
+        boundaries = pb.detect_spread_boundaries(scene)
+        self.assertIsNotNone(boundaries)
+        left, right = boundaries
+        self.assertLess(abs(float(left.quad[0, 0]) - 40), 8)
+        self.assertLess(abs(float(right.quad[1, 0]) - 1160), 8)
+        self.assertLess(abs(float(left.quad[0, 1]) - 40), 8)
+        self.assertLess(abs(float(right.quad[2, 1]) - 740), 8)
+        self.assertLess(abs(float(left.right[:, 0].mean()) - 600), 6)
+        self.assertLess(abs(float(right.left[:, 0].mean()) - 600), 6)
+        right_image = pb.warp_boundary_image(scene, right, None)
+        # No wood/shadow strip should remain on the rectified page border
+        self.assertLess(_count_color(right_image[-8:], (105, 135, 170), tol=45), 80)
+        self.assertLess(_count_color(right_image[:, -8:], (105, 135, 170), tol=45), 60)
+
+    def test_spread_detection_across_aspect_ratios_and_backgrounds(self):
+        for pw, ph in ((170, 240), (210, 210), (250, 180), (135, 250)):
+            for bg in ((55, 55, 55), (105, 135, 170), (190, 190, 190)):
+                with self.subTest(page=(pw, ph), background=bg):
+                    canvas_w, canvas_h = pw * 2 + 160, ph + 140
+                    rng = np.random.default_rng(5)
+                    scene = np.clip(
+                        np.array(bg, np.float32)[None, None, :]
+                        + rng.integers(-3, 4, (canvas_h, canvas_w, 3)),
+                        0,
+                        255,
+                    ).astype(np.uint8)
+                    x0, y0 = 80, 70
+                    cv2.rectangle(scene, (x0, y0), (x0 + pw * 2, y0 + ph), PAPER, -1)
+                    cv2.line(
+                        scene,
+                        (x0 + pw, y0 + 4),
+                        (x0 + pw, y0 + ph - 4),
+                        (172, 172, 172),
+                        3,
+                    )
+                    boundaries = pb.detect_spread_boundaries(scene)
+                    self.assertIsNotNone(boundaries)
+                    left, right = boundaries
+                    self.assertLess(abs(float(left.quad[0, 0]) - x0), 7)
+                    self.assertLess(abs(float(right.quad[1, 0]) - (x0 + 2 * pw)), 7)
+                    self.assertLess(abs(float(left.right[:, 0].mean()) - (x0 + pw)), 7)
+                    rectified = pb.warp_boundary_image(scene, left, None)
+                    self.assertAlmostEqual(
+                        rectified.shape[0] / rectified.shape[1],
+                        ph / pw,
+                        delta=0.14,
+                    )
+
     def test_raw_candidate_fit_rejects_bimodal_cover_edge_jump(self):
         y = np.arange(0, 100, 1.0)
         rng = np.random.default_rng(3)

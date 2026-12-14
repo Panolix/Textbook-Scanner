@@ -78,7 +78,14 @@ class AuditHardeningTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     db.replace_pages(
                         pid,
-                        [{"page_no": 1, "source_name": "a.jpg", "source_path": "a.jpg", "evil_col": 1}],
+                        [
+                            {
+                                "page_no": 1,
+                                "source_name": "a.jpg",
+                                "source_path": "a.jpg",
+                                "evil_col": 1,
+                            }
+                        ],
                     )
 
     def test_backup_export_cleans_up_temp_zip_after_download(self):
@@ -100,7 +107,9 @@ class AuditHardeningTests(unittest.TestCase):
             ):
                 pid = db.create_project("BackupCleanup", "", str(cam))
                 book = Path(db.get_project(pid)["root_dir"])
-                import_images(pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None))
+                import_images(
+                    pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None)
+                )
                 resp = client.get(f"/projects/{pid}/backup")
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(list((book / "backups").glob("*.zip")), [])
@@ -123,7 +132,9 @@ class AuditHardeningTests(unittest.TestCase):
                 TestClient(app) as client,
             ):
                 pid = db.create_project("BoolReject", "", str(cam))
-                import_images(pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None))
+                import_images(
+                    pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None)
+                )
                 exported = client.get(f"/projects/{pid}/backup")
                 self.assertEqual(exported.status_code, 200)
 
@@ -170,7 +181,9 @@ class AuditHardeningTests(unittest.TestCase):
                 os.utime(f, (base_t + idx, base_t + idx))
             ocr_pipeline._prune_pdf_history(hist, keep=5)
             remaining = sorted(p.name for p in hist.glob("*.pdf"))
-            self.assertEqual(remaining, ["v3.pdf", "v4.pdf", "v5.pdf", "v6.pdf", "v7.pdf"])
+            self.assertEqual(
+                remaining, ["v3.pdf", "v4.pdf", "v5.pdf", "v6.pdf", "v7.pdf"]
+            )
 
 
 class ImprovementTests(unittest.TestCase):
@@ -191,7 +204,9 @@ class ImprovementTests(unittest.TestCase):
         x = np.linspace(-1, 1, w)
         field = np.zeros((h, w, 2), np.float32)
         # Strong asymmetric cubic + quadratic curl toward left spine edge
-        field[..., 1] = (14.0 * (x[None, :] ** 2 - 1.0) - 10.0 * (x[None, :] ** 3 - x[None, :]))
+        field[..., 1] = 14.0 * (x[None, :] ** 2 - 1.0) - 10.0 * (
+            x[None, :] ** 3 - x[None, :]
+        )
         edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
         field[..., 1] *= edge[:, None]
         curved = warp_with_mesh(image, field)
@@ -203,7 +218,9 @@ class ImprovementTests(unittest.TestCase):
         profile = Readability(95, 1500, frozenset(f"w{i}" for i in range(60)), "test")
         result = smart_dewarp_page(curved, scorer=lambda *_: profile, side="right")
         self.assertEqual(result.status, "accepted")
-        self.assertLess(curl_score(text_lines(result.image)), curl_score(lines_before) * 0.6)
+        self.assertLess(
+            curl_score(text_lines(result.image)), curl_score(lines_before) * 0.6
+        )
 
     def test_lab_lighting_recovers_gutter_shadow_and_protects_artwork(self):
         img = np.full((800, 600, 3), 235, np.uint8)
@@ -213,20 +230,35 @@ class ImprovementTests(unittest.TestCase):
         # Apply sharp dark shadow near left gutter (x < 90)
         x = np.arange(600, dtype=np.float32)
         shadow = 1.0 - 0.38 * np.exp(-x / 35.0)
-        shaded = np.clip(img.astype(np.float32) * shadow[None, :, None], 0, 255).astype(np.uint8)
+        shaded = np.clip(img.astype(np.float32) * shadow[None, :, None], 0, 255).astype(
+            np.uint8
+        )
 
         leveled = level_page_lighting(shaded, side="right")
         # Gutter paper luminance should lift substantially toward 235+
-        self.assertGreater(float(leveled[100:200, 15:45].mean()), float(shaded[100:200, 15:45].mean()) + 20.0)
+        self.assertGreater(
+            float(leveled[100:200, 15:45].mean()),
+            float(shaded[100:200, 15:45].mean()) + 20.0,
+        )
         # Diagram hue/color should remain vivid (high saturation difference preserved)
         hsv_orig = cv2.cvtColor(img[240:460, 220:420], cv2.COLOR_BGR2HSV)[..., 1].mean()
-        hsv_out = cv2.cvtColor(leveled[240:460, 220:420], cv2.COLOR_BGR2HSV)[..., 1].mean()
+        hsv_out = cv2.cvtColor(leveled[240:460, 220:420], cv2.COLOR_BGR2HSV)[
+            ..., 1
+        ].mean()
         self.assertGreater(hsv_out, hsv_orig * 0.85)
 
     def test_quality_metrics_detects_low_dpi_and_blur_without_false_positives(self):
         sharp = np.full((1600, 1200, 3), 245, np.uint8)
         for y in range(150, 1450, 40):
-            cv2.putText(sharp, "Crisp printed line", (100, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+            cv2.putText(
+                sharp,
+                "Crisp printed line",
+                (100, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.9,
+                (20, 20, 20),
+                2,
+            )
         q_low_dpi = measure_page_quality(sharp, "a4")  # 1600px on 297mm = 136.8 DPI
         self.assertTrue(q_low_dpi["low_dpi"])
         self.assertFalse(q_low_dpi["blurry"])
@@ -244,11 +276,20 @@ class ImprovementTests(unittest.TestCase):
         img = Image.new("RGB", (1685, 2339), (248, 248, 248))
         draw = ImageDraw.Draw(img)
         font = ImageFont.load_default(size=24)
-        draw.text((120, 120), "Full-width banner title across the page", fill=(20, 20, 20), font=font)
+        draw.text(
+            (120, 120),
+            "Full-width banner title across the page",
+            fill=(20, 20, 20),
+            font=font,
+        )
         for row in range(18):
             y = 320 + row * 48
-            draw.text((100, y), "Left column prose line here.", fill=(25, 25, 25), font=font)
-            draw.text((920, y), "Right column prose line here.", fill=(25, 25, 25), font=font)
+            draw.text(
+                (100, y), "Left column prose line here.", fill=(25, 25, 25), font=font
+            )
+            draw.text(
+                (920, y), "Right column prose line here.", fill=(25, 25, 25), font=font
+            )
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "mixed.png"
             img.save(path, dpi=(300, 300))
@@ -332,7 +373,9 @@ class ImprovementTests(unittest.TestCase):
         self.assertIs(doclayout._SESSION_LOCK, gpu.execution_lock())
         self.assertIs(ocr_layout._GPU_RAPID_LOCK, gpu.execution_lock())
         if os.name == "nt":
-            self.assertNotEqual(versions.runtime_versions()["onnxruntime"], "unavailable")
+            self.assertNotEqual(
+                versions.runtime_versions()["onnxruntime"], "unavailable"
+            )
 
     def test_tesseract_skips_pure_image_blocks_while_keeping_charts(self):
         fake_blocks = [
@@ -351,7 +394,9 @@ class ImprovementTests(unittest.TestCase):
             def fake_run(p, opts, pno, psm, dpi):
                 with Image.open(p) as im:
                     seen_sizes.append(im.width)
-                return ocr_layout.OcrElement(ocr_class=ocr_layout.OcrClass.PAGE), f"psm={psm}"
+                return ocr_layout.OcrElement(
+                    ocr_class=ocr_layout.OcrClass.PAGE
+                ), f"psm={psm}"
 
             _, text = ocr_layout._generate_layout_ocr(
                 path, None, 1, fake_run, skip_image_blocks=True
@@ -399,12 +444,26 @@ class ImprovementTests(unittest.TestCase):
             for c in range(3):
                 x, y = 120 + c * 450, 220 + r * 75
                 draw.rectangle((x, y, x + 450, y + 75), outline=(40, 40, 40), width=3)
-                draw.text((x + 20, y + 22), f"Wert {r},{c}", fill=(20, 20, 20), font=font_b)
+                draw.text(
+                    (x + 20, y + 22), f"Wert {r},{c}", fill=(20, 20, 20), font=font_b
+                )
         for i in range(10):
             y = 740 + i * 46
-            draw.text((120, y), f"Links Spalte Auswertung Satz {i + 1}.", fill=(25, 25, 25), font=font_b)
-            draw.text((880, y), f"Rechts Spalte Analyse Satz {i + 1}.", fill=(25, 25, 25), font=font_b)
-        blocks = doclayout.detect_layout(cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR))
+            draw.text(
+                (120, y),
+                f"Links Spalte Auswertung Satz {i + 1}.",
+                fill=(25, 25, 25),
+                font=font_b,
+            )
+            draw.text(
+                (880, y),
+                f"Rechts Spalte Analyse Satz {i + 1}.",
+                fill=(25, 25, 25),
+                font=font_b,
+            )
+        blocks = doclayout.detect_layout(
+            cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        )
         self.assertIsNotNone(blocks)
         labels = [b.label for b in blocks]
         self.assertIn("table", labels)
@@ -416,15 +475,36 @@ class ImprovementTests(unittest.TestCase):
         im_l = Image.new("RGB", (1650, 2330), (248, 248, 248))
         dl = ImageDraw.Draw(im_l)
         for i in range(6):
-            dl.text((140, 220 + i * 44), f"PARA1_LINE{i + 1}: Einleitender Fliesstext ueber die volle Breite der gesamten Schulbuchseite bis ganz rechts.", fill=(25, 25, 25), font=font_b)
-        dl.rectangle((140, 520, 740, 960), fill=(210, 225, 245), outline=(60, 90, 140), width=4)
-        dl.ellipse((240, 600, 620, 880), fill=(230, 140, 70), outline=(120, 60, 20), width=3)
+            dl.text(
+                (140, 220 + i * 44),
+                f"PARA1_LINE{i + 1}: Einleitender Fliesstext ueber die volle Breite der gesamten Schulbuchseite bis ganz rechts.",
+                fill=(25, 25, 25),
+                font=font_b,
+            )
+        dl.rectangle(
+            (140, 520, 740, 960), fill=(210, 225, 245), outline=(60, 90, 140), width=4
+        )
+        dl.ellipse(
+            (240, 600, 620, 880), fill=(230, 140, 70), outline=(120, 60, 20), width=3
+        )
         dl.text((140, 980), "Abb. 1: Schemazeichnung.", fill=(40, 40, 40), font=font_b)
         for i in range(11):
-            dl.text((790, 520 + i * 44), f"PARA2_LINE{i + 1}: Fortsetzung neben dem Bild.", fill=(25, 25, 25), font=font_b)
+            dl.text(
+                (790, 520 + i * 44),
+                f"PARA2_LINE{i + 1}: Fortsetzung neben dem Bild.",
+                fill=(25, 25, 25),
+                font=font_b,
+            )
         for i in range(6):
-            dl.text((140, 1080 + i * 44), f"PARA3_LINE{i + 1}: Abschliessender Fliesstext ueber die gesamte Breite bis zum rechten Seitenrand.", fill=(25, 25, 25), font=font_b)
-        lwrap = doclayout.detect_layout(cv2.cvtColor(np.asarray(im_l), cv2.COLOR_RGB2BGR))
+            dl.text(
+                (140, 1080 + i * 44),
+                f"PARA3_LINE{i + 1}: Abschliessender Fliesstext ueber die gesamte Breite bis zum rechten Seitenrand.",
+                fill=(25, 25, 25),
+                font=font_b,
+            )
+        lwrap = doclayout.detect_layout(
+            cv2.cvtColor(np.asarray(im_l), cv2.COLOR_RGB2BGR)
+        )
         self.assertIsNotNone(lwrap)
         lwrap_txt = [b for b in lwrap if b.label == "text"]
         lwrap_fig = [i for i, b in enumerate(lwrap) if b.label == "figure_title"]
@@ -434,20 +514,41 @@ class ImprovementTests(unittest.TestCase):
         # 2x2 exercise cards + bottom Merke box: Merke stays last cleanly
         im_g = Image.new("RGB", (1650, 2330), (248, 248, 248))
         dg = ImageDraw.Draw(im_g)
-        for r_idx, (x0, y0, x1, y1, heading) in enumerate([
-            (120, 240, 790, 820, "Aufgabe 1"),
-            (860, 240, 1530, 820, "Aufgabe 2"),
-            (120, 880, 790, 1460, "Aufgabe 3"),
-            (860, 880, 1530, 1460, "Aufgabe 4"),
-        ]):
-            dg.rectangle((x0, y0, x1, y1), fill=(242, 245, 250), outline=(120, 140, 180), width=3)
+        for r_idx, (x0, y0, x1, y1, heading) in enumerate(
+            [
+                (120, 240, 790, 820, "Aufgabe 1"),
+                (860, 240, 1530, 820, "Aufgabe 2"),
+                (120, 880, 790, 1460, "Aufgabe 3"),
+                (860, 880, 1530, 1460, "Aufgabe 4"),
+            ]
+        ):
+            dg.rectangle(
+                (x0, y0, x1, y1), fill=(242, 245, 250), outline=(120, 140, 180), width=3
+            )
             dg.text((x0 + 24, y0 + 24), heading, fill=(20, 40, 90), font=font_b)
             for rr in range(7):
-                dg.text((x0 + 24, y0 + 90 + rr * 52), f"CARD{r_idx + 1}_LINE{rr + 1}.", fill=(25, 25, 25), font=font_b)
-        dg.rectangle((120, 1540, 1530, 1950), fill=(252, 244, 215), outline=(210, 160, 50), width=4)
+                dg.text(
+                    (x0 + 24, y0 + 90 + rr * 52),
+                    f"CARD{r_idx + 1}_LINE{rr + 1}.",
+                    fill=(25, 25, 25),
+                    font=font_b,
+                )
+        dg.rectangle(
+            (120, 1540, 1530, 1950),
+            fill=(252, 244, 215),
+            outline=(210, 160, 50),
+            width=4,
+        )
         for rr in range(4):
-            dg.text((150, 1640 + rr * 54), f"MERKE_LINE{rr + 1}: Regel.", fill=(30, 30, 30), font=font_b)
-        grid_blocks = doclayout.detect_layout(cv2.cvtColor(np.asarray(im_g), cv2.COLOR_RGB2BGR))
+            dg.text(
+                (150, 1640 + rr * 54),
+                f"MERKE_LINE{rr + 1}: Regel.",
+                fill=(30, 30, 30),
+                font=font_b,
+            )
+        grid_blocks = doclayout.detect_layout(
+            cv2.cvtColor(np.asarray(im_g), cv2.COLOR_RGB2BGR)
+        )
         self.assertIsNotNone(grid_blocks)
         self.assertGreater(grid_blocks[-1].bbox[1], 1500)
 
@@ -478,32 +579,55 @@ class ImprovementTests(unittest.TestCase):
                 self.assertEqual(dec["status"], "checked")
 
         # Also ensure Tesseract OSD fallback refuses false 180 when 0° reads better
-        fake_osd = SimpleNamespace(stdout="Rotate: 180\nOrientation confidence: 8.5\n", stderr="")
+        fake_osd = SimpleNamespace(
+            stdout="Rotate: 180\nOrientation confidence: 8.5\n", stderr=""
+        )
         with (
-            patch("textbook_scanner.pipeline.orientation._rapid_detect_rotation", return_value=None),
-            patch("textbook_scanner.settings.find_tesseract", return_value=Path("tesseract.exe")),
-            patch("textbook_scanner.settings.tesseract_languages", return_value={"deu", "eng"}),
+            patch(
+                "textbook_scanner.pipeline.orientation._rapid_detect_rotation",
+                return_value=None,
+            ),
+            patch(
+                "textbook_scanner.settings.find_tesseract",
+                return_value=Path("tesseract.exe"),
+            ),
+            patch(
+                "textbook_scanner.settings.tesseract_languages",
+                return_value={"deu", "eng"},
+            ),
             patch("subprocess.run", return_value=fake_osd),
             patch(
                 "textbook_scanner.pipeline.orientation._score_rotation",
-                side_effect=lambda _im, angle, _td, _lang: 1800.0 if angle == 0 else 250.0,
+                side_effect=lambda _im, angle, _td, _lang: (
+                    1800.0 if angle == 0 else 250.0
+                ),
             ),
         ):
             dec_fb = detect_rotation(bgr, detailed=True, language="deu")
             self.assertEqual(dec_fb["angle"], 0)
             self.assertEqual(dec_fb["status"], "checked")
 
-    def test_split_spreads_keeps_centered_single_cover_unsplit_and_numbers_sequentially(self):
+    def test_split_spreads_keeps_centered_single_cover_unsplit_and_numbers_sequentially(
+        self,
+    ):
         # Warm textured desk (1200x800) with centered portrait cover (w=520, h=740) -> 1 page
         cover_scene = np.full((800, 1200, 3), (102, 130, 168), np.uint8)
         rng = np.random.default_rng(7)
-        cover_scene = np.clip(cover_scene.astype(np.int16) + rng.integers(-6, 7, cover_scene.shape), 0, 255).astype(np.uint8)
+        cover_scene = np.clip(
+            cover_scene.astype(np.int16) + rng.integers(-6, 7, cover_scene.shape),
+            0,
+            255,
+        ).astype(np.uint8)
         cv2.rectangle(cover_scene, (340, 30), (860, 770), (235, 232, 228), -1)
         cv2.rectangle(cover_scene, (365, 180), (835, 650), (60, 115, 70), -1)
 
         # Open spread on same warm desk -> 2 rectified pages
         spread_scene = np.full((800, 1200, 3), (102, 130, 168), np.uint8)
-        spread_scene = np.clip(spread_scene.astype(np.int16) + rng.integers(-6, 7, spread_scene.shape), 0, 255).astype(np.uint8)
+        spread_scene = np.clip(
+            spread_scene.astype(np.int16) + rng.integers(-6, 7, spread_scene.shape),
+            0,
+            255,
+        ).astype(np.uint8)
         cv2.rectangle(spread_scene, (45, 25), (1155, 770), (242, 240, 236), -1)
         # Draw an inward dark edge cutout on bottom-left margin (must still fit spread quad cleanly)
         cv2.rectangle(spread_scene, (45, 520), (130, 720), (35, 35, 35), -1)
@@ -516,8 +640,12 @@ class ImprovementTests(unittest.TestCase):
             root = Path(tmp)
             cam = root / "cam"
             cam.mkdir()
-            Image.fromarray(cv2.cvtColor(cover_scene, cv2.COLOR_BGR2RGB)).save(cam / "01_cover.png")
-            Image.fromarray(cv2.cvtColor(spread_scene, cv2.COLOR_BGR2RGB)).save(cam / "02_spread.png")
+            Image.fromarray(cv2.cvtColor(cover_scene, cv2.COLOR_BGR2RGB)).save(
+                cam / "01_cover.png"
+            )
+            Image.fromarray(cv2.cvtColor(spread_scene, cv2.COLOR_BGR2RGB)).save(
+                cam / "02_spread.png"
+            )
             with patch.multiple(
                 settings,
                 APP_ROOT=root,
@@ -533,7 +661,9 @@ class ImprovementTests(unittest.TestCase):
                 import_images(pid, ctx)
                 pages = db.list_pages(pid)
                 self.assertEqual([p["page_no"] for p in pages], [1, 2, 3])
-                self.assertEqual([p["side"] for p in pages], ["single", "left", "right"])
+                self.assertEqual(
+                    [p["side"] for p in pages], ["single", "left", "right"]
+                )
                 self.assertIn("single_page", pages[0]["flags"])
                 self.assertIn("page_rectified", pages[0]["flags"])
                 self.assertIn("split_spread", pages[1]["flags"])
@@ -542,7 +672,9 @@ class ImprovementTests(unittest.TestCase):
     def test_titled_pdf_naming_settings_auto_export_save_and_delete(self):
         from textbook_scanner.desktop_bridge import DesktopAPI
 
-        self.assertEqual(db.pdf_filename_for("Geschichte: Band 9/10"), "Geschichte Band 9 10.pdf")
+        self.assertEqual(
+            db.pdf_filename_for("Geschichte: Band 9/10"), "Geschichte Band 9 10.pdf"
+        )
         self.assertEqual(db.pdf_filename_for("CON"), "book.pdf")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -576,32 +708,49 @@ class ImprovementTests(unittest.TestCase):
                 cd_inline = unquote(resp.headers.get("content-disposition", ""))
                 self.assertTrue(cd_inline.startswith("inline;"))
                 self.assertIn("Geschichte 9-10.pdf", cd_inline)
-                resp_dl = client.get(f"/projects/{pid}/output/Geschichte 9-10.pdf?download=1")
+                resp_dl = client.get(
+                    f"/projects/{pid}/output/Geschichte 9-10.pdf?download=1"
+                )
                 self.assertEqual(resp_dl.status_code, 200)
                 cd_dl = unquote(resp_dl.headers.get("content-disposition", ""))
                 self.assertTrue(cd_dl.startswith("attachment;"))
                 self.assertIn("Geschichte 9-10.pdf", cd_dl)
 
                 # Settings rejects relative path and stores absolute output dir
-                bad = client.post("/settings", data={"default_output_dir": "relative/folder"}, follow_redirects=False)
+                bad = client.post(
+                    "/settings",
+                    data={"default_output_dir": "relative/folder"},
+                    follow_redirects=False,
+                )
                 self.assertEqual(bad.status_code, 303)
                 self.assertIn("level=error", bad.headers["location"])
 
-                good = client.post("/settings", data={"default_output_dir": str(export_dir)}, follow_redirects=False)
+                good = client.post(
+                    "/settings",
+                    data={"default_output_dir": str(export_dir)},
+                    follow_redirects=False,
+                )
                 self.assertEqual(good.status_code, 303)
-                self.assertEqual(Path(db.get_setting("default_output_dir")).resolve(), export_dir.resolve())
+                self.assertEqual(
+                    Path(db.get_setting("default_output_dir")).resolve(),
+                    export_dir.resolve(),
+                )
 
                 # OCR completion helper auto-exports <Title>.pdf into configured directory
                 logs = []
-                ctx = SimpleNamespace(log=logs.append, progress=lambda *_: None, cancelled=lambda: False)
-                exported = ocr_pipeline._export_finished_pdf(db.get_project(pid), out_dir / "book.pdf", ctx)
+                ctx = SimpleNamespace(
+                    log=logs.append, progress=lambda *_: None, cancelled=lambda: False
+                )
+                exported = ocr_pipeline._export_finished_pdf(
+                    db.get_project(pid), out_dir / "book.pdf", ctx
+                )
                 self.assertEqual(exported, export_dir.resolve() / "Geschichte 9-10.pdf")
                 self.assertTrue((export_dir / "Geschichte 9-10.pdf").is_file())
 
-                # Project page shows titled PDF & saved copy notice
+                # Project page shows titled PDF & auto-export copy notice
                 detail = client.get(f"/projects/{pid}")
                 self.assertIn("Geschichte 9-10.pdf", detail.text)
-                self.assertIn("Also saved to", detail.text)
+                self.assertIn("Auto-export copy", detail.text)
 
                 # Native DesktopAPI.save_pdf & open_folder honor configured output folder
                 manual_dest = root / "Manual Save" / "Custom Name.pdf"
@@ -613,10 +762,63 @@ class ImprovementTests(unittest.TestCase):
                 self.assertEqual(Path(api.save_pdf(pid)), manual_dest)
                 self.assertEqual(manual_dest.read_bytes(), b"%PDF-1.4\n%test\n")
 
+                # Re-exporting the identical PDF does not duplicate or overwrite
+                again_logs = []
+                again_ctx = SimpleNamespace(
+                    log=again_logs.append,
+                    progress=lambda *_: None,
+                    cancelled=lambda: False,
+                )
+                same = ocr_pipeline._export_finished_pdf(
+                    db.get_project(pid), out_dir / "book.pdf", again_ctx
+                )
+                self.assertEqual(same, export_dir.resolve() / "Geschichte 9-10.pdf")
+                self.assertTrue(
+                    any("already up to date" in line for line in again_logs)
+                )
+
+                # A changed PDF never overwrites the existing export: numbered copy
+                (out_dir / "book.pdf").write_bytes(b"%PDF-1.4\n%test revision 2\n")
+                version_logs = []
+                version_ctx = SimpleNamespace(
+                    log=version_logs.append,
+                    progress=lambda *_: None,
+                    cancelled=lambda: False,
+                )
+                versioned = ocr_pipeline._export_finished_pdf(
+                    db.get_project(pid), out_dir / "book.pdf", version_ctx
+                )
+                self.assertEqual(
+                    versioned, export_dir.resolve() / "Geschichte 9-10 (2).pdf"
+                )
+                self.assertEqual(
+                    (export_dir / "Geschichte 9-10.pdf").read_bytes(),
+                    b"%PDF-1.4\n%test\n",
+                )
+                self.assertEqual(
+                    (export_dir / "Geschichte 9-10 (2).pdf").read_bytes(),
+                    b"%PDF-1.4\n%test revision 2\n",
+                )
+                self.assertTrue(
+                    any("Kept existing export" in line for line in version_logs)
+                )
+                # Re-exporting that same revision reuses (2) instead of making (3)
+                reused = ocr_pipeline._export_finished_pdf(
+                    db.get_project(pid), out_dir / "book.pdf", again_ctx
+                )
+                self.assertEqual(
+                    reused, export_dir.resolve() / "Geschichte 9-10 (2).pdf"
+                )
+                self.assertFalse((export_dir / "Geschichte 9-10 (3).pdf").exists())
+                detail = client.get(f"/projects/{pid}")
+                self.assertIn("Geschichte 9-10 (2).pdf", detail.text)
+
                 # Active job blocks deletion; idle project deletes workspace while keeping camera originals
                 jid = db.create_job(pid, "process", "")
                 db.update_job(jid, status="running")
-                busy_del = client.post(f"/projects/{pid}/delete", follow_redirects=False)
+                busy_del = client.post(
+                    f"/projects/{pid}/delete", follow_redirects=False
+                )
                 self.assertEqual(busy_del.status_code, 303)
                 self.assertIsNotNone(db.get_project(pid))
                 db.update_job(jid, status="done")
@@ -631,18 +833,31 @@ class ImprovementTests(unittest.TestCase):
                 self.assertTrue((cam / "01.jpg").is_file())
 
     def test_supersampled_dewarp_order_and_restore_text_crispness(self):
-        from textbook_scanner.pipeline.preprocess import preprocess_project, restore_text_crispness
+        from textbook_scanner.pipeline.preprocess import (
+            preprocess_project,
+            restore_text_crispness,
+        )
         from textbook_scanner.pipeline.smart_dewarp import SmartDewarpResult
 
         # Restore clarity sharpens text edges while preserving smooth low-variance regions
         canvas = np.full((1200, 1000, 3), 238, np.uint8)
         rng = np.random.default_rng(3)
         canvas[50:300, 50:450] = np.clip(
-            canvas[50:300, 50:450].astype(np.int16) + rng.integers(-1, 2, (250, 400, 3)),
+            canvas[50:300, 50:450].astype(np.int16)
+            + rng.integers(-1, 2, (250, 400, 3)),
             0,
             255,
         ).astype(np.uint8)
-        cv2.putText(canvas, "Scharfe Typografie", (120, 620), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (25, 25, 25), 3, cv2.LINE_AA)
+        cv2.putText(
+            canvas,
+            "Scharfe Typografie",
+            (120, 620),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.8,
+            (25, 25, 25),
+            3,
+            cv2.LINE_AA,
+        )
         canvas = cv2.GaussianBlur(canvas, (0, 0), sigmaX=0.9, sigmaY=0.9)
         sharpened = restore_text_crispness(canvas, amount=0.22, sigma=0.55)
         self.assertGreater(
@@ -671,11 +886,22 @@ class ImprovementTests(unittest.TestCase):
             ):
                 settings.ensure_dirs()
                 db.init_db()
-                pid = db.create_project("Supersample Test", "", str(cam), page_size="a4")
-                db.update_project(pid, dpi=300, auto_rotate=0, smart_crop=1, smart_dewarp=1, level_lighting=0)
+                pid = db.create_project(
+                    "Supersample Test", "", str(cam), page_size="a4"
+                )
+                db.update_project(
+                    pid,
+                    dpi=300,
+                    auto_rotate=0,
+                    smart_crop=1,
+                    smart_dewarp=1,
+                    level_lighting=0,
+                )
                 scene = np.full((4600, 3400, 3), (120, 140, 160), np.uint8)
                 cv2.rectangle(scene, (200, 200), (3200, 4400), (242, 242, 240), -1)
-                Image.fromarray(cv2.cvtColor(scene, cv2.COLOR_BGR2RGB)).save(cam / "01.jpg")
+                Image.fromarray(cv2.cvtColor(scene, cv2.COLOR_BGR2RGB)).save(
+                    cam / "01.jpg"
+                )
 
                 seen_shapes = []
 
@@ -683,10 +909,18 @@ class ImprovementTests(unittest.TestCase):
                     seen_shapes.append(img.shape[:2])
                     return SmartDewarpResult(img.copy(), "accepted", "test_ok", {})
 
-                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None, cache=False)
+                ctx = SimpleNamespace(
+                    log=lambda *_: None,
+                    progress=lambda *_: None,
+                    check_cancelled=lambda: None,
+                    cache=False,
+                )
                 import_images(pid, ctx)
                 imported = db.list_pages(pid)[0]
-                with patch("textbook_scanner.pipeline.preprocess.smart_dewarp_page", side_effect=fake_dewarp):
+                with patch(
+                    "textbook_scanner.pipeline.preprocess.smart_dewarp_page",
+                    side_effect=fake_dewarp,
+                ):
                     preprocess_project(pid, ctx)
 
                 self.assertEqual(seen_shapes, [(imported["height"], imported["width"])])
@@ -694,7 +928,9 @@ class ImprovementTests(unittest.TestCase):
                 updated = db.list_pages(pid)[0]
                 self.assertEqual((updated["width"], updated["height"]), (2480, 3508))
                 self.assertIn("clarity_restored", updated["flags"])
-                before = Path(updated["work_path"]).with_name(Path(updated["work_path"]).stem + "_before_dewarp.jpg")
+                before = Path(updated["work_path"]).with_name(
+                    Path(updated["work_path"]).stem + "_before_dewarp.jpg"
+                )
                 self.assertTrue(before.is_file())
                 with Image.open(before) as bim:
                     self.assertEqual(bim.size, (2480, 3508))
@@ -705,7 +941,9 @@ class ImprovementTests(unittest.TestCase):
             cam = root / "cam"
             cam.mkdir()
             for idx in range(3):
-                Image.new("RGB", (600, 800), (240, 240, 240)).save(cam / f"{idx:02d}.jpg")
+                Image.new("RGB", (600, 800), (240, 240, 240)).save(
+                    cam / f"{idx:02d}.jpg"
+                )
             with patch.multiple(
                 settings,
                 APP_ROOT=root,
@@ -729,8 +967,15 @@ class ImprovementTests(unittest.TestCase):
                     return {"angle": 0, "status": "checked"}
 
                 logs = []
-                ctx = SimpleNamespace(log=logs.append, progress=lambda *_: None, check_cancelled=lambda: None)
-                with patch("textbook_scanner.pipeline.import_images.detect_rotation", side_effect=mock_orient):
+                ctx = SimpleNamespace(
+                    log=logs.append,
+                    progress=lambda *_: None,
+                    check_cancelled=lambda: None,
+                )
+                with patch(
+                    "textbook_scanner.pipeline.import_images.detect_rotation",
+                    side_effect=mock_orient,
+                ):
                     import_images(pid, ctx)
 
                 pages = db.list_pages(pid)
@@ -764,7 +1009,11 @@ class ImprovementTests(unittest.TestCase):
                 self.assertIn('id="step-process" class="card hidden"', fresh_html)
                 self.assertNotIn("Reprocess all pages from scratch", fresh_html)
 
-                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None)
+                ctx = SimpleNamespace(
+                    log=lambda *_: None,
+                    progress=lambda *_: None,
+                    check_cancelled=lambda: None,
+                )
                 import_images(pid, ctx)
 
                 # UI polish checks after pages exist
@@ -808,10 +1057,14 @@ class ImprovementTests(unittest.TestCase):
             self.assertIn((256, 256), sizes)
             self.assertIn((16, 16), sizes)
         self.assertIsNotNone(desktop._app_icon_path())
-        css = (repo_root / "src/textbook_scanner/static/style.css").read_text(encoding="utf-8")
+        css = (repo_root / "src/textbook_scanner/static/style.css").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("/static/fonts/InterVariable.woff2", css)
-        base_html = (repo_root / "src/textbook_scanner/templates/base.html").read_text(encoding="utf-8")
-        self.assertIn('/static/favicon.svg', base_html)
+        base_html = (repo_root / "src/textbook_scanner/templates/base.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("/static/favicon.svg", base_html)
 
     def test_fast_orientation_sampling_and_outlier_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -819,7 +1072,9 @@ class ImprovementTests(unittest.TestCase):
             cam = root / "cam"
             cam.mkdir()
             for idx in range(14):
-                Image.new("RGB", (600, 800), (240, 240, 240)).save(cam / f"{idx:02d}.jpg")
+                Image.new("RGB", (600, 800), (240, 240, 240)).save(
+                    cam / f"{idx:02d}.jpg"
+                )
             with patch.multiple(
                 settings,
                 APP_ROOT=root,
@@ -847,10 +1102,20 @@ class ImprovementTests(unittest.TestCase):
                     return {"angle": expected, "status": "checked"}
 
                 logs = []
-                ctx = SimpleNamespace(log=logs.append, progress=lambda *_: None, check_cancelled=lambda: None)
+                ctx = SimpleNamespace(
+                    log=logs.append,
+                    progress=lambda *_: None,
+                    check_cancelled=lambda: None,
+                )
                 with (
-                    patch("textbook_scanner.pipeline.import_images.detect_rotation", side_effect=fake_full),
-                    patch("textbook_scanner.pipeline.import_images.quick_verify_rotation", side_effect=fake_quick),
+                    patch(
+                        "textbook_scanner.pipeline.import_images.detect_rotation",
+                        side_effect=fake_full,
+                    ),
+                    patch(
+                        "textbook_scanner.pipeline.import_images.quick_verify_rotation",
+                        side_effect=fake_quick,
+                    ),
                 ):
                     import_images(pid, ctx)
 
@@ -865,7 +1130,9 @@ class ImprovementTests(unittest.TestCase):
 
         # Synthesize a glossy page with dark text whose black level was washed up by overhead glare
         img = np.full((240, 320, 3), 245, dtype=np.uint8)
-        cv2.putText(img, "TEXT", (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (115, 115, 115), 5)
+        cv2.putText(
+            img, "TEXT", (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (115, 115, 115), 5
+        )
         out = reduce_glare(img)
         before_ink = float(np.percentile(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 2))
         after_ink = float(np.percentile(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY), 2))
@@ -923,10 +1190,26 @@ class ImprovementTests(unittest.TestCase):
             ocr_class=OcrClass.PAGE,
             bbox=BoundingBox(left=0, top=0, right=400, bottom=200),
             children=[
-                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=20, top=20, right=80, bottom=40), text="Jahr"),
-                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=220, top=20, right=320, bottom=40), text="Ereignis"),
-                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=20, top=60, right=80, bottom=80), text="1949"),
-                OcrElement(ocr_class=OcrClass.WORD, bbox=BoundingBox(left=220, top=60, right=340, bottom=80), text="Grundgesetz"),
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    bbox=BoundingBox(left=20, top=20, right=80, bottom=40),
+                    text="Jahr",
+                ),
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    bbox=BoundingBox(left=220, top=20, right=320, bottom=40),
+                    text="Ereignis",
+                ),
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    bbox=BoundingBox(left=20, top=60, right=80, bottom=80),
+                    text="1949",
+                ),
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    bbox=BoundingBox(left=220, top=60, right=340, bottom=80),
+                    text="Grundgesetz",
+                ),
             ],
         )
         rows = _extract_table_rows(table_tree)
@@ -951,8 +1234,15 @@ class ImprovementTests(unittest.TestCase):
                 db.init_db()
                 db.set_setting("default_output_dir", str(export_dir))
                 pid = db.create_project("Kapitel Buch", "", str(cam))
-                db.update_project(pid, export_markdown=1, smart_crop=0, auto_rotate=0, smart_dewarp=0)
-                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None, cache=False)
+                db.update_project(
+                    pid, export_markdown=1, smart_crop=0, auto_rotate=0, smart_dewarp=0
+                )
+                ctx = SimpleNamespace(
+                    log=lambda *_: None,
+                    progress=lambda *_: None,
+                    check_cancelled=lambda: None,
+                    cache=False,
+                )
                 import_images(pid, ctx)
                 preprocess_project(pid, ctx)
                 build_pdf(pid, ctx)
@@ -964,15 +1254,25 @@ class ImprovementTests(unittest.TestCase):
                         w.add_page(p)
                     with Path(output).open("wb") as fh:
                         w.write(fh)
-                    Path(sidecar).write_text("Kapitel 1\nEinleitung\f1.1 Unterpunkt\nInhalt", encoding="utf-8")
+                    Path(sidecar).write_text(
+                        "Kapitel 1\nEinleitung\f1.1 Unterpunkt\nInhalt",
+                        encoding="utf-8",
+                    )
                     structured_dir = Path(output).parent / "structured"
                     structured_dir.mkdir(parents=True, exist_ok=True)
                     (structured_dir / "page_000000.json").write_text(
                         json.dumps(
                             [
-                                {"label": "doc_title", "text": "Kapitel 1: Nachkriegszeit"},
+                                {
+                                    "label": "doc_title",
+                                    "text": "Kapitel 1: Nachkriegszeit",
+                                },
                                 {"label": "text", "text": "Einleitungstext"},
-                                {"label": "table", "text": "Jahr Ereignis", "table_rows": rows},
+                                {
+                                    "label": "table",
+                                    "text": "Jahr Ereignis",
+                                    "table_rows": rows,
+                                },
                             ]
                         ),
                         encoding="utf-8",
@@ -980,20 +1280,33 @@ class ImprovementTests(unittest.TestCase):
                     (structured_dir / "page_000001.json").write_text(
                         json.dumps(
                             [
-                                {"label": "paragraph_title", "text": "1.1 Die Besatzungszonen"},
-                                {"label": "aside_text", "text": "Hinweis im Randkasten"},
+                                {
+                                    "label": "paragraph_title",
+                                    "text": "1.1 Die Besatzungszonen",
+                                },
+                                {
+                                    "label": "aside_text",
+                                    "text": "Hinweis im Randkasten",
+                                },
                             ]
                         ),
                         encoding="utf-8",
                     )
 
                 with (
-                    patch("textbook_scanner.pipeline.ocr.ocr_document", side_effect=fake_ocr_document),
+                    patch(
+                        "textbook_scanner.pipeline.ocr.ocr_document",
+                        side_effect=fake_ocr_document,
+                    ),
                     patch("textbook_scanner.pipeline.ocr._read_ocr_pdf") as mock_read,
                 ):
+
                     def read_with_text(pdf_path, count):
                         reader = PdfReader(pdf_path)
-                        return reader, ["Kapitel 1: Nachkriegszeit\nEinleitungstext", "1.1 Die Besatzungszonen\nHinweis im Randkasten"]
+                        return reader, [
+                            "Kapitel 1: Nachkriegszeit\nEinleitungstext",
+                            "1.1 Die Besatzungszonen\nHinweis im Randkasten",
+                        ]
 
                     mock_read.side_effect = read_with_text
                     ocr_mod.run_ocr(pid, ctx)
@@ -1063,13 +1376,23 @@ class ImprovementTests(unittest.TestCase):
                     if Path(path).name == "sample.pdf":
                         eng = Path(path).parent.name
                         return SimpleNamespace(
-                            pages=[SimpleNamespace(extract_text=lambda: f"Sample output from {eng}")]
+                            pages=[
+                                SimpleNamespace(
+                                    extract_text=lambda: f"Sample output from {eng}"
+                                )
+                            ]
                         )
                     return r
 
                 with (
-                    patch("textbook_scanner.pipeline.compare.ocr_document", side_effect=fake_cmp_ocr),
-                    patch("textbook_scanner.pipeline.compare.PdfReader", side_effect=fake_cmp_reader),
+                    patch(
+                        "textbook_scanner.pipeline.compare.ocr_document",
+                        side_effect=fake_cmp_ocr,
+                    ),
+                    patch(
+                        "textbook_scanner.pipeline.compare.PdfReader",
+                        side_effect=fake_cmp_reader,
+                    ),
                 ):
                     compare_ocr(pid, ctx, selected=[2])
 
@@ -1081,17 +1404,30 @@ class ImprovementTests(unittest.TestCase):
                 self.assertIn("Sample output from rapidocr", html)
                 self.assertIn("Sample output from tesseract", html)
 
-    def test_review_fixes_atomic_delete_orientation_gate_collision_and_gpu_fallback(self):
+    def test_review_fixes_atomic_delete_orientation_gate_collision_and_gpu_fallback(
+        self,
+    ):
         from textbook_scanner import gpu
         from textbook_scanner.pipeline import doclayout, ocr as ocr_mod, orientation
 
         # REV-02: quick_verify_rotation requires >= 30 chars & >= 0.85 conf before skipping full check
         with (
-            patch("textbook_scanner.pipeline.orientation._get_rapid_orient_engine", return_value=object()),
-            patch("textbook_scanner.pipeline.orientation._rapid_score", return_value=(4.0, 12, 0.90)),
-            patch("textbook_scanner.pipeline.orientation.detect_rotation", return_value={"angle": 180, "status": "checked"}) as mock_full,
+            patch(
+                "textbook_scanner.pipeline.orientation._get_rapid_orient_engine",
+                return_value=object(),
+            ),
+            patch(
+                "textbook_scanner.pipeline.orientation._rapid_score",
+                return_value=(4.0, 12, 0.90),
+            ),
+            patch(
+                "textbook_scanner.pipeline.orientation.detect_rotation",
+                return_value={"angle": 180, "status": "checked"},
+            ) as mock_full,
         ):
-            res = orientation.quick_verify_rotation(np.full((400, 300, 3), 240, dtype=np.uint8), 0)
+            res = orientation.quick_verify_rotation(
+                np.full((400, 300, 3), 240, dtype=np.uint8), 0
+            )
             self.assertEqual(res["angle"], 180)
             mock_full.assert_called_once()
 
@@ -1101,10 +1437,17 @@ class ImprovementTests(unittest.TestCase):
                 raise RuntimeError("DML transient error")
 
         with (
-            patch("textbook_scanner.pipeline.doclayout.is_available", return_value=True),
-            patch("textbook_scanner.pipeline.doclayout._session", return_value=BrokenSess()),
+            patch(
+                "textbook_scanner.pipeline.doclayout.is_available", return_value=True
+            ),
+            patch(
+                "textbook_scanner.pipeline.doclayout._session",
+                return_value=BrokenSess(),
+            ),
         ):
-            self.assertIsNone(doclayout.detect_layout(np.full((400, 300, 3), 240, dtype=np.uint8)))
+            self.assertIsNone(
+                doclayout.detect_layout(np.full((400, 300, 3), 240, dtype=np.uint8))
+            )
 
         # REV-04: create_inference_session records runtime CPU fallback in acceleration_summary
         calls = []
@@ -1118,7 +1461,10 @@ class ImprovementTests(unittest.TestCase):
         with (
             patch.object(gpu, "_RUNTIME_CPU_FALLBACK", None),
             patch("textbook_scanner.gpu.onnx_providers", wraps=gpu.onnx_providers),
-            patch("textbook_scanner.gpu.available_onnx_providers", return_value=("DmlExecutionProvider", "CPUExecutionProvider")),
+            patch(
+                "textbook_scanner.gpu.available_onnx_providers",
+                return_value=("DmlExecutionProvider", "CPUExecutionProvider"),
+            ),
             patch("onnxruntime.InferenceSession", side_effect=fake_session),
         ):
             gpu.available_onnx_providers.cache_clear()
@@ -1130,9 +1476,18 @@ class ImprovementTests(unittest.TestCase):
 
         # Bookmark header deduplication across 3+ distinct pages
         structured = [
-            [{"label": "doc_title", "text": "Running Book Title"}, {"label": "doc_title", "text": "Chapter One"}],
-            [{"label": "doc_title", "text": "Running Book Title"}, {"label": "paragraph_title", "text": "Section 1.1"}],
-            [{"label": "doc_title", "text": "Running Book Title"}, {"label": "paragraph_title", "text": "Section 1.2"}],
+            [
+                {"label": "doc_title", "text": "Running Book Title"},
+                {"label": "doc_title", "text": "Chapter One"},
+            ],
+            [
+                {"label": "doc_title", "text": "Running Book Title"},
+                {"label": "paragraph_title", "text": "Section 1.1"},
+            ],
+            [
+                {"label": "doc_title", "text": "Running Book Title"},
+                {"label": "paragraph_title", "text": "Section 1.2"},
+            ],
         ]
         bms = ocr_mod._extract_pdf_bookmarks(structured)
         titles = [t for _, _, t in bms]
@@ -1166,12 +1521,18 @@ class ImprovementTests(unittest.TestCase):
                 self.assertTrue(n1.startswith("Same Book Title ("))
 
                 # Simulate Windows file lock on rename during delete: original project files & DB row stay untouched
-                ctx = SimpleNamespace(log=lambda *_: None, progress=lambda *_: None, check_cancelled=lambda: None)
+                ctx = SimpleNamespace(
+                    log=lambda *_: None,
+                    progress=lambda *_: None,
+                    check_cancelled=lambda: None,
+                )
                 import_images(p1, ctx)
                 sentinel = Path(db.get_project(p1)["root_dir"]) / "originals"
                 self.assertTrue(sentinel.exists())
                 client = TestClient(app)
-                with patch.object(Path, "rename", side_effect=PermissionError("locked PDF")):
+                with patch.object(
+                    Path, "rename", side_effect=PermissionError("locked PDF")
+                ):
                     resp = client.post(f"/projects/{p1}/delete", follow_redirects=False)
                 self.assertEqual(resp.status_code, 303)
                 self.assertIsNotNone(db.get_project(p1))

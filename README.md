@@ -353,7 +353,7 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes: [docs/RELEASE_1.3.0.md](docs/RELEASE_1.3.0.md).
+Release notes: [docs/RELEASE_1.3.1.md](docs/RELEASE_1.3.1.md).
 Earlier reviews, audits, research notes and build history are preserved in
 [docs/HISTORY.md](docs/HISTORY.md).
 
