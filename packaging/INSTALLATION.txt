@@ -26,13 +26,21 @@ If WebView2 is missing, Setup invokes Microsoft's signed Evergreen bootstrapper;
 only that prerequisite needs an internet connection. WebView2 is shared with
 other apps and is not removed by this uninstaller.
 
-Tesseract is optional for fast German OCR but currently required for automatic
-page orientation. It is not installed by this setup. Without Tesseract, use the
-bundled RapidOCR engine and inspect/rotate orientation-flagged pages manually.
+RapidOCR is bundled and handles OCR and automatic page orientation by default.
+Tesseract is optional for fast German OCR and serves as an orientation fallback
+when bundled orientation models are unavailable. It is not installed by this
+setup. If neither orientation backend is available, inspect and rotate
+orientation-flagged pages manually.
 
 This project does not currently use a paid Windows code-signing certificate.
 Windows SmartScreen may warn about an unknown publisher. Download only from the
 project's GitHub release and compare the file hash with SHA256SUMS.txt.
+
+Textbook Scanner © 2025-2026 Panagiotis Smponias.
+Licensed under CC BY-NC-SA 4.0. Commercial use requires a
+separate license (see docs/COMMERCIAL.md). Attribution, share-alike and
+trademark terms are in docs/NOTICE; third-party notices are in
+docs/THIRD_PARTY_LICENSES.md.
 
 Keep school scans private and respect copyright and school rules. OCR and curl
 correction are imperfect; retain original photos and review flagged pages.

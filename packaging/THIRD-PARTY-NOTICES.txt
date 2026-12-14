@@ -1,25 +1,31 @@
 TEXTBOOK SCANNER - THIRD-PARTY COMPONENTS
 
-Embedded packages and models retain their upstream licences and notices.
-Package licence/metadata files are collected by the Python release build.
-This notice is not a replacement licence grant for those components.
+Textbook Scanner © 2025-2026 Panagiotis Smponias.
+Licensed under CC BY-NC-SA 4.0 (see LICENSE and NOTICE in docs).
+
+Embedded packages, fonts and models retain their upstream licences and
+notices. Full details and links are in docs/THIRD_PARTY_LICENSES.md. Python
+package licence/metadata files are collected by the Python release build
+where available. This notice is not a replacement licence grant for those
+components.
 
 Key components:
-Python: https://www.python.org/
-OpenCV: https://opencv.org/
-OCRmyPDF: https://github.com/ocrmypdf/OCRmyPDF
-RapidOCR and PP-OCR models: https://github.com/RapidAI/RapidOCR
-ONNX Runtime: https://github.com/microsoft/onnxruntime
-Pillow: https://python-pillow.org/
-img2pdf: https://gitlab.mister-muffin.de/josch/img2pdf
-pypdf: https://github.com/py-pdf/pypdf
-pypdfium2/PDFium: https://github.com/pypdfium2-team/pypdfium2
-pikepdf: https://github.com/pikepdf/pikepdf
-pywebview: https://github.com/r0x0r/pywebview
-Inter font (SIL OFL 1.1): https://github.com/rsms/inter
-UVDoc: https://github.com/tanguymagne/UVDoc
+Python (PSF License): https://www.python.org/
+OpenCV (Apache-2.0): https://opencv.org/
+OCRmyPDF (MPL-2.0): https://github.com/ocrmypdf/OCRmyPDF
+RapidOCR (Apache-2.0) and PP-OCR models: https://github.com/RapidAI/RapidOCR
+ONNX Runtime (MIT): https://github.com/microsoft/onnxruntime
+Pillow (MIT-CMU): https://python-pillow.org/
+img2pdf (LGPL-3.0): https://gitlab.mister-muffin.de/josch/img2pdf
+pypdf (BSD-3-Clause): https://github.com/py-pdf/pypdf
+pypdfium2/PDFium (BSD-3-Clause/Apache-2.0): https://github.com/pypdfium2-team/pypdfium2
+pikepdf (MPL-2.0): https://github.com/pikepdf/pikepdf
+pywebview (BSD-3-Clause): https://github.com/r0x0r/pywebview
+Inter font (SIL OFL 1.1, © 2016 The Inter Project Authors): https://github.com/rsms/inter
+UVDoc (MIT): https://github.com/tanguymagne/UVDoc
 UVDoc ONNX export: https://huggingface.co/fredcallagan/uvdoc-grid-onnx
-Tesseract language data: https://github.com/tesseract-ocr/tessdata_best
+PP-DocLayoutV4 (Apache-2.0): https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx
+Tesseract language data (Apache-2.0): https://github.com/tesseract-ocr/tessdata_best
 English fast language data: https://github.com/tesseract-ocr/tessdata_fast
 
 The installer includes Microsoft's signed WebView2 Evergreen bootstrapper.

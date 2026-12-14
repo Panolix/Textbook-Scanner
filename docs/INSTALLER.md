@@ -1,34 +1,53 @@
 # Windows installer and release assets
 
-Release **v1.1.2** provides:
+Release **v1.1.3** provides:
 
-- `TextbookScanner-1.1.2-Setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-1.1.2-Windows-x64.zip`: portable app and installation/release notes.
+- `TextbookScanner-1.1.3-windows-x64-setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-1.1.3-Windows-x64.zip`: portable app and documentation (kept as a Textbook Scanner-specific extra).
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The locally built and packaged-tested app payload is the 429,106,678-byte
+The locally built and packaged-tested app payload is the 429,124,995-byte
 single-file exe:
-`30b48e62c5188065fdbaf1007d9c2af7b44384480aa24218a1d340f6b02befc5`.
+`4b34649fc5edee4f8ab900b0d0cde1aa02496d17a378980f152c9566059bff45`.
 Local installer SHA-256:
-`7ed53286a44eebb38be5e0ca0bbd5872766569fdaaf0635270077d35befc5b2d`;
+`b58ff87404fb811af76385d73d3f5388e499d64f49a748577cde6960dbeb2db7`;
 portable ZIP SHA-256:
-`3c9ea4998941ac24ae7d83373356a2a596cc44cdc7e8c32d4c7a858fb41191aa`.
+`953be4734dd8c77bde57f52675ede2029f0fb35329a6cdbb2aee9cce6891983d`.
 The release assets were built locally and verified with the isolated installer
 smoke test (including native installed-app startup) and the packaged app
 regression; authoritative checksums are attached in `SHA256SUMS.txt`.
 No user book photos, models copied from a user project, or application database
 are added by the installer/ZIP packaging step.
 
+The installer displays the CC BY-NC-SA 4.0 license page and installs `LICENSE`,
+`NOTICE`, `COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`,
+`THIRD-PARTY-NOTICES.txt`, `RELEASE_NOTES.md` and `fonts/Inter-LICENSE.txt`
+under `{app}\docs\`. The same legal/notice files are included in the portable
+ZIP, and the key documents are embedded in PyInstaller `docs/` resources.
+
 ## Install, upgrade and uninstall
 
-The default is `%LOCALAPPDATA%\Programs\Textbook Scanner`. No administrator
-rights are requested for the app. The directory selection page allows another
-writable folder on a local Windows drive. Close the scanner before upgrading; Setup also prompts to close running instances (`CloseApplications=yes`) and checks `HKCU`/`HKLM` uninstall entries to remove an earlier install when installing into a different directory.
+The default is `%LOCALAPPDATA%\Programs\Textbook Scanner`. Setup is per-user
+(`PrivilegesRequired=lowest`) and does not request administrator rights; the
+directory selection page allows another writable folder on a local Windows
+drive. Close the scanner before upgrading; Setup also prompts to close running
+instances (`CloseApplications=yes`, filter `Textbook Scanner.exe`, which also
+covers frozen OCR worker processes) and checks `HKCU`/`HKLM` uninstall entries
+to remove an earlier install when installing into a different directory.
+
+The Start Menu folder is `Programs\Textbook Scanner\` with **Textbook Scanner**
+and **Uninstall Textbook Scanner** shortcuts; the Desktop shortcut is optional.
+The Add/Remove Programs entry shows publisher **Panagiotis Smponias**, with
+project/support/release URLs, copyright `© 2025-2026 Panagiotis Smponias`, and
+the installer/uninstaller and application use `assets\TextbookScanner.ico`.
 
 For an existing portable app, choose its existing directory to continue using
 its `data/` and `projects/`. Alternatively, export backups and restore them in a
 fresh installation. Setup does not guess an old portable location or migrate
-books silently. Existing files not owned by Setup are left alone.
+books silently. Existing files not owned by Setup are left alone. The stable
+`AppId` is `Panolix.TextbookScanner` across releases (test mode uses a unique
+temporary ID), so future publisher display changes do not create a duplicate
+Windows Apps & Features entry; only explicit test mode uses a temporary AppId.
 
 Only app files are upgraded. User-data directories have `uninsneveruninstall`
 and there are no wildcard uninstall-deletion rules. Uninstall removes the app
@@ -39,9 +58,10 @@ external backup; retained files on the same drive are not disaster recovery.
 documented HKLM32/HKCU32 EdgeUpdate Runtime registry keys. If absent, Setup runs
 the included Microsoft-signed Evergreen bootstrapper with `/silent /install`
 and verifies Runtime presence afterwards. That step requires internet access;
-the Runtime is shared and never removed by this uninstaller. Tesseract is not
-automatically installed: RapidOCR works without it, while automatic orientation
-currently requires Tesseract or manual review.
+the Runtime is shared and never removed by this uninstaller. RapidOCR is bundled
+and handles OCR and automatic page orientation by default; Tesseract is optional
+for OCR and as an orientation fallback when bundled orientation models are
+unavailable. Tesseract is not installed by this setup.
 
 ## Reproduce the packaging
 
@@ -58,26 +78,45 @@ signature. `build_installer.py` requires a valid Microsoft Corporation signer;
 the link is mutable, so the resulting bootstrapper hash is printed in the build
 record rather than assumed to be fixed forever.
 
+Full local release sequence:
+
 ```powershell
+uv sync --locked
+uv run --locked python scripts\models.py --download
+uv run --locked python -m unittest discover -s tests -v
+
+# Build the single-file payload and refresh the verified manifest hash
+uv run --locked pyinstaller --noconfirm --clean TextbookScannerOneFile.spec
+uv run --locked python scripts\refresh_release_manifest.py `
+  --exe 'dist\Textbook Scanner.exe'
+uv run --locked python scripts\packaged_regression.py `
+  --exe 'dist\Textbook Scanner.exe'
+
+# Build the Inno Setup installer + portable ZIP + SHA256SUMS.txt
 uv run --locked python scripts\build_installer.py `
-  --exe 'Textbook Scanner.exe' `
-  --compiler 'C:\tools\Inno Setup 6\ISCC.exe' `
-  --webview2-bootstrapper 'C:\tools\MicrosoftEdgeWebview2Setup.exe' `
+  --exe 'dist\Textbook Scanner.exe' `
+  --compiler 'C:\Users\panag\AppData\Local\Programs\Inno Setup 6\ISCC.exe' `
+  --webview2-bootstrapper 'C:\Users\panag\AppData\Local\Temp\opencode\MicrosoftEdgeWebview2Setup.exe' `
   --output dist\release
+
+# Isolated install/upgrade/native startup/uninstall smoke
+uv run --locked python scripts\test_installer.py `
+  --installer 'dist\release\TextbookScanner-1.1.3-windows-x64-setup.exe'
 ```
 
 The app hash and source version must match `packaging/release-manifest.json`.
-On a future app release, rebuild/regression-test the payload before changing
-that verified manifest. Both release archives contain only an explicit list of
-app/docs files; there is no recursive copy of `data/` or `projects/`.
+Both release archives contain only an explicit list of app/docs/legal files;
+there is no recursive copy of `data/` or `projects/`. The installer output name
+is `TextbookScanner-<version>-windows-x64-setup.exe`; the portable ZIP is an
+explicit extra.
 
 ## GitHub Actions release workflow
 
 `.github/workflows/release.yml` publishes a release from an existing tag:
 
 ```text
-git tag v0.2.1
-git push origin v0.2.1
+git tag v1.1.3
+git push origin v1.1.3
 ```
 
 The workflow:
@@ -88,38 +127,40 @@ The workflow:
 4. builds the single-file payload with PyInstaller;
 5. refreshes `packaging/release-manifest.json` with the CI payload hash;
 6. installs pinned Inno Setup 6.7.3 and the Microsoft WebView2 bootstrapper;
-7. builds the installer and portable ZIP;
+7. builds `TextbookScanner-<version>-windows-x64-setup.exe`, the portable ZIP
+   and `SHA256SUMS.txt`;
 8. runs the silent install/upgrade/uninstall smoke without the native window;
 9. uploads the installer, portable ZIP and `SHA256SUMS.txt` to the GitHub
-   release, appending the actual CI checksums to the release notes.
+   release titled `Textbook Scanner v<version>`, appending the actual CI
+   checksums to the release notes.
 
 `workflow_dispatch` can rebuild an existing tag, but the tag must exist. The
 hashes in this document describe the locally verified build; use the release's
 `SHA256SUMS.txt` for the exact published assets. The native-window launch is
-verified locally rather than on the hosted runner.
+verified locally rather than on the hosted runner. The current release can also
+be built and published locally with the sequence above plus `gh release upload`.
 
 ## Isolated installer test
 
-The 0.2.2 installer passed an isolated install, same-folder upgrade and uninstall
-with seeded database/original-photo markers intact and production shortcuts
-untouched. Native installed-app startup was skipped locally; the same payload
-passed the native-window packaged regression before packaging. Local 0.2.2 setup
-SHA-256:
-`02763f2b6b261158f232a61f9a8954034acb11d31ddf0e1741bf11648eb8fd10`.
+The 1.1.3 installer passed an isolated install, same-folder upgrade, native
+installed-app startup, and uninstall with seeded database/original-photo
+markers intact and production shortcuts untouched. Local 1.1.3 setup SHA-256:
+`b58ff87404fb811af76385d73d3f5388e499d64f49a748577cde6960dbeb2db7`.
 
 ```powershell
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-0.2.2-Setup.exe' `
-  --skip-native
+  --installer 'dist\release\TextbookScanner-1.1.3-windows-x64-setup.exe'
 ```
 
 The test uses a new approved temp folder and a unique test AppId. Production
 shortcuts are disabled in test mode. It seeds an existing SQLite database,
 state file and original-photo marker, runs install and same-folder upgrade,
-checks payload/data hashes, optionally starts the installed native app, then
-uninstalls and checks that the migrated database and original markers are
-retained. `--previous-exe` can seed the prior portable exe for an actual payload
-upgrade; the CI workflow runs its own silent installer smoke.
+checks payload/data hashes and bundled license docs, optionally starts the
+installed native app (omit `--skip-native`; the script also accepts
+`--skip-native` for headless CI), then uninstalls and checks that the migrated
+database and original markers are retained. `--previous-exe` can seed the prior
+portable exe for an actual payload upgrade; the CI workflow runs its own silent
+installer smoke.
 
 The missing-WebView2 download branch is not tested by removing a user's shared
 Runtime. Registry detection and Microsoft signature checks remain in the setup.

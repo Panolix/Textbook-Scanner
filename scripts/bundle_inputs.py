@@ -20,6 +20,16 @@ def bundle_inputs(root: Path):
         (str(src / "models.json"), "textbook_scanner"),
         (str(root / "assets/TextbookScanner.ico"), "assets"),
     ]
+    for name in (
+        "LICENSE",
+        "NOTICE",
+        "COMMERCIAL.md",
+        "CLA.md",
+        "THIRD_PARTY_LICENSES.md",
+    ):
+        datas.append((str(root / name), "docs"))
+    datas.append((str(root / "packaging/THIRD-PARTY-NOTICES.txt"), "docs"))
+    datas.append((str(src / "static/fonts/LICENSE.txt"), "docs/fonts"))
     for model in models["files"]:
         path = root / "data" / model["folder"] / model["name"]
         with path.open("rb") as stream:

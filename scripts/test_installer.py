@@ -79,11 +79,23 @@ def main():
     payload = json.loads(
         (ROOT / "packaging/release-manifest.json").read_text(encoding="utf-8")
     )
+    license_docs = (
+        "docs/LICENSE",
+        "docs/NOTICE",
+        "docs/COMMERCIAL.md",
+        "docs/CLA.md",
+        "docs/THIRD_PARTY_LICENSES.md",
+        "docs/THIRD-PARTY-NOTICES.txt",
+        "docs/fonts/Inter-LICENSE.txt",
+    )
     for phase in ("install", "upgrade"):
         subprocess.run(
             [str(installer), *options, f"/LOG={root / (phase + '.log')}"], check=True
         )
         assert sha256(install / "Textbook Scanner.exe") == payload["app_sha256"]
+        assert all((install / rel).is_file() for rel in license_docs), (
+            f"{phase} did not install bundled license docs"
+        )
         assert all(sha256(path) == digest for path, digest in expected.items()), (
             f"{phase} changed user data"
         )

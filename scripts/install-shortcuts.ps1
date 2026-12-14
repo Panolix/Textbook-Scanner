@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $localExe = Join-Path $root "Textbook Scanner.exe"
-$installed = Join-Path $env:USERPROFILE "Apps\Textbook Scanner"
+$installed = Join-Path $env:LOCALAPPDATA "Programs\Textbook Scanner"
 $installedExe = Join-Path $installed "Textbook Scanner.exe"
 $installedIcon = Join-Path $installed "TextbookScanner.ico"
 
@@ -25,13 +25,33 @@ if (Test-Path $localExe) {
     $icon = Join-Path $root "assets\TextbookScanner.ico"
 }
 
-foreach ($dir in @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("Programs"))) {
-    $lnk = $ws.CreateShortcut((Join-Path $dir "Textbook Scanner.lnk"))
-    $lnk.TargetPath = $target
-    $lnk.Arguments = $arguments
-    $lnk.WorkingDirectory = $workdir
-    $lnk.IconLocation = $icon
-    $lnk.Description = "Textbook Scanner - camera pages to searchable PDF"
-    $lnk.Save()
-    Write-Host "Created $($lnk.FullName)"
+$startDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Textbook Scanner"
+New-Item -ItemType Directory -Force $startDir | Out-Null
+$startLink = $ws.CreateShortcut((Join-Path $startDir "Textbook Scanner.lnk"))
+$startLink.TargetPath = $target
+$startLink.Arguments = $arguments
+$startLink.WorkingDirectory = $workdir
+$startLink.IconLocation = $icon
+$startLink.Description = "Textbook Scanner - camera pages to searchable PDF"
+$startLink.Save()
+Write-Host "Created $($startLink.FullName)"
+
+$uninstaller = Join-Path $installed "unins000.exe"
+if (Test-Path $uninstaller) {
+    $uninstallLink = $ws.CreateShortcut((Join-Path $startDir "Uninstall Textbook Scanner.lnk"))
+    $uninstallLink.TargetPath = $uninstaller
+    $uninstallLink.WorkingDirectory = $installed
+    $uninstallLink.Description = "Uninstall Textbook Scanner"
+    $uninstallLink.Save()
+    Write-Host "Created $($uninstallLink.FullName)"
 }
+
+$desktopDir = [Environment]::GetFolderPath("Desktop")
+$desktopLink = $ws.CreateShortcut((Join-Path $desktopDir "Textbook Scanner.lnk"))
+$desktopLink.TargetPath = $target
+$desktopLink.Arguments = $arguments
+$desktopLink.WorkingDirectory = $workdir
+$desktopLink.IconLocation = $icon
+$desktopLink.Description = "Textbook Scanner - camera pages to searchable PDF"
+$desktopLink.Save()
+Write-Host "Created $($desktopLink.FullName)"

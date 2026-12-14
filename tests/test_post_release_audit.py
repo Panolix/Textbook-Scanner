@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -285,6 +286,96 @@ class PostReleaseAuditTests(unittest.TestCase):
         self.assertEqual(injected.status_code, 200)
         self.assertIn('class="flash ok"', injected.text)
         self.assertNotIn("evil extra-class", injected.text)
+
+
+class ReleaseConsistencyTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def test_license_notice_and_font_files_match_canonical_metadata(self):
+        for name in (
+            "LICENSE",
+            "NOTICE",
+            "COMMERCIAL.md",
+            "CLA.md",
+            "THIRD_PARTY_LICENSES.md",
+        ):
+            self.assertTrue((self.root / name).is_file(), name)
+        notice = (self.root / "NOTICE").read_text(encoding="utf-8")
+        license_text = (self.root / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("© 2025-2026 Panagiotis Smponias", notice)
+        self.assertIn("Textbook Scanner", license_text)
+        self.assertIn("SPDX-License-Identifier: CC-BY-NC-SA-4.0", license_text)
+        font_license = (
+            self.root / "src/textbook_scanner/static/fonts/LICENSE.txt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("SIL OPEN FONT LICENSE Version 1.1", font_license)
+        self.assertIn("Inter Project Authors", font_license)
+
+        project = tomllib.loads(
+            (self.root / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]
+        self.assertEqual(project["license"], "CC-BY-NC-SA-4.0")
+        self.assertEqual(project["authors"][0]["name"], "Panagiotis Smponias")
+        self.assertIn("Local-first Windows desktop app", project["description"])
+        self.assertIn("Repository", project["urls"])
+
+    def test_installer_and_release_scripts_use_canonical_names_and_licenses(self):
+        iss = (self.root / "packaging/windows.iss").read_text(encoding="utf-8")
+        for needle in (
+            "AppPublisher=Panagiotis Smponias",
+            "AppCopyright=© 2025-2026 Panagiotis Smponias",
+            "AppUpdatesURL=https://github.com/Panolix/Textbook-Scanner/releases",
+            "LicenseFile=..\\LICENSE",
+            "OutputBaseFilename=TextbookScanner-{#AppVersion}-windows-x64-setup",
+            'Name: "{group}\\Uninstall Textbook Scanner"; Filename: "{uninstallexe}"',
+            'Source: "..\\LICENSE"; DestDir: "{app}\\docs"',
+            'Source: "..\\THIRD_PARTY_LICENSES.md"; DestDir: "{app}\\docs"',
+        ):
+            self.assertIn(needle, iss)
+        self.assertIn("Result := 'Panolix.TextbookScanner'", iss)
+        self.assertIn('AppUserModelID: "Panolix.TextbookScanner"', iss)
+
+        build_installer = (self.root / "scripts/build_installer.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            'installer = output / f"TextbookScanner-{version}-windows-x64-setup.exe"',
+            build_installer,
+        )
+        self.assertIn('"THIRD_PARTY_LICENSES.md"', build_installer)
+        self.assertIn("Inter-LICENSE.txt", build_installer)
+
+        bundle_inputs = (self.root / "scripts/bundle_inputs.py").read_text(
+            encoding="utf-8"
+        )
+        for name in (
+            "LICENSE",
+            "NOTICE",
+            "COMMERCIAL.md",
+            "CLA.md",
+            "THIRD_PARTY_LICENSES.md",
+        ):
+            self.assertIn(f'"{name}"', bundle_inputs)
+
+        workflow = (self.root / ".github/workflows/release.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("TextbookScanner-$env:VERSION-windows-x64-setup.exe", workflow)
+        self.assertIn('--title "Textbook Scanner v$env:VERSION"', workflow)
+        self.assertNotIn("TextbookScanner-$env:VERSION-Setup.exe", workflow)
+
+    def test_readme_and_docs_match_current_release_and_installation_notes(self):
+        readme = (self.root / "README.md").read_text(encoding="utf-8")
+        version = tomllib.loads(
+            (self.root / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]["version"]
+        self.assertIn("## Installation", readme)
+        self.assertIn("Windows\nSmartScreen", readme)
+        self.assertIn(f"docs/RELEASE_{version}.md", readme)
+        self.assertNotIn("docs/RELEASE_0.2.1.md", readme)
+        self.assertNotIn("currently required for\nautomatic orientation", readme)
+        self.assertIn("CC BY-NC-SA 4.0", readme)
 
 
 if __name__ == "__main__":

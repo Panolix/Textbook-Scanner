@@ -70,8 +70,20 @@ def main():
         archive.write(exe, "Textbook Scanner.exe")
         for name in ("INSTALLATION.txt", "THIRD-PARTY-NOTICES.txt"):
             archive.write(ROOT / "packaging" / name, name)
+        for name in (
+            "LICENSE",
+            "NOTICE",
+            "COMMERCIAL.md",
+            "CLA.md",
+            "THIRD_PARTY_LICENSES.md",
+        ):
+            archive.write(ROOT / name, name)
+        archive.write(
+            ROOT / "src/textbook_scanner/static/fonts/LICENSE.txt",
+            "Inter-LICENSE.txt",
+        )
         archive.write(ROOT / f"docs/RELEASE_{version}.md", "RELEASE_NOTES.md")
-    installer = output / f"TextbookScanner-{version}-Setup.exe"
+    installer = output / f"TextbookScanner-{version}-windows-x64-setup.exe"
     sums = output / "SHA256SUMS.txt"
     sums.write_text(
         "".join(f"{sha256(path)}  {path.name}\n" for path in (installer, portable)),

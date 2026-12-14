@@ -1,135 +1,103 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current feature release: **1.1.2**.
+Updated 2026-12-14. Current release: **1.1.3**.
 
-Canonical exe: `Textbook Scanner.exe`, **240,975,714 bytes**, SHA-256
-`ADE670D008DDCFE0A9BC551DF25983E3D8461E298E4BBE453DE51CA64C9EA5B5` (0.2.1).
-The locally built and packaged-tested 0.2.2 payload is `dist\Textbook Scanner.exe`,
-**240,988,245 bytes**, SHA-256
-`8C2A2E5A2E255DD07484062DB7EC2214FDF7E9F34F3AEC59BEBE037EA169E6F3`.
-Replace the canonical/installed app only after the 0.2.2 installer is installed
-and verified; this source checkout was not silently upgraded.
+Current locally built payload: `dist\Textbook Scanner.exe`, **429,124,995 bytes**,
+SHA-256
+`4b34649fc5edee4f8ab900b0d0cde1aa02496d17a378980f152c9566059bff45`.
+Installer: `TextbookScanner-1.1.3-windows-x64-setup.exe`, SHA-256
+`b58ff87404fb811af76385d73d3f5388e499d64f49a748577cde6960dbeb2db7`.
+Portable ZIP (Textbook Scanner-specific extra): `TextbookScanner-1.1.3-Windows-x64.zip`,
+SHA-256 `953be4734dd8c77bde57f52675ede2029f0fb35329a6cdbb2aee9cce6891983d`.
+Verified payload/version hashes are in `packaging/release-manifest.json`.
+Earlier history, reviews, audits and research are consolidated in
+`docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
 
 ## Product constraints
 
-- Local Windows desktop, native dark WebView2 window, single-file exe.
-- Any ordinary local Windows image folder; **no ownCloud integration**.
-- One book → one searchable `out/book.pdf`; no library/search service.
+- Local Windows desktop app, native dark WebView2 window, single-file exe.
+- Any ordinary local Windows image folder; **no ownCloud integration**, no
+  cloud upload, library manager or subscription.
+- One book → one searchable, bookmarked `<Book Title>.pdf` (canonical internal
+  `out/book.pdf`); optional `<Book Title>.md`, `out/book.txt`, `out/report.json`.
 - Preserve camera originals, colours/figures and the last successful PDF.
 - Do not change image-quality gates, assume A4, or silently skip failed pages.
+- Licensing: CC BY-NC-SA 4.0, Copyright © 2025-2026 Panagiotis Smponias; see
+  `LICENSE`, `NOTICE`, `COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`.
 
-## Implemented since the initial review
+## Current implementation
 
-- Staged import generations and transactional page-list promotion. Original
-  JPEG/PNG/TIFF/WebP and RAW files are retained with content hashes.
-- Archived originals can rebuild the book when the source folder disappears.
-- Complete-page validation; failed or stale work cannot enter a successful PDF.
-- Settings snapshots, active-job edit guards, deduplication, source/geometry
-  revision tracking, automatic geometry rebuild and stale-output warnings.
-- Per-page preprocessing and PDF/OCR caching with software/model identities.
-- Isolated OCR child process with real progress, cancellation and safe output
-  promotion. A Windows progress-file read lock cannot abort OCR.
-- Versioned work/preview artifacts avoid overwriting images held by a viewer.
-- Native folder picker on new-book and settings screens, with manual fallback
-  in the browser/debug UI. Its bridge is restricted to the local app origin.
-- Flagged-page filtering/navigation, native accessible review dialog, zoom,
-  source/camera/before-curl previews, approval, rotation, crop, split override,
-  exclusion, ordering and optional expected-phrase checks.
-- OCR comparison on selected pages. Expected-phrase omissions veto publication;
-  engine choice remains explicit and comparisons never replace the book PDF.
-- Portable `project.json`, checksum/path-validated ZIP export/restore into a
-  new project; OS-backed instance lock and same-origin mutation checks.
-- Pinned model manifest, verified atomic downloads, richer Doctor checks,
-  shared one-file/one-folder asset collection and release metadata.
-- Redistributable synthetic OCR corpus and Windows CI workflow. Private real
-  photos are not committed or redistributed.
-- **2026-11-26 audit fixes:** a manifest-only size/mtime hash cache with serialized
-  saves; export refuses missing/unreadable required files and validates original
-  checksums; reference-safe cleanup of unreferenced generations/work/thumbnails;
-  corrupt JSON sidecars and reports degrade instead of returning 500; manifest
-  failures no longer turn committed edits or completed stages into errors;
-  `out/` path containment; validated `flatfield_page` input; atomic geometry and
-  dewarp sidecars; and a process-lifetime Doctor tool-version cache.
-- **2026-12-06 searchable-PDF quality pass (source only; canonical exe not replaced):**
-  accepted curl corrections keep a hash-verified pre-curl raster, and OCR retries
-  only the pages whose supplied phrases were lost by that warp. The OCR report flags
-  blank or unusually sparse pages in review, and Auto honors a current engine
-  comparison instead of silently preferring RapidOCR. Added per-page curl overrides
-  and optional PDF printed-page labels. Also fixed: native guard retries on
-  unavailable evidence, EXIF dimensions in DB rows, legacy white-sheet cache
-  invalidation, UVDoc grid alignment, POSIX child cleanup, orientation fallback
-  language, ZIP member lookup and extraction bounds, duplicate hashing/RAW copies.
-  The processing revision was bumped once, so affected pages reprocess on the next
-  run; published PDFs and originals are untouched until then.
+- Local FastAPI + pywebview desktop app (`desktop.py`); pinned single-file
+  PyInstaller build embeds Python, OpenCV, OCRmyPDF, RapidOCR, PP-DocLayoutV4,
+  UVDoc, tessdata and license/notice docs.
+- Three-step workspace: Books/Home with cover thumbnails; **1. Setup & options**;
+  **2. Process & Review pages** with progress/activity log, flagged filter and
+  page grid; **3. Ready** output panel with **Save PDF…**, **Open PDF** and
+  folder actions.
+- Staged imports with original capture archives/hashes; complete-page validation;
+  atomic output publication with `history/pdf/` retention (newest five);
+  checksum/path-validated portable `project.json` export/restore; lock-safe
+  project deletion; OS data-folder lock; same-origin mutation checks.
+- Settings snapshots, active-job edit guards, per-page cache identities across
+  inputs/settings/software/models/edits, stale-output detection and reference-
+  safe cleanup of unreferenced derived intermediates.
+- Preprocessing: white-sheet light reference (WB-only safe fallback), auto WB,
+  lighting/gutter whitening slider (25–100%), overhead glare reduction, smart
+  crop/page-shape detection, DPI resize, conservative smart curl correction,
+  optional UVDoc, automatic orientation consensus with bundled RapidOCR models
+  and Tesseract OSD fallback, clarity restoration.
+- OCR: bundled RapidOCR (PP-OCRv6) and optional Tesseract 5; layout-aware reading
+  order and table/layout OCR via PP-DocLayoutV4; expected-phrase checks with
+  scratch before-curl retry; PDF chapter bookmarks; structured Markdown export;
+  optional printed-page labels; `book.txt`/`report.json` sidecars; side-by-side
+  visual OCR comparison with explicit engine choice.
+- Review dialog: approved/rotate/crop/split/curl/exclude/move/expected phrases,
+  keyboard shortcuts, focus-trapped native dialog, zoom, draggable overlays,
+  processed/rectified/camera/before-curl previews, hold-to-compare.
+- GPU acceleration: ONNX Runtime DirectML on Windows (CUDA optional via
+  `scripts/setup_gpu_studio.ps1`); UVDoc/layout/RapidOCR dispatches serialized
+  through a shared execution lock; runtime version fingerprint covers
+  `onnxruntime`, `onnxruntime-directml` and `onnxruntime-gpu`; automatic CPU
+  fallback diagnostics in System health.
+- Release 1.1.3 licensing/installer/docs standardization: CC BY-NC-SA 4.0 license/notice files bundled in exe/installer/ZIP, publisher/copyright/license-page/start-menu uninstall shortcut, `TextbookScanner-<version>-windows-x64-setup.exe` naming and historical doc consolidation.
+- Release 1.1.2 audit fixes: serialized UVDoc inference, CUDA runtime fingerprint,
+  `book.txt` page preview fast path, image path containment, flag deduplication,
+  compare/log validation, review reorder DOM sync and resilient JSON error
+  handling, flash-level allowlist.
 
 ## Key files
 
-`main.py`: routes, guarded mutations, review/comparison APIs, pipeline.
-`db.py`: backward-compatible migrations, transactional import/order updates.
-`jobs.py`: single-job executor, immutable settings snapshot, cancellation.
-`provenance.py`: stage identities, portable manifest, hash cache, diagnostic paths.
-`backups.py`: checksum/path/settings validation and non-overwriting restore.
-`maintenance.py`: reference-safe cleanup of derived intermediates.
-`desktop_bridge.py`: same-origin native folder selection.
-`app_lock.py`: OS data-folder lock.
-`ocr_worker.py` / `ocr_progress.py`: isolated OCR and best-effort IPC telemetry.
-`models.json` / `models.py`: pinned assets and verification.
-`pipeline/prepare.py`: shared original-import/rebuild decision.
-`pipeline/import_images.py`, `preprocess.py`, `build_pdf.py`, `ocr.py`,
-`compare.py`: stages and quality checks.
-`scripts/bundle_inputs.py`: both release specs' shared verified assets.
-`scripts/refresh_release_manifest.py`: refresh the CI payload hash before packaging.
-`.github/workflows/release.yml`: tagged Windows build/installer/release workflow.
+`desktop.py`: native pywebview window/startup.
+`src/textbook_scanner/main.py`: FastAPI app, middleware, pipeline jobs.
+`routes/projects.py`: home/settings/projects/backup/delete/output routes.
+`routes/pages.py`: page metadata/edit/image/dewarp routes.
+`routes/jobs.py`: job control/logs/engine/compare routes.
+`routes/shared.py`: templates, shared validators/helpers.
+`db.py`: SQLite schema/migrations/allowlists; `jobs.py`: single-worker runner,
+cancellation; `provenance.py`: stage identities, manifest/hash cache;
+`backups.py`: validated backup/restore; `maintenance.py`: safe GC;
+`settings.py`, `versions.py`, `gpu.py`, `models.py`, `doctor.py`.
+`pipeline/`: import/preprocess/prepare/build_pdf/ocr/compare/orientation/
+dewarp/smart_dewarp/layout/calibration/geometry.
+`templates/`, `static/`: UI, offline Inter font + font license, app JS/CSS.
+`packaging/windows.iss`: per-user Inno Setup installer; `scripts/build_installer.py`:
+installer/portable ZIP/checksums; `scripts/bundle_inputs.py`: shared PyInstaller
+assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
+`docs/INSTALLER.md`: packaging/install details; `docs/HISTORY.md`: historical archive.
 
 ## Verification
 
-- **95/95 source tests passed** in the 2026-11-26 audit-fix run (**3 skipped**),
-  including 16 new regressions for manifest caching/locking, safe manifest
-  failures, backup validation, reference-safe cleanup, corrupt sidecars, output
-  containment, settings parsing and missing-original restore rejection. No image,
-  OCR, geometry or page-order algorithms were changed.
-- **100/100 source tests passed** on 2026-12-06 with both opt-in corpus and private
-  camera regressions enabled. The rebuilt single-file executable passed the packaged
-  two-page smoke test (2,759/2,819 characters, native window, originals unchanged).
-- **Real ownCloud book re-run (2026-12-06):** five spreads → ten pages, labels
-  10–19. A current comparison measured RapidOCR 4/13 vs Tesseract 13/13 of the
-  previously inspected prose terms; Auto selected Tesseract. At 150 dpi the revised
-  PDF rendered pixel-identically to the previous published PDF. A controlled page-18
-  case confirmed that the before-curl retry recovered all six supplied phrases the
-  stronger warp lost. Direct UVDoc/Flattener probes were rejected by the existing
-  geometry/OCR checks and remain disabled.
-- **0.2.1 single-file packaged regression passed:** native window, 2 pages,
-  5,578 extracted characters, originals unchanged, job `done`; result at
-  `C:\Users\panag\AppData\Local\Temp\opencode\scanner-release-39pmcycc\result.json`.
-- **0.2.1 installer validation passed** install, same-folder upgrade from 0.2.0,
-  native installed-app startup and uninstall, with seed database/original markers
-  retained and production shortcuts untouched; result at
-  `C:\Users\panag\AppData\Local\Temp\opencode\scanner-installer-39oevk1d\result.json`.
-- **79/79 source tests passed** with both private-camera and synthetic-corpus
-  regressions enabled (73.3 s). Syntax-critical Ruff checks also pass. The
-  one-folder packaged distribution passed a visible native-window and 2-page
-  RapidOCR fixture check with 5,578 extracted characters.
-- The single-file packaged release also passed native-window and full real-book
-  validation: **10 pages**, **29,218 extracted characters**, all supplied expected
-  phrases retained, and source hashes unchanged. Its results are in
-  `C:\Users\panag\AppData\Local\Temp\opencode\textbook-scanner-release-0.2.0\test-book-r2\result.json`.
-
-- Full source suite includes unit, UI/API, geometry/calibration, safety,
-  cancellation, directory-picker bridge, restore, synthetic OCR and two private
-  camera fixtures. Set both regression environment variables in README.
-- Real five-spread/white-sheet test ran in isolated state. Results:
-  `data/owncloud-improvements-2026-11-25-r2/result.json`.
-  Ten pages, white sheet excluded, left/right order retained, original hashes
-  unchanged, backup/restore verified, and omissions vetoed publication.
-- Source test processing: 122.901 s initially, 1.731 s cached, without resampling.
-  On 13 selected visible words, Tesseract retained 13, RapidOCR retained 7 at
-  400 dpi. These are targeted checks, **not whole-book accuracy percentages**.
-- UI keyboard checks verified flagged filtering, modal focus trapping and Escape
-  focus restoration. Directory-picker select/cancel and origin checks use a
-  mocked OS dialog boundary; the shipped native bridge must also be smoke-tested.
-- `scripts/packaged_regression.py` launches a copied exe in disposable state,
-  verifies a visible native window, public workflow, PDF counts/text/phrases,
-  and source hashes; it never launches against the real application database.
+- Full source suite with `TEXTBOOK_SCANNER_CORPUS=1`: **160 tests ran, 158 passed,
+  2 opt-in private-fixture tests skipped**; `ruff check src tests desktop.py`
+  and `node --check src/textbook_scanner/static/app.js` pass.
+- Local single-file payload built with PyInstaller (`dist\Textbook Scanner.exe`,
+  hash above); package regression passed native window, 2 pages, 2,777/2,876
+  extracted characters, originals untouched, job `done`.
+- Local installer `TextbookScanner-1.1.3-windows-x64-setup.exe` built with Inno
+  Setup 6.7.3 + verified Microsoft WebView2 bootstrapper. Isolated installer
+  test passed install, same-folder upgrade, native installed-app startup and
+  uninstall with seeded data/photo markers intact, license docs verified and
+  production shortcuts untouched.
 
 ## Important invariants
 
@@ -147,45 +115,44 @@ and verified; this source checkout was not silently upgraded.
 - Restore validates before registration and always creates a fresh project.
 - Legacy source imports lack camera archives/import snapshots. They remain
   usable, but need a one-time original re-import for full reconstruction.
+- Keep `AppId` `Panolix.TextbookScanner` and `AppUserModelID`
+  `Panolix.TextbookScanner` stable for clean upgrades; only display publisher is
+  `Panagiotis Smponias`. Uninstaller leaves `data/` and `projects/` untouched.
+- License/legal files (`LICENSE`, `NOTICE`, `COMMERCIAL.md`, `CLA.md`,
+  `THIRD_PARTY_LICENSES.md`, Inter font `LICENSE.txt`) must stay bundled in exe
+  resources, installer `{app}\docs\` and portable ZIP; versioned release notes
+  must remain untouched.
 
 ## Tools/builds
 
-Windows setup: `packaging/windows.iss`, built by `scripts/build_installer.py`
-using Inno Setup 6.7.3 and a Microsoft-signed WebView2 bootstrapper. Verified
-payload version/hash are in `packaging/release-manifest.json`. Portable ZIP and
-installer hashes are emitted to `dist/release/SHA256SUMS.txt`. Installer testing
-uses `scripts/test_installer.py` with an isolated AppId/data folder; it never
-replaces production shortcuts. See `docs/INSTALLER.md`.
-Tagged `v*.*.*` pushes trigger `.github/workflows/release.yml`, which builds,
-runs the silent installer smoke and publishes the release assets. The CI build
-uses `scripts/refresh_release_manifest.py` because its payload hash differs from
-the locally verified build; the release's own `SHA256SUMS.txt` is authoritative.
-Local 0.2.2 installer validation passed install, upgrade and uninstall with
-original/database markers retained; native installed-app startup was skipped
-locally (the payload itself passed the native-window packaged regression).
-0.2.2 setup SHA-256 is
-`02763f2b6b261158f232a61f9a8954034acb11d31ddf0e1741bf11648eb8fd10`;
-portable ZIP SHA-256 is
-`60e881936b49fef2d173986f26634c7629c8f2c45f736dcb13c191acdc4b6a71`.
-The tagged CI build republishes its own hashes in `SHA256SUMS.txt`.
+- Windows setup: `packaging/windows.iss`, built by `scripts/build_installer.py`
+  using Inno Setup 6.7.3 and a Microsoft-signed WebView2 bootstrapper.
+- Local release sequence:
+  `uv sync --locked` → `scripts\models.py --download` → tests →
+  `pyinstaller --noconfirm --clean TextbookScannerOneFile.spec` →
+  `scripts\refresh_release_manifest.py --exe 'dist\Textbook Scanner.exe'` →
+  `scripts\packaged_regression.py --exe 'dist\Textbook Scanner.exe'` →
+  `scripts\build_installer.py ...` → `scripts\test_installer.py --installer ...`.
+- Asset naming: `TextbookScanner-<version>-windows-x64-setup.exe` +
+  `TextbookScanner-<version>-Windows-x64.zip` (portable extra) +
+  `SHA256SUMS.txt`; release title `Textbook Scanner v<version>`.
+- Tagged `v*.*.*` pushes can run `.github/workflows/release.yml`; local builds
+  use the same scripts and are verified locally. CI refreshes the manifest hash
+  for its own payload; release `SHA256SUMS.txt` is authoritative.
+- Tool/runtime baseline: Python 3.14.10; uv/build backend 0.13.10; FastAPI
+  0.165.0; pypdf 7.1.1; OCRmyPDF 17.14.2; RapidOCR 3.10.0; OpenCV 5.1.0.95;
+  ONNX Runtime DirectML 1.24.4 (Windows; `onnxruntime` 1.32.0 for non-Windows
+  lock); Pillow 13.0.0; pywebview 6.2.1; PyInstaller 6.22.3; native Windows
+  Tesseract 5.5.3 (optional). Python 3.15 lacks the required ONNX Runtime
+  Windows wheel.
 
-Python 3.14.10; uv/build backend 0.13.10; FastAPI 0.165.0; pypdf 7.1.1.
-OCRmyPDF 17.14.2; RapidOCR 3.10.0; OpenCV 5.1.0.95; ONNX Runtime 1.32.0;
-Pillow 13.0.0; PyInstaller 6.22.3. Native Windows Tesseract remains 5.5.3.
-Python 3.15 lacks the required ONNX Runtime Windows wheel.
+## Remaining scope limits
 
-Previous deployed 0.1.1 exe, metadata/docs and read-only DB snapshot:
-`C:\Users\panag\AppData\Local\Temp\opencode\textbook-scanner-before-improvements-20261125`.
-The previous 0.2.0 canonical exe is at
-`C:\Users\panag\AppData\Local\Temp\opencode\textbook-scanner-before-0.2.1-20261126\Textbook Scanner-0.2.0.exe`.
-0.2.2 build/test outputs are in `dist\release` and the approved temp folders;
-the canonical exe must only be replaced after the release installer is
-installed and its packaged checks pass.
-
-Remaining scope limits: no guaranteed full OCR accuracy or reading order on
-complex layouts, no recovery of hidden/blurred text, no GPU model rewrite, and
-no automatic assumption that downscaled detection or more workers improve
-quality. Preprocessing remains deliberately bounded/serial; the large measured
-gain is validated reuse, not weakened geometry/readability checks.
-
-Earlier history is in `docs/HISTORY.md`, not this current-state summary.
+- No guaranteed full OCR accuracy or reading order on complex layouts; no
+  recovery of hidden, blurred or glare-obscured text.
+- No GPU model rewrite or automatic assumption that downscaled detection or more
+  workers improve quality; preprocessing remains deliberately bounded/serial.
+- Complex tables, captions, maps and historical fonts remain difficult; review
+  flagged pages and keep originals.
+- Keep school scans private and respect copyright/school rules; do not share
+  entire copyrighted textbooks.

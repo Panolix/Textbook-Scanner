@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "1.1.2"
+  #define AppVersion "1.1.3"
 #endif
 #ifndef AppExe
   #error Supply /DAppExe with the verified single-file release executable
@@ -17,9 +17,11 @@ AppId={code:GetAppId}
 UsePreviousLanguage=no
 AppName=Textbook Scanner
 AppVersion={#AppVersion}
-AppPublisher=Panolix
+AppPublisher=Panagiotis Smponias
 AppPublisherURL=https://github.com/Panolix/Textbook-Scanner
 AppSupportURL=https://github.com/Panolix/Textbook-Scanner/issues
+AppUpdatesURL=https://github.com/Panolix/Textbook-Scanner/releases
+AppCopyright=© 2025-2026 Panagiotis Smponias
 DefaultDirName={autopf}\Textbook Scanner
 DefaultGroupName=Textbook Scanner
 PrivilegesRequired=lowest
@@ -31,11 +33,16 @@ DisableProgramGroupPage=yes
 AllowNoIcons=yes
 WizardStyle=modern
 InfoBeforeFile=INSTALLATION.txt
+LicenseFile=..\LICENSE
 UninstallDisplayIcon={app}\Textbook Scanner.exe
 SetupIconFile=..\assets\TextbookScanner.ico
 OutputDir={#OutputDirectory}
-OutputBaseFilename=TextbookScanner-{#AppVersion}-Setup
+OutputBaseFilename=TextbookScanner-{#AppVersion}-windows-x64-setup
 VersionInfoVersion={#AppVersion}.0
+VersionInfoCompany=Panagiotis Smponias
+VersionInfoDescription=Textbook Scanner - camera pages to searchable PDF
+VersionInfoProductName=Textbook Scanner
+VersionInfoCopyright=© 2025-2026 Panagiotis Smponias
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
@@ -53,12 +60,19 @@ Name: "{app}\projects"; Flags: uninsneveruninstall
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Textbook Scanner.exe"; Flags: ignoreversion
 Source: "INSTALLATION.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\NOTICE"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\COMMERCIAL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\CLA.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\src\textbook_scanner\static\fonts\LICENSE.txt"; DestDir: "{app}\docs\fonts"; DestName: "Inter-LICENSE.txt"; Flags: ignoreversion
 Source: "..\docs\RELEASE_{#AppVersion}.md"; DestDir: "{app}\docs"; DestName: "RELEASE_NOTES.md"; Flags: ignoreversion
 Source: "{#Bootstrapper}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\Textbook Scanner"; Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; AppUserModelID: "Panolix.TextbookScanner"; Check: not IsTestMode
+Name: "{group}\Uninstall Textbook Scanner"; Filename: "{uninstallexe}"; WorkingDir: "{app}"; Check: not IsTestMode
 Name: "{autodesktop}\Textbook Scanner"; Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; AppUserModelID: "Panolix.TextbookScanner"; Tasks: desktopicon; Check: not IsTestMode
 
 [Run]

@@ -1,54 +1,108 @@
 # Textbook Scanner
 
-A local Windows desktop app: camera photos → corrected pages → one searchable
-PDF per book. **Choose any ordinary image folder on your Windows machine.**
-There is no ownCloud integration, cloud upload, library manager or subscription.
+[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)
 
-## Start
+A local-first Windows desktop app: camera photos → corrected pages → one
+searchable, bookmarked PDF per book. **Choose any ordinary image folder on your
+Windows machine.** There is no ownCloud integration, cloud upload, library
+manager or subscription.
 
-Download the **Windows installer** or **portable ZIP** from the
-[GitHub releases](https://github.com/Panolix/Textbook-Scanner/releases).
+## Installation
+
+Download the **Windows installer** (`TextbookScanner-<version>-windows-x64-setup.exe`)
+or **portable ZIP** from the [GitHub releases](https://github.com/Panolix/Textbook-Scanner/releases).
 The installer is per-user, supports a custom install folder, and preserves
 `data/` and `projects/` on upgrade and uninstall. If moving from the portable app,
 install into its existing folder or export/restore your book backups; choosing
 a new folder does not automatically migrate books from the old one. Tagged
-`v*.*.*` releases are built and published by `.github/workflows/release.yml`.
+`v*.*.*` releases can be built and published by `.github/workflows/release.yml`
+or locally with the release scripts.
+
+Windows installers are not code-signed with a paid certificate, so **Windows
+SmartScreen may show an “Unknown publisher” warning**. Download only from this
+repository’s GitHub Releases and verify the file’s SHA-256 against the release’s
+`SHA256SUMS.txt` before running it. See [installer details](docs/INSTALLER.md).
 
 If WebView2 is missing, the installer runs Microsoft's signed Evergreen
 bootstrapper (internet required for that prerequisite). Tesseract remains an
-optional separate installation. The installer is not code-signed; compare its
-SHA-256 with the release's `SHA256SUMS.txt`. See [installer details](docs/INSTALLER.md).
+optional separate installation; RapidOCR is bundled and works without it.
 
 Double-click **Textbook Scanner.exe** or its Desktop/Start Menu shortcut.
 The single-file release embeds Python, OpenCV, OCRmyPDF, RapidOCR and the pinned
-OCR/dewarp models. It opens a native dark WebView2 window, not a terminal or
-browser tab. Windows 10/11 with Microsoft Edge WebView2 is required.
+OCR/layout/dewarp models. It opens a native dark WebView2 window, not a terminal
+or browser tab. Windows 10/11 with Microsoft Edge WebView2 is required.
 
 Books live in `projects/`, and state/logs in `data/`, next to the exe. Keep the
 app in a writable folder. Only one app instance may use a data folder at a time.
 Closing during a job asks before safely cancelling; completed pages and the
-last successful PDF are retained.
+last successful PDF are retained. Books can be deleted from the Home list or
+the book setup panel; deletion never removes the original camera folder.
+
+## What's included
+
+- **Three-step workspace:** Home/Books list with page-1 cover thumbnails;
+  **1. Setup & options** for every book setting; **2. Process & Review pages**
+  with progress, activity log, flagged filter and page grid; **3. Ready output**
+  banner with the finished PDF, **Save PDF…**, **Open PDF**, backup and output
+  folder actions.
+- **Outputs:** book-titled searchable PDF (`<Book Title>.pdf`), plain-text
+  sidecar (`out/book.txt`), optional structured Markdown export
+  (`<Book Title>.md` with headings, paragraphs, captions, blockquotes and
+  reconstructed tables), and clickable PDF chapter bookmarks generated from
+  `PP-DocLayoutV4` headings. Optional printed-page numbering
+  (**Printed number on imported page 1**) sets PDF viewer page labels.
+- **Image cleanup and quality:** white-sheet light reference (global white
+  balance with safe fallback), **Lighting & gutter whitening** strength slider
+  (25–100%), **Reduce overhead glare**, auto white balance, smart page-edge crop,
+  automatic page-size proportion detection (A5/A4/A3/custom/auto), DPI choice,
+  optional deep neural UVDoc unwarp, and conservative curl correction with
+  before/after comparison.
+- **Orientation:** automatic orientation uses bundled RapidOCR neural models
+  with book-wide consensus for large imports; Tesseract OSD is the fallback.
+  Pages are flagged for manual review when orientation evidence is uncertain.
+- **OCR engines:** bundled Neural OCR (RapidOCR PP-OCRv6) and optional Classic
+  Tesseract 5, with German, English or German+English language data.
+- **Review and OCR benchmark:** side-by-side visual **Compare OCR** viewer with
+  smart sample pages, **Use flagged**, sample PDFs, per-engine word/character
+  counts, phrase recall and an explicit **Use Neural OCR/Tesseract** button.
+  Comparisons never replace the published book PDF.
+- **Output settings:** choose a **Finished PDF output folder** in Settings for
+  automatic export at the end of processing (with collision-safe filename
+  suffixing), or use native **Save PDF…** per book. The **System health & models**
+  panel reports bundled models, GPU provider and optional tools.
+- **Desktop polish:** bundled offline Inter typography, open-book app icon,
+  draggable crop/split overlays, hold-to-compare previews, safe single-instance
+  locking and a native dark WebView2 window.
 
 ## Scan a book
 
-1. Create a book. Use **Choose folder…** to select its camera-image folder,
-   or enter a path such as `D:\Scans\MyBook`. The picker works in the desktop
-   app; the browser/debug UI keeps the manual-path fallback.
-2. Set **Split double-page spreads** if each photo contains two facing pages.
-   Select the real page dimensions when known; **auto** estimates proportions
-   and uses 297 mm only as a scale reference, not a measurement of the book.
+1. On **Books**, use **New book**: click **Choose folder…** to select the
+   camera-image folder, or enter a path such as `D:\Scans\MyBook`, then click
+   **Continue to setup →**.
+2. In **1. Setup & options**, set the book title/author and options:
+   **Split double-page spreads**, OCR language/engine, page shape/DPI, and image
+   cleanup. **auto** page size estimates proportions and uses 297 mm only as a
+   scale reference, not a measurement of the book.
 3. Optionally upload a separate blank white-sheet photo as a **White-sheet
    light reference**. It is stored separately and excluded from the PDF,
    including an identical renamed file in the image folder.
-4. **Save & import images**, then **Process book**. Imports are staged before
-   switching the page list; a corrupt new photo cannot erase your previous book.
-5. Open **Review pages**. Use **Flagged**, arrow keys, **Next flagged**, zoom,
-   and the processed / rectified / camera / before-curl views.
-6. Approve images or save non-destructive rotation, crop and spread-split
-   overrides. Exclude unwanted pages explicitly, or move them earlier/later.
-   Run **Process book** again to apply edits. Unchanged pages are reused.
-7. Keep `out/book.pdf`. OCR is an invisible text layer; illustrations, colours,
-   maps and tables remain images. DocFetcher can index the output afterwards.
+4. Click **Save options only** to just save, **Import photos only** to import
+   without running the full pipeline, or **Start processing →** to save and run
+   import → preprocess → PDF → OCR. After pages exist, use **Reprocess changes**
+   or **Process book**. Imports are staged before switching the page list; a
+   corrupt new photo cannot erase your previous book.
+5. Review in **2. Process & Review pages**: use **Flagged (N)**, click a page
+   card, arrow keys, **Next flagged**, zoom, and the **Processed** /
+   **Rectified / before manual edits** / **Camera photo (upright)** /
+   **Before curl correction** previews.
+6. Approve images or save non-destructive rotation, crop, curl and spread-split
+   overrides. Exclude unwanted pages explicitly, or use **Move earlier** /
+   **Move later**. Run **Process book** again to apply edits. Unchanged pages are
+   reused.
+7. Keep the finished `<Book Title>.pdf`. OCR is an invisible text layer;
+   illustrations, colours, maps and tables remain images. DocFetcher can index
+   the output afterwards.
 
 ### Important safeguards
 
@@ -61,7 +115,7 @@ last successful PDF are retained.
 - Per-page cache identities include inputs, settings, software/model identities
   and manual edits. Valid completed pages survive cancellation and restarts.
 - Published PDFs are replaced only after page-count and text/phrase checks.
-  Previous PDFs are kept under `history/pdf/`.
+  Previous PDFs are kept under `history/pdf/` (newest five).
 - New imports archive **all original camera files**, not only RAW. The original
   white-sheet upload is also retained. Legacy imports need a one-time re-import
   to obtain original-camera archives; old derived pages remain usable.
@@ -70,6 +124,8 @@ last successful PDF are retained.
 - Unreferenced generation/work/thumbnail intermediates older than one hour are
   cleaned after a successful import or preprocessing run. Originals, published
   PDF history, backups and calibration originals are never removed this way.
+- Book deletion renames the workspace first so a locked/windows-held file aborts
+  cleanly without half-deleting originals or page artifacts.
 
 ## Review and OCR quality
 
@@ -77,20 +133,25 @@ last successful PDF are retained.
 flagged page, arrows navigate, and Escape closes the native focus-trapped review
 dialog. Crop percentages refer to the rectified source before manual rotation.
 A split override refers to the full upright camera frame and resets old crops
-on both halves. All edits leave the original capture unchanged.
+on both halves. All edits leave the original capture unchanged. Hold **C** (or
+use **Hold to compare original**) to compare against the before-curl/camera
+preview.
 
 For an OCR check, add known visible phrases in the page inspector, one per line.
 Missing expected phrases prevent replacing the last good PDF. **Compare OCR**
 runs RapidOCR and Tesseract on selected pages without replacing the book. Inspect
-both sample PDFs; phrase recall is meaningful only for the supplied phrases,
-and text length is **not an accuracy score**. Reading order still needs review.
+both sample PDFs and the side-by-side transcript viewer; phrase recall is
+meaningful only for the supplied phrases, and text length is **not** an accuracy
+score. Reading order still needs review.
 
-RapidOCR is bundled. Tesseract 5 is optional for OCR but currently required for
-automatic orientation; without it the app flags orientation for manual review
-instead of claiming it checked the photo. OCR languages: German, English, or
-both. Complex tables, captions, maps and historical fonts remain difficult.
-The Doctor caches installed tool versions for the current app process, so restart
-the app after installing or changing Tesseract.
+RapidOCR is bundled and handles OCR and automatic orientation by default.
+Tesseract 5 is optional for OCR and used as an orientation fallback when the
+bundled orientation models are unavailable; without either, the app flags
+orientation for manual review instead of claiming it checked the photo. OCR
+languages: German, English, or both. Complex tables, captions, maps and
+historical fonts remain difficult. The Doctor caches installed tool versions
+for the current app process, so restart the app after installing or changing
+Tesseract.
 
 ### White-sheet reference and capture
 
@@ -103,7 +164,7 @@ illumination and colour cast, not perspective or curl.
 Keep the camera steady, lighting even and page edges visible. A glass platen
 helps curl and glare. For the X-T5, consistent manual focus/WB, low ISO and a
 moderate focal length help more than aggressive software corrections. See the
-[historical capture notes](docs/PRE_0.2_README.md) for the detailed setup.
+[historical capture notes](docs/HISTORY.md#historical-capture-notes) for the detailed setup.
 
 Automatic curl correction remains conservative: anchored edges, regular mesh,
 straightness improvement, word retention and native-resolution checks. Uncertain
@@ -144,8 +205,9 @@ Use `TEXTBOOK_SCANNER_HOME` for isolated source state and
 
 Model URLs/revisions and SHA-256 checksums are in
 `src/textbook_scanner/models.json`. Downloads are verified and atomic. Both
-PyInstaller specs use the same verified asset collector, including the models
-and a generated release manifest. Do not update dependencies/models mid-book.
+PyInstaller specs use the same verified asset collector, including the models,
+license/notice docs and a generated release manifest. Do not update
+dependencies/models mid-book.
 
 ```powershell
 # Basic regressions
@@ -161,13 +223,18 @@ uv run --locked python scripts\photo_folder_regression.py --source 'D:\Scans\Tes
 
 # Build and verify the Windows release before replacing the working exe
 uv run --locked pyinstaller --noconfirm --clean TextbookScannerOneFile.spec
+uv run --locked python scripts\refresh_release_manifest.py --exe 'dist\Textbook Scanner.exe'
 uv run --locked python scripts\packaged_regression.py --exe 'dist\Textbook Scanner.exe'
 ```
 
 Installer and portable-asset builds use `scripts/build_installer.py`, Inno Setup
 6.7.3, the verified app checksum in `packaging/release-manifest.json`, and a
-Microsoft-signed WebView2 bootstrapper. See [docs/INSTALLER.md](docs/INSTALLER.md)
-for build and isolated install/upgrade/uninstall testing.
+Microsoft-signed WebView2 bootstrapper. The installer is built as
+`TextbookScanner-<version>-windows-x64-setup.exe`; the portable ZIP remains a
+Textbook Scanner-specific extra. License, notice and third-party files are
+bundled in the exe resources, installer `docs/` and portable ZIP. See
+[docs/INSTALLER.md](docs/INSTALLER.md) for build and isolated
+install/upgrade/uninstall testing.
 
 The GitHub workflow tests synthetic OCR, pipeline safety, UI/API and restore
 behavior without redistributing private textbook photos. `testdata/`, `data/`,
@@ -182,6 +249,31 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes and review follow-up: [docs/RELEASE_0.2.1.md](docs/RELEASE_0.2.1.md).
-Original assessment: [REVIEW.md](REVIEW.md). Earlier build history is preserved
-in [docs/HISTORY.md](docs/HISTORY.md).
+Release notes: [docs/RELEASE_1.1.3.md](docs/RELEASE_1.1.3.md).
+Earlier reviews, audits, research notes and build history are preserved in
+[docs/HISTORY.md](docs/HISTORY.md).
+
+## Third-party components
+
+Bundled fonts, OCR/layout/dewarp models and Python/engine dependencies remain
+under their upstream licenses and notices. See
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the component list and
+license links/details.
+
+## License
+
+Textbook Scanner is licensed under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+**License text:** [human-readable summary](https://creativecommons.org/licenses/by-nc-sa/4.0/) · [full legal code](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.en) · [SPDX entry](https://spdx.org/licenses/CC-BY-NC-SA-4.0.html) · [LICENSE](LICENSE)
+
+**Source-available, not open source.** You may use, fork, modify and share it
+for non-commercial purposes, provided you credit **Panagiotis Smponias**, link
+back to this repository, state what you changed, and license your version
+under the same terms.
+
+Copyright © 2025-2026 Panagiotis Smponias.
+
+**Commercial use requires a paid license** — see [COMMERCIAL.md](COMMERCIAL.md).
+Attribution, share-alike and trademark terms: [NOTICE](NOTICE).
+Contributions: [CLA.md](CLA.md).
