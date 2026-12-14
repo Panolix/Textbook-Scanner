@@ -63,6 +63,9 @@ licenses and notices.
 | pypdfium2 / PDFium | BSD-3-Clause / Apache-2.0 and dependency licenses | <https://github.com/pypdfium2-team/pypdfium2> |
 | pikepdf | MPL-2.0 | <https://github.com/pikepdf/pikepdf> |
 | pywebview | BSD-3-Clause | <https://github.com/r0x0r/pywebview> |
+| pyobjc (macOS, optional platform dependency) | MIT | <https://github.com/ronaldoussoren/pyobjc> |
+| QtPy (Linux native-window extra) | MIT | <https://github.com/spyder-ide/qtpy> |
+| PySide6 / Qt 6 / Qt WebEngine (Linux native-window extra) | LGPL-3.0 (or GPL-3.0 / commercial) | <https://doc.qt.io/qtforpython-6/> |
 | FastAPI | MIT | <https://fastapi.tiangolo.com/> |
 | Uvicorn | BSD-3-Clause | <https://www.uvicorn.org/> |
 | Jinja2 | BSD-3-Clause | <https://jinja.palletsprojects.com/> |
@@ -75,6 +78,17 @@ licenses and notices.
 All Python dependency versions are pinned in `uv.lock`; their license metadata
 and applicable license files are collected into the PyInstaller build where
 available.
+
+## Qt / PySide6 (Linux native window)
+
+The optional Linux `linux-native` extra and Linux native-window builds use
+PySide6, Qt 6 and Qt WebEngine under the GNU Lesser General Public License v3
+(LGPL-3.0; also available from The Qt Company under GPL-3.0 or commercial
+terms). See `packaging/qt-linux-notice.txt` for copyright/source references.
+A copy of the LGPL-3.0 text is in `packaging/licenses/LGPL-3.0.txt` and is
+bundled as `docs/licenses/LGPL-3.0.txt` in Linux builds. Qt libraries are
+bundled as replaceable shared libraries. Windows and macOS builds do not
+bundle PySide6/Qt; they use the system WebView2 / WKWebView frameworks.
 
 ## Microsoft WebView2
 

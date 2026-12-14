@@ -404,11 +404,27 @@ def _fit_curve(
 def _eval_curve(
     fit: tuple[np.ndarray, float, float, float], parameter: np.ndarray | float
 ) -> np.ndarray:
+    """Evaluate a fitted curve with linear (not quadratic) extrapolation.
+
+    Quadratic extrapolation beyond the observed edge rows/columns bends page
+    corners far outside the paper silhouette (a major source of cut-off or
+    distorted pages). Outside the fitted range, continue along the endpoint
+    tangent instead.
+    """
     coef, lo, hi, _ = fit
     parameter = np.asarray(parameter, np.float64)
     mid = (lo + hi) * 0.5
     half = max(1.0, (hi - lo) * 0.5)
-    return np.polyval(coef, (parameter - mid) / half)
+    t = (parameter - mid) / half
+    tc = np.clip(t, -1.0, 1.0)
+    values = np.polyval(coef, tc)
+    if len(coef) > 1:
+        derivative = np.polyder(coef)
+        slope_low = float(np.polyval(derivative, -1.0))
+        slope_high = float(np.polyval(derivative, 1.0))
+        values = np.where(t < -1.0, values + slope_low * (t + 1.0), values)
+        values = np.where(t > 1.0, values + slope_high * (t - 1.0), values)
+    return values
 
 
 def _boundary_intersection(
@@ -853,7 +869,385 @@ def _build_boundary(
     )
 
 
-def detect_spread_boundaries(image: np.ndarray) -> list[BoundaryCurves] | None:
+def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
+    """Locate outer page edges by scanning inward from the frame background.
+
+    The background colour is sampled from the frame strip on the same row or
+    column, so desk lighting gradients and wood-grain tone changes are followed.
+    Scanning stops at the first sustained non-background run (the book/page
+    silhouette), which is robust against dark photos and coloured sidebars
+    inside the page that otherwise capture mask-profile heuristics.
+    """
+    h, w = image.shape[:2]
+    lab = cv2.GaussianBlur(
+        cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+    )
+    margin_x = max(6, int(w * 0.02))
+    margin_y = max(6, int(h * 0.02))
+    threshold = 14.0
+
+    def scan_line(
+        profile: np.ndarray,
+        background: np.ndarray,
+        start: int,
+        end: int,
+        step: int,
+    ) -> int | None:
+        bg = np.median(background, axis=0)
+        distance = np.linalg.norm(profile - bg, axis=1)
+        length = len(profile)
+        for idx in range(start, end, step):
+            # Require a sustained non-background run at this position.
+            probe = [idx + k * step for k in range(4)]
+            if any(pos < 0 or pos >= length for pos in probe):
+                break
+            if any(distance[pos] <= threshold for pos in probe):
+                continue
+            # The edge must be followed by bright paper, not a dark clamp,
+            # cradle bar or book cover that merely differs from the frame.
+            if step > 0:
+                inward = profile[min(length, idx + 4) : min(length, idx + 18), 0]
+            else:
+                inward = profile[max(0, idx - 17) : max(0, idx - 3), 0]
+            if inward.size < 4 or float(np.median(inward)) < 150.0:
+                continue
+            edge = idx
+            lo = max(1, edge - 5)
+            hi = min(length - 1, edge + 6)
+            if hi - lo >= 2:
+                grad = np.linalg.norm(
+                    np.diff(profile[lo : hi + 1], axis=0), axis=1
+                )
+                edge = lo + int(np.argmax(grad)) + (1 if step > 0 else 0)
+            return int(edge)
+        return None
+
+    left: list[tuple[int, int]] = []
+    right: list[tuple[int, int]] = []
+    top: list[tuple[int, int]] = []
+    bottom: list[tuple[int, int]] = []
+    for y in range(int(h * 0.04), int(h * 0.96), 4):
+        row = lab[y]
+        xl = scan_line(row, row[:margin_x], margin_x, int(w * 0.30), 1)
+        xr = scan_line(
+            row, row[w - margin_x :], w - margin_x - 1, int(w * 0.70), -1
+        )
+        if xl is not None:
+            left.append((xl, y))
+        if xr is not None:
+            right.append((xr, y))
+    for x in range(int(w * 0.04), int(w * 0.96), 4):
+        column = lab[:, x]
+        yt = scan_line(column, column[:margin_y], margin_y, int(h * 0.30), 1)
+        yb = scan_line(
+            column, column[h - margin_y :], h - margin_y - 1, int(h * 0.70), -1
+        )
+        if yt is not None:
+            top.append((x, yt))
+        if yb is not None:
+            bottom.append((x, yb))
+    return {
+        "left": np.asarray(left, np.float64).reshape(-1, 2),
+        "right": np.asarray(right, np.float64).reshape(-1, 2),
+        "top": np.asarray(top, np.float64).reshape(-1, 2),
+        "bottom": np.asarray(bottom, np.float64).reshape(-1, 2),
+    }
+
+
+def _stabilize_fit(
+    fit: tuple[np.ndarray, float, float, float], limit: float
+) -> tuple[np.ndarray, float, float, float]:
+    """Replace over-bowed quadratic fits by their chord when they exceed sanity."""
+    coef, lo, hi, residual = fit
+    t = np.linspace(-1.0, 1.0, 25)
+    values = np.polyval(coef, t)
+    chord = values[0] + (values[-1] - values[0]) * (t + 1.0) * 0.5
+    if float(np.max(np.abs(values - chord))) > limit:
+        coef = np.array(
+            [(values[-1] - values[0]) * 0.5, (values[-1] + values[0]) * 0.5],
+            np.float64,
+        )
+    return (np.asarray(coef, np.float64), lo, hi, residual)
+
+
+def _ransac_poly_raw(
+    t: np.ndarray,
+    values: np.ndarray,
+    degree: int,
+    tolerance: float,
+    need: int,
+):
+    """RANSAC + IRLS polynomial fit on raw edge candidate points."""
+    rng = np.random.default_rng(20261214)
+    trials = 500 if degree == 2 else 260
+    best = None
+    for _ in range(trials):
+        idx = rng.choice(len(t), size=degree + 1, replace=False)
+        if np.ptp(t[idx]) < (0.6 if degree == 2 else 0.5):
+            continue
+        try:
+            coef = np.polyfit(t[idx], values[idx], degree)
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+        if not np.isfinite(coef).all():
+            continue
+        errors = np.abs(values - np.polyval(coef, t))
+        inliers = errors <= tolerance
+        count = int(inliers.sum())
+        if count < need:
+            continue
+        rms = float(np.sqrt(np.mean(errors[inliers] ** 2)))
+        score = (count, -rms)
+        if best is None or score > best[0]:
+            best = (score, coef, inliers)
+    if best is None:
+        return None
+    _, coef, inliers = best
+    for _ in range(4):
+        errors = np.abs(values - np.polyval(coef, t))
+        mad = float(np.median(errors[inliers])) if inliers.any() else 0.0
+        keep = errors <= max(tolerance, mad * 3.0 + 1.0)
+        if int(keep.sum()) < need:
+            break
+        inliers = keep
+        coef = np.polyfit(t[inliers], values[inliers], degree)
+    errors = np.abs(values - np.polyval(coef, t))
+    fixed = errors <= tolerance
+    if int(fixed.sum()) >= need:
+        rms = float(np.sqrt(np.mean(errors[fixed] ** 2)))
+        return coef, int(fixed.sum()), rms
+    rms = float(np.sqrt(np.mean(errors[inliers] ** 2)))
+    return coef, int(inliers.sum()), rms
+
+
+def _fit_candidate_curve(
+    parameter: np.ndarray,
+    values: np.ndarray,
+    curvature_limit: float,
+):
+    """Robust silhouette curve fit preferring simple shapes.
+
+    Raw candidate points can mix the book-cover edge and the paper edge when
+    thick page stacks catch light differently. Binned medians would blend the
+    two modes into a wildly curved boundary. RANSAC on raw points selects one
+    consistent edge; a quadratic is kept only when it adds inliers and stays
+    within a modest curvature budget, otherwise a straight line is used.
+    """
+    parameter = np.asarray(parameter, np.float64)
+    values = np.asarray(values, np.float64)
+    if len(parameter) < 12:
+        return None
+    order = np.argsort(parameter)
+    parameter, values = parameter[order], values[order]
+    lo, hi = float(parameter[0]), float(parameter[-1])
+    span = hi - lo
+    if span < 8:
+        return None
+    mid = (lo + hi) * 0.5
+    half = max(1.0, span * 0.5)
+    t = (parameter - mid) / half
+    tolerance = max(2.5, 0.0045 * span)
+    need = max(5, int(len(t) * 0.25))
+    linear = _ransac_poly_raw(t, values, 1, tolerance, max(4, need))
+    quadratic = _ransac_poly_raw(t, values, 2, tolerance, need)
+    chosen = linear
+    if quadratic is not None:
+        coef_q, count_q, _rms_q = quadratic
+        sample = np.linspace(-1.0, 1.0, 25)
+        vals = np.polyval(coef_q, sample)
+        chord = vals[0] + (vals[-1] - vals[0]) * (sample + 1.0) * 0.5
+        deviation = float(np.max(np.abs(vals - chord)))
+        if deviation <= curvature_limit and (
+            linear is None or count_q >= linear[1] + 2
+        ):
+            chosen = quadratic
+    if chosen is None:
+        return None
+    coef, _count, rms = chosen
+    return (np.asarray(coef, np.float64), lo, hi, rms)
+
+
+def _fit_four_sides(
+    small: np.ndarray,
+    mask: np.ndarray | None,
+    profiles: dict,
+    candidates: dict[str, np.ndarray],
+) -> tuple | None:
+    """Fit left/right/top/bottom boundary curves from silhouette scan + fallback."""
+    sh, sw = small.shape[:2]
+
+    def fit_points(points: np.ndarray, horizontal: bool, curvature_limit: float):
+        if points is None or len(points) < 12:
+            return None
+        if horizontal:
+            return _fit_candidate_curve(
+                points[:, 0], points[:, 1], curvature_limit
+            )
+        return _fit_candidate_curve(points[:, 1], points[:, 0], curvature_limit)
+
+    left_fit = fit_points(candidates.get("left"), False, sw * 0.012)
+    right_fit = fit_points(candidates.get("right"), False, sw * 0.012)
+    if left_fit is not None and right_fit is not None:
+        mid_y = sh * 0.5
+        lx = float(_eval_curve(left_fit, mid_y))
+        rx = float(_eval_curve(right_fit, mid_y))
+        span = rx - lx
+        if span > sw * 0.30:
+            for key in ("top", "bottom"):
+                pts = candidates.get(key)
+                if pts is not None and len(pts):
+                    keep = (pts[:, 0] > lx + span * 0.03) & (
+                        pts[:, 0] < rx - span * 0.03
+                    )
+                    candidates[key] = pts[keep]
+    top_fit = fit_points(candidates.get("top"), True, sh * 0.035)
+    bottom_fit = fit_points(candidates.get("bottom"), True, sh * 0.035)
+
+    if profiles and any(
+        fit is None for fit in (left_fit, right_fit, top_fit, bottom_fit)
+    ):
+        cols, rows = profiles["cols"], profiles["rows"]
+        trim_x = max(1, int(profiles["w"] * 0.01))
+        trim_y = max(1, int(profiles["h"] * 0.01))
+        cols_t = cols[(cols >= trim_x) & (cols <= profiles["w"] - 1 - trim_x)]
+        rows_t = rows[(rows >= trim_y) & (rows <= profiles["h"] - 1 - trim_y)]
+        if len(cols_t) >= 12 and len(rows_t) >= 12:
+            xs = cols_t.astype(np.float64) + profiles["x"]
+            ys = rows_t.astype(np.float64) + profiles["y"]
+            if left_fit is None:
+                left_fit = _fit_curve(ys, profiles["left"][rows_t], degree=2)
+            if right_fit is None:
+                right_fit = _fit_curve(ys, profiles["right"][rows_t], degree=2)
+            if top_fit is None:
+                top_fit = _fit_curve(xs, profiles["top"][cols_t], degree=2)
+            if bottom_fit is None:
+                bottom_fit = _fit_curve(xs, profiles["bottom"][cols_t], degree=2)
+    if any(fit is None for fit in (left_fit, right_fit, top_fit, bottom_fit)):
+        return None
+    return (
+        _stabilize_fit(left_fit, sw * 0.015),
+        _stabilize_fit(right_fit, sw * 0.015),
+        _stabilize_fit(top_fit, sh * 0.04),
+        _stabilize_fit(bottom_fit, sh * 0.04),
+    )
+
+
+def _fit_gutter_line(
+    small: np.ndarray,
+    prior: float,
+    left_fit,
+    right_fit,
+    y_top: float,
+    y_bottom: float,
+):
+    """Find the full-height binding crease as a smooth line-integral optimum.
+
+    A narrow dark-valley response is evaluated along candidate lines spanning
+    the page height. Requiring a high lower percentile plus header/footer
+    support favours the continuous physical crease over dark photos, colour
+    boxes or text columns that only cover part of the page height.
+    """
+    h, w = small.shape[:2]
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lightness = cv2.GaussianBlur(lab[..., 0], (0, 0), sigmaX=1.0, sigmaY=1.5)
+    valley = np.zeros_like(lightness)
+    for delta in (4, 8, 14):
+        shifted = 0.5 * (
+            np.roll(lightness, delta, axis=1) + np.roll(lightness, -delta, axis=1)
+        )
+        valley = np.maximum(valley, shifted - lightness)
+    valley[:, :20] = 0.0
+    valley[:, -20:] = 0.0
+    response = np.clip(valley, 0.0, 35.0)
+
+    height = y_bottom - y_top
+    if height < h * 0.30:
+        return None
+    ys = np.arange(
+        int(round(y_top + height * 0.04)),
+        int(round(y_bottom - height * 0.04)) + 1,
+        2,
+    )
+    if len(ys) < 40:
+        return None
+    y_mid = (y_top + y_bottom) * 0.5
+    left_at = _eval_curve(left_fit, ys)
+    right_at = _eval_curve(right_fit, ys)
+    book_width = float(np.median(right_at - left_at))
+    if book_width < w * 0.35:
+        return None
+    lo = np.maximum(left_at + 0.25 * book_width, 0.0)
+    hi = np.minimum(right_at - 0.25 * book_width, w - 1.0)
+    valid_rows = (hi - lo) > 20.0
+    if int(valid_rows.sum()) < len(ys) * 0.6:
+        return None
+    ys = ys[valid_rows]
+    response_at_rows = response[ys]
+    lo = lo[valid_rows]
+    hi = hi[valid_rows]
+    margin_n = max(4, int(len(ys) * 0.10))
+    margin_mask = np.zeros(len(ys), dtype=bool)
+    margin_mask[:margin_n] = True
+    margin_mask[-margin_n:] = True
+
+    slopes = np.linspace(-0.08, 0.08, 33)
+    columns = np.arange(len(ys))[None, :]
+
+    def search(radius: float):
+        mids = np.arange(
+            max(0.0, prior - radius), min(w - 1.0, prior + radius) + 1.0, 1.0
+        )
+        if len(mids) < 2:
+            return None
+        best_score = -1e9
+        best = None
+        for slope in slopes:
+            xmat = np.rint(
+                mids[:, None] + slope * (ys[None, :] - y_mid)
+            ).astype(np.int32)
+            inside = (xmat >= lo[None, :]) & (xmat <= hi[None, :])
+            values = response_at_rows[columns, np.clip(xmat, 0, w - 1)] * inside
+            p20 = np.percentile(values, 20, axis=1)
+            mean = values.mean(axis=1)
+            band = (
+                values[:, margin_mask].mean(axis=1) if margin_mask.any() else mean
+            )
+            score = p20 * 2.0 + mean * 0.8 + band * 1.0
+            idx = int(np.argmax(score))
+            if float(score[idx]) > best_score:
+                best_score = float(score[idx])
+                best = (
+                    float(slope),
+                    float(mids[idx]),
+                    float(p20[idx]),
+                    float(mean[idx]),
+                    float(band[idx]),
+                )
+        return (best_score, best) if best is not None else None
+
+    global_result = search(max(24.0, book_width * 0.09))
+    if global_result is None:
+        return None
+    # A dark edge of a spiral pad, sticky note or content block lying on one
+    # page can produce a stronger valley than the true binding crease. Prefer
+    # the best crease near the silhouette midpoint when it has substantial
+    # evidence (>=45% of the global optimum); otherwise keep a genuinely
+    # off-centre binding (e.g. thick page stacks near the end of a book).
+    near_result = search(max(8.0, book_width * 0.015))
+    chosen = global_result
+    if near_result is not None and near_result[0] >= global_result[0] * 0.45:
+        chosen = near_result
+    best_score, best = chosen
+    slope, x_mid, p20, mean, band = best
+    if not ((p20 >= 1.5 and mean >= 2.5) or (mean >= 3.0 and band >= 6.0)):
+        return None
+    lo_y, hi_y = float(y_top), float(y_bottom)
+    half = max(1.0, (hi_y - lo_y) * 0.5)
+    fit = (np.array([slope * half, x_mid], np.float64), lo_y, hi_y, 0.0)
+    return fit, best_score
+
+
+def _detect_spread_boundaries_legacy(image: np.ndarray) -> list[BoundaryCurves] | None:
     """Detect curved [left, right] page boundaries of an open spread."""
     small, scale = _scaled(image, 1200)
     mask = segment_page_mask(small, min_area_ratio=0.06)
@@ -1052,49 +1446,294 @@ def detect_spread_boundaries(image: np.ndarray) -> list[BoundaryCurves] | None:
     return [left_page.scaled(inv), right_page.scaled(inv)]
 
 
-def detect_single_boundary(image: np.ndarray) -> BoundaryCurves | None:
-    """Detect a single page's curved boundary; returns None when unsure."""
+def _detect_spread_boundaries_scan(image: np.ndarray) -> list[BoundaryCurves] | None:
+    """Detect curved [left, right] page boundaries of an open spread."""
     small, scale = _scaled(image, 1200)
-    mask = segment_page_mask(small, min_area_ratio=0.15)
-    if mask is None:
-        return None
-    profiles = _profiles(mask)
-    if not profiles:
-        return None
-    ex, ey = _edge_maps(small)
-    profiles = _refine_profiles_outward(small, profiles, ex, ey)
     sh, sw = small.shape[:2]
-    # Reject a full-width open spread; the single-page path expects one page.
-    if profiles["w"] > sw * 0.92 and profiles["h"] < profiles["w"] * 0.95:
+    mask = segment_page_mask(small, min_area_ratio=0.06)
+    profiles = _profiles(mask) if mask is not None else {}
+    candidates = _scan_silhouette_candidates(small)
+    fits = _fit_four_sides(small, mask, profiles, candidates)
+    if fits is None:
         return None
-    cols, rows = profiles["cols"], profiles["rows"]
-    trim_x = max(1, int(profiles["w"] * 0.01))
-    trim_y = max(1, int(profiles["h"] * 0.01))
-    cols = cols[(cols >= trim_x) & (cols <= profiles["w"] - 1 - trim_x)]
-    rows = rows[(rows >= trim_y) & (rows <= profiles["h"] - 1 - trim_y)]
-    if len(cols) < 40 or len(rows) < 40:
-        return None
-    xs = cols.astype(np.float64) + profiles["x"]
-    ys = rows.astype(np.float64) + profiles["y"]
-    top_fit = _fit_curve(xs, profiles["top"][cols], degree=2)
-    bottom_fit = _fit_curve(xs, profiles["bottom"][cols], degree=2)
-    left_fit = _fit_curve(ys, profiles["left"][rows], degree=2)
-    right_fit = _fit_curve(ys, profiles["right"][rows], degree=2)
-    if any(fit is None for fit in (top_fit, bottom_fit, left_fit, right_fit)):
-        return None
-    for fit, tolerance in (
-        (top_fit, profiles["h"] * 0.05),
-        (bottom_fit, profiles["h"] * 0.05),
-        (left_fit, profiles["w"] * 0.05),
-        (right_fit, profiles["w"] * 0.05),
+    left_fit, right_fit, top_fit, bottom_fit = fits
+    for fit, tolerance, label in (
+        (top_fit, sh * 0.05, "top"),
+        (bottom_fit, sh * 0.05, "bottom"),
+        (left_fit, sw * 0.05, "left"),
+        (right_fit, sw * 0.05, "right"),
     ):
         if fit[3] > tolerance:
             return None
-    mid_x = profiles["x"] + profiles["w"] * 0.5
+        del label
+
+    mid_y = sh * 0.5
+    book_left = float(_eval_curve(left_fit, mid_y))
+    book_right = float(_eval_curve(right_fit, mid_y))
+    book_width = book_right - book_left
+    if book_width < sw * 0.35:
+        return None
+    # Reject single centered covers (the spread path should not split them).
+    if (
+        book_width / max(1.0, sh) < 0.95
+        and book_left > sw * 0.05
+        and book_right < sw * 0.95
+    ):
+        return None
+    centre_prior = 0.5 * (book_left + book_right)
+    y_top_prior = float(_eval_curve(top_fit, centre_prior))
+    y_bottom_prior = float(_eval_curve(bottom_fit, centre_prior))
+    if y_bottom_prior - y_top_prior < sh * 0.35:
+        return None
+
+    spine_fit = None
+    gutter = _fit_gutter_line(
+        small, centre_prior, left_fit, right_fit, y_top_prior, y_bottom_prior
+    )
+    if gutter is not None:
+        spine_fit = gutter[0]
+    if spine_fit is None and profiles:
+        edge_fold = _edge_fold_fit(profiles, centre_prior)
+        if edge_fold is not None:
+            spine_fit = edge_fold[0]
+        else:
+            spine = _spine_sample_curve(
+                small,
+                mask,
+                profiles,
+                left_fit,
+                right_fit,
+                top_fit,
+                bottom_fit,
+                centre_prior,
+            )
+            if spine is not None:
+                spine_fit = spine[0]
+    if spine_fit is None:
+        spine_fit = (
+            np.array([centre_prior], np.float64),
+            y_top_prior,
+            y_bottom_prior,
+            0.0,
+        )
+
+    # Sample spine over the page height, then clamp inside the outer curves.
+    gutter_y = np.linspace(y_top_prior, y_bottom_prior, 45)
+    gutter_x = _eval_curve(spine_fit, gutter_y)
+    left_at_y = _eval_curve(left_fit, gutter_y)
+    right_at_y = _eval_curve(right_fit, gutter_y)
+    gutter_x = np.clip(
+        gutter_x,
+        left_at_y + book_width * 0.25,
+        right_at_y - book_width * 0.25,
+    )
+    y_lo, y_hi = float(gutter_y[0]), float(gutter_y[-1])
+    mid, half = (y_lo + y_hi) * 0.5, max(1.0, (y_hi - y_lo) * 0.5)
+    tn = (gutter_y - mid) / half
+    gutter_fit = (np.polyfit(tn, gutter_x, 2), y_lo, y_hi, 0.0)
+
+    layout = profiles if profiles else {"w": sw, "h": sh}
+    left_hint_top = float(
+        _eval_curve(left_fit, y_top_prior)
+        + (_eval_curve(gutter_fit, y_top_prior) - _eval_curve(left_fit, y_top_prior))
+        * 0.5
+    )
+    left_hint_bottom = float(
+        _eval_curve(left_fit, y_bottom_prior)
+        + (
+            _eval_curve(gutter_fit, y_bottom_prior)
+            - _eval_curve(left_fit, y_bottom_prior)
+        )
+        * 0.5
+    )
+    right_hint_top = float(
+        _eval_curve(gutter_fit, y_top_prior)
+        + (_eval_curve(right_fit, y_top_prior) - _eval_curve(gutter_fit, y_top_prior))
+        * 0.5
+    )
+    right_hint_bottom = float(
+        _eval_curve(gutter_fit, y_bottom_prior)
+        + (
+            _eval_curve(right_fit, y_bottom_prior)
+            - _eval_curve(gutter_fit, y_bottom_prior)
+        )
+        * 0.5
+    )
+    left_page = _build_boundary(
+        layout,
+        top_fit,
+        bottom_fit,
+        left_fit,
+        gutter_fit,
+        left_hint_top,
+        left_hint_bottom,
+        small.shape,
+    )
+    right_page = _build_boundary(
+        layout,
+        top_fit,
+        bottom_fit,
+        gutter_fit,
+        right_fit,
+        right_hint_top,
+        right_hint_bottom,
+        small.shape,
+    )
+    if left_page is None or right_page is None:
+        return None
+    # Validate page-shape sanity and reject wildly asymmetric splits.
+    left_q, right_q = left_page.quad, right_page.quad
+    if not all(
+        q[:, 0].min() >= -sw * 0.04
+        and q[:, 0].max() <= sw * 1.04
+        and q[:, 1].min() >= -sh * 0.04
+        and q[:, 1].max() <= sh * 1.04
+        for q in (left_q, right_q)
+    ):
+        return None
+    lw = (
+        float(
+            np.linalg.norm(left_q[1] - left_q[0])
+            + np.linalg.norm(left_q[2] - left_q[3])
+        )
+        * 0.5
+    )
+    rw = (
+        float(
+            np.linalg.norm(right_q[1] - right_q[0])
+            + np.linalg.norm(right_q[2] - right_q[3])
+        )
+        * 0.5
+    )
+    lh = (
+        float(
+            np.linalg.norm(left_q[3] - left_q[0])
+            + np.linalg.norm(left_q[2] - left_q[1])
+        )
+        * 0.5
+    )
+    rh = (
+        float(
+            np.linalg.norm(right_q[3] - right_q[0])
+            + np.linalg.norm(right_q[2] - right_q[1])
+        )
+        * 0.5
+    )
+    if min(lw, rw) < sw * 0.22 or min(lh, rh) < sh * 0.35:
+        return None
+    if min(lw, rw) / max(lw, rw) < 0.72 or min(lh, rh) / max(lh, rh) < 0.80:
+        return None
+    if not (0.65 <= lh / max(lw, 1.0) <= 2.35 and 0.65 <= rh / max(rw, 1.0) <= 2.35):
+        return None
+    if (
+        abs(float(left_q[1, 0] - right_q[0, 0])) > sw * 0.05
+        or abs(float(left_q[2, 0] - right_q[3, 0])) > sw * 0.05
+    ):
+        return None
+    inv = 1.0 / scale
+    return [left_page.scaled(inv), right_page.scaled(inv)]
+
+
+def _spread_geometry_sane(boundaries: list[BoundaryCurves]) -> bool:
+    """Reject scan results whose page shapes are geometrically inconsistent."""
+    if len(boundaries) != 2:
+        return False
+    left_q, right_q = boundaries[0].quad, boundaries[1].quad
+    if not (np.isfinite(left_q).all() and np.isfinite(right_q).all()):
+        return False
+    lh = 0.5 * (
+        np.linalg.norm(left_q[2] - left_q[1]) + np.linalg.norm(left_q[3] - left_q[0])
+    )
+    rh = 0.5 * (
+        np.linalg.norm(right_q[2] - right_q[1]) + np.linalg.norm(right_q[3] - right_q[0])
+    )
+    if min(lh, rh) / max(lh, rh, 1.0) < 0.90:
+        return False
+    l_left = np.linalg.norm(left_q[3] - left_q[0])
+    l_right = np.linalg.norm(left_q[2] - left_q[1])
+    r_left = np.linalg.norm(right_q[3] - right_q[0])
+    r_right = np.linalg.norm(right_q[2] - right_q[1])
+    if min(l_left, l_right) / max(l_left, l_right, 1.0) < 0.88:
+        return False
+    if min(r_left, r_right) / max(r_left, r_right, 1.0) < 0.88:
+        return False
+    lw = 0.5 * (
+        np.linalg.norm(left_q[1] - left_q[0]) + np.linalg.norm(left_q[2] - left_q[3])
+    )
+    rw = 0.5 * (
+        np.linalg.norm(right_q[1] - right_q[0]) + np.linalg.norm(right_q[2] - right_q[3])
+    )
+    if min(lw, rw) / max(lw, rw, 1.0) < 0.70:
+        return False
+
+    def horizontal_slope(a: np.ndarray, b: np.ndarray) -> float:
+        dx = float(b[0] - a[0])
+        if abs(dx) < 1e-6:
+            return 99.0
+        return float(b[1] - a[1]) / dx
+
+    top_left = horizontal_slope(left_q[0], left_q[1])
+    bottom_left = horizontal_slope(left_q[3], left_q[2])
+    top_right = horizontal_slope(right_q[0], right_q[1])
+    bottom_right = horizontal_slope(right_q[3], right_q[2])
+    if (
+        max(
+            abs(top_left - bottom_left),
+            abs(top_right - bottom_right),
+        )
+        > 0.12
+    ):
+        return False
+    return True
+
+
+def detect_spread_boundaries(image: np.ndarray) -> list[BoundaryCurves] | None:
+    """Detect spread boundaries, falling back to the mask-based fit when needed."""
+    boundaries = _detect_spread_boundaries_scan(image)
+    if boundaries is not None and not _spread_geometry_sane(boundaries):
+        boundaries = None
+    if boundaries is not None:
+        return boundaries
+    return _detect_spread_boundaries_legacy(image)
+
+
+def detect_single_boundary(image: np.ndarray) -> BoundaryCurves | None:
+    """Detect a single page's curved boundary; returns None when unsure."""
+    small, scale = _scaled(image, 1200)
+    sh, sw = small.shape[:2]
+    mask = segment_page_mask(small, min_area_ratio=0.15)
+    profiles = _profiles(mask) if mask is not None else {}
+    candidates = _scan_silhouette_candidates(small)
+    fits = _fit_four_sides(small, mask, profiles, candidates)
+    if fits is None:
+        return None
+    left_fit, right_fit, top_fit, bottom_fit = fits
+    for fit, tolerance in (
+        (top_fit, sh * 0.05),
+        (bottom_fit, sh * 0.05),
+        (left_fit, sw * 0.05),
+        (right_fit, sw * 0.05),
+    ):
+        if fit[3] > tolerance:
+            return None
+    mid_y = sh * 0.5
+    left_mid = float(_eval_curve(left_fit, mid_y))
+    right_mid = float(_eval_curve(right_fit, mid_y))
+    mid_x = 0.5 * (left_mid + right_mid)
+    top_mid = float(_eval_curve(top_fit, mid_x))
+    bottom_mid = float(_eval_curve(bottom_fit, mid_x))
+    width_mid = right_mid - left_mid
+    height_mid = bottom_mid - top_mid
+    if width_mid < sw * 0.15 or height_mid < sh * 0.25:
+        return None
+    # Reject a full-width open spread; the single-page path expects one page.
+    if width_mid > sw * 0.92 and height_mid < width_mid * 0.95:
+        return None
     y_mid = float(_eval_curve(top_fit, mid_x) + _eval_curve(bottom_fit, mid_x)) * 0.5
     x_mid = float(_eval_curve(left_fit, y_mid) + _eval_curve(right_fit, y_mid)) * 0.5
+    layout = profiles if profiles else {"w": sw, "h": sh}
     boundary = _build_boundary(
-        profiles, top_fit, bottom_fit, left_fit, right_fit, x_mid, x_mid, small.shape
+        layout, top_fit, bottom_fit, left_fit, right_fit, x_mid, x_mid, small.shape
     )
     if boundary is None:
         return None

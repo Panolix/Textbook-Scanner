@@ -1,0 +1,30 @@
+Qt / PySide6 notice (Linux native-window builds)
+================================================
+
+The Linux source environment (optional `linux-native` extra) and the bundled
+Linux release use PySide6, Qt 6 and Qt WebEngine to display the local Textbook
+Scanner interface in a native desktop window.
+
+- PySide6 (Qt for Python): Copyright (C) The Qt Company Ltd.
+  License: GNU Lesser General Public License v3 (LGPL-3.0), also available under
+  GPL-3.0 or a commercial Qt license.
+  Source: https://code.qt.io/cgit/pyside/pyside-setup.git/
+- Qt 6 and Qt WebEngine: Copyright (C) The Qt Company Ltd. and contributors.
+  License: GNU Lesser General Public License v3 (LGPL-3.0), also available under
+  GPL-3.0 or a commercial Qt license.
+  Source: https://code.qt.io/cgit/qt/ and https://download.qt.io/official_releases/qt/
+- QtPy: Copyright (C) Spyder Project Contributors. MIT License.
+  Source: https://github.com/spyder-ide/qtpy
+
+A copy of the LGPL-3.0 license text is included in `docs/licenses/LGPL-3.0.txt`
+in packaged builds and in `packaging/licenses/LGPL-3.0.txt` in the source tree.
+
+The Qt/PySide6 shared libraries are bundled as separate, replaceable shared
+objects (DLL/so/dylib) inside the application folder so that a user may replace
+or relink them with a modified, interface-compatible version, as permitted by
+the LGPL. The application's own source is available in this repository under
+CC BY-NC-SA 4.0; the Qt/PySide6 components remain under their own licenses.
+
+Windows builds use Microsoft Edge WebView2 (system runtime), and macOS builds
+use the system WKWebView/PyObjC frameworks; those platform webviews are not
+bundled by this project.

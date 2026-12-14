@@ -317,7 +317,8 @@ class ReleaseConsistencyTests(unittest.TestCase):
         )["project"]
         self.assertEqual(project["license"], "CC-BY-NC-SA-4.0")
         self.assertEqual(project["authors"][0]["name"], "Panagiotis Smponias")
-        self.assertIn("Local-first Windows desktop app", project["description"])
+        self.assertIn("Local-first desktop app", project["description"])
+        self.assertIn("macOS", project["description"])
         self.assertIn("Repository", project["urls"])
 
     def test_installer_and_release_scripts_use_canonical_names_and_licenses(self):

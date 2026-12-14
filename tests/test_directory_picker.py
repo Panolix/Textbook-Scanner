@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,5 +42,10 @@ class DirectoryPickerTests(unittest.TestCase):
             api = DesktopAPI("http://127.0.0.1:8141", window)
             with patch.object(settings, "PROJECTS_DIR", projects):
                 self.assertFalse(api.open_folder(str(outside)))
-                with patch("textbook_scanner.desktop_bridge.os.startfile", create=True):
+                with (
+                    patch("textbook_scanner.desktop_bridge.os.startfile", create=True),
+                    patch("textbook_scanner.desktop_bridge.subprocess.Popen") as popen,
+                ):
                     self.assertTrue(api.open_folder(str(out)))
+                    if sys.platform != "win32":
+                        popen.assert_called_once()

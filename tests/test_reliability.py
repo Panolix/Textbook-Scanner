@@ -404,6 +404,33 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(len(db.list_projects()), 1)
 
+    def test_new_book_defaults_use_spread_and_cleanup_settings(self):
+        response = self.client.post(
+            "/projects",
+            data={
+                "title": "Default options book",
+                "source_dir": str(self.camera),
+                "page_size": "auto",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        new_id = int(response.headers["location"].split("?")[0].split("/")[-1])
+        project = db.get_project(new_id)
+        self.assertEqual(project["split_spreads"], 1)
+        self.assertEqual(project["page_size"], "auto")
+        self.assertEqual(project["dpi"], 300)
+        self.assertEqual(project["ocr_engine"], "auto")
+        self.assertEqual(project["auto_rotate"], 1)
+        self.assertEqual(project["smart_crop"], 1)
+        self.assertEqual(project["smart_dewarp"], 1)
+        self.assertEqual(project["level_lighting"], 1)
+        self.assertEqual(project["lighting_strength"], 75)
+        # Deep neural unwarp stays opt-in; guarded fallback is automatic.
+        self.assertEqual(project["dewarp"], 0)
+        self.assertEqual(project["auto_wb"], 0)
+        self.assertEqual(project["glare_reduction"], 0)
+
     def test_create_project_route_sets_split_spreads_and_ocr_language(self):
         response = self.client.post(
             "/projects",

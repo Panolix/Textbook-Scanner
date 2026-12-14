@@ -1,22 +1,116 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current release: **1.2.0**.
+Updated 2026-12-14. Current release: **1.3.0**.
 
-Current locally built payload: `dist\Textbook Scanner.exe`, **429,176,033 bytes**,
-SHA-256
-`51f272fd9ce17e0cabbdd71da7341d1c84fbcc759e7e5a59e2893d1f2a81d903`.
-Installer: `TextbookScanner-1.2.0-windows-x64-setup.exe`, SHA-256
-`be2c2d1c5e8aa8d15d4de31706cfe070b32bfb84b521117af3740328a7f7e15e`.
-Portable ZIP (Textbook Scanner-specific extra): `TextbookScanner-1.2.0-Windows-x64.zip`,
-SHA-256 `16c408bf034f40a5c30e1382fb28e84a5bc090d091927ebdb6829fa7de69f397`.
-Verified payload/version hashes are in `packaging/release-manifest.json`.
+Release 1.3.0 Windows assets are built and published by the tag-triggered
+`.github/workflows/release.yml` workflow (`Release Windows installer`):
+`TextbookScanner-1.3.0-windows-x64-setup.exe`,
+`TextbookScanner-1.3.0-Windows-x64.zip` and `SHA256SUMS.txt`. The workflow
+refreshes `packaging/release-manifest.json` in CI with the freshly built
+single-file payload hash before building the installer; use the attached
+`SHA256SUMS.txt` as the authoritative asset checksums.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
 
+## Release 1.3.0 (macOS/Linux native + Apple Silicon CoreML + boundary/warp fixes)
+
+Status: included in release 1.3.0. Implemented and tested at source level on
+Windows (201 tests pass including opt-in camera-fixture regression; Windows
+native and browser-mode desktop smokes pass). A `unix` CI matrix
+(`ubuntu-latest`, `macos-15` Apple Silicon with CoreML provider check)
+validates the macOS/Linux source paths; macOS/Linux PyInstaller packages are
+built on their target OS via the platform scripts (not by the Windows release
+workflow).
+
+- `pipeline/page_boundary.py` (post-1.2.0 cropping/warp fixes from real-book
+  testing): outer page edges now come from scanning inward from each frame
+  border against local background colour with a sustained non-background run
+  and a bright-paper inward check (preserves warm/cream page margins, ignores
+  dark clamps/cradles/cover bars). Raw candidate points use RANSAC with
+  linear-vs-quadratic selection and tight curvature limits
+  (`_fit_candidate_curve`, left/right ≤1.2% width, top/bottom ≤3.5% height);
+  `_eval_curve` linearly extrapolates beyond fitted ranges (no corner blow-up).
+  Binding crease uses a two-stage line-integral dark-valley search across full
+  page height: global vs near-silhouette-midpoint candidates, preferring the
+  near candidate when it reaches ≥45% of global evidence (rejects spiral note
+  block / coloured content panel edges as false spine; still supports genuine
+  off-centre gutters). Scan geometry failing shape sanity (page height ratios,
+  edge slope consistency ≤0.12) falls back to the legacy mask-based curved
+  detector, preserving dark-cradle fixture workflows.
+  - Geometry audit of a 131-photo real textbook project: 129/129 spread photos
+    detected (cover/back-cover are single pages); no width/trapezoid anomalies.
+  - 12-page end-to-end reprocess of the reported problem spreads gave clean
+    full-page crops, balanced page aspects and no wild warps; spiral summary
+    pages recover their left margins.
+- New-book defaults (`routes/projects.py`): creating a book now defaults
+  `split_spreads=1` (setup form can still disable it), alongside existing
+  defaults page_size auto (route), 300 DPI, OCR engine auto, auto-rotate,
+  smart crop, smart dewarp, lighting leveling 75%, guarded auto neural
+  fallback; `dewarp=0` (deep neural unwarp stays opt-in), `auto_wb=0`,
+  `glare_reduction=0`, `export_markdown=0`. Existing projects keep their saved
+  options. Tested in `test_reliability.py`.
+
+- `gpu.py`: ONNX provider order is now CUDA → DirectML → **CoreML** → CPU.
+  CoreML (official macOS `onnxruntime` wheel) uses `MLProgram`, `MLComputeUnits`
+  (`ALL` default, env `TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS`), flexible shapes,
+  `FastPrediction`, float32 accumulation and a persistent cache under
+  `<data>/ml-cache/coreml` (`TEXTBOOK_SCANNER_COREML_CACHE_DIR`). CoreML session
+  init failure falls back to CPU with diagnostics; RapidOCR/orientation/smart
+  dewarp/UVDoc/layout all route through the same helpers and shared lock.
+  `acceleration_summary()` reports `CoreML / Metal / ANE (<chip>, <units>)`.
+- `settings.py`: frozen app root is platform-aware (macOS always
+  `~/Library/Application Support/Textbook Scanner`; Windows writable-exe-dir or
+  `%LOCALAPPDATA%\Textbook Scanner`; Linux writable-exe-dir or
+  `$XDG_DATA_HOME/textbook-scanner`). Tesseract candidates and system tessdata
+  discovery cover Homebrew/MacPorts/Linux locations; `_ensure_tessdata()` copies
+  extras (pdf.ttf/configs/tessconfigs/langs) from discovered system dirs.
+- `desktop.py`: native window on all platforms (Windows WebView2; macOS WKWebView
+  via pyobjc; Linux Qt WebEngine via PySide6). Dark window background; platform
+  icon selection (`.ico`/`.icns`/`.png`); native message/confirm helpers for
+  Windows/macOS (osascript) and Linux (zenity/kdialog), with safe close fallback;
+  browser fallback only when native backend cannot start on macOS/Linux or
+  `TEXTBOOK_SCANNER_BROWSER=1` (frozen Linux sets `PYWEBVIEW_GUI=qt` and
+  `QTWEBENGINE_DISABLE_SANDBOX=1` for the local-only UI).
+- Packaging: `TextbookScannerMac.spec` (PyInstaller onedir + `BUNDLE` →
+  `Textbook Scanner.app`, `.icns`, `LSMinimumSystemVersion=15.0`, reads version
+  from `pyproject.toml`), `TextbookScannerLinux.spec` (onedir binary
+  `textbook-scanner`). `scripts/bundle_inputs.py` is platform-aware (pythonnet/clr
+  only on Windows; cocoa hidden import on macOS; gtk/qt + PySide6 Qt WebEngine
+  hidden imports on Linux when the `linux-native` extra is installed) and bundles
+  all three icon formats. `assets/TextbookScanner.png` (256 px) and
+  `assets/TextbookScanner.icns` (16–1024 px) generated from the existing `.ico`.
+- Linux native window: `pyproject.toml` optional extra
+  `linux-native = ["pywebview[pyside6]>=6.2.1; sys_platform == 'linux'"]` (PySide6
+  6.12.1 + QtPy in `uv.lock`; LGPL-3.0, notices in `packaging/qt-linux-notice.txt`
+  + `packaging/licenses/LGPL-3.0.txt`). PySide6 Linux wheels are
+  manylinux_2_34 x86_64 / manylinux_2_39 aarch64; Linux packaged build targets
+  x86_64. `start.sh` syncs/runs with `--extra linux-native` on Linux with base-env
+  fallback; `--browser` forces browser mode.
+- Scripts/docs: `start.sh`, `scripts/setup_macos.sh`, `scripts/setup_linux.sh`,
+  `scripts/build_macos.sh`, `scripts/build_linux.sh`, `scripts/install_linux.sh`
+  (per-user `~/.local` install/`--uninstall` preserving data/projects),
+  `docs/PLATFORMS.md`; README updated. `pyproject.toml` description now
+  cross-platform. `.github/workflows/regression.yml` adds an `unix` job on
+  `ubuntu-latest` and `macos-15` (Apple Silicon) including a real CoreML
+  provider-registration check; Windows job unchanged.
+- Tests: added `tests/test_cross_platform.py` (19 tests: CoreML selection/options/
+  params/fallback/summary, platform data dirs, tessdata discovery/copy, icons,
+  browser fallback, confirm-close, specs/scripts/workflow checks) and
+  `tests/test_boundary_fixes.py` (5 tests: spiral-note-block spine, warm
+  margins + dark content, dark cradle/clamp bars, bimodal raw-edge fit, linear
+  curve extrapolation), plus a new-book defaults test in `test_reliability.py`;
+  adapted frozen-settings and directory-picker tests to be platform-neutral.
+- Not yet done: no physical Apple Silicon runtime/CoreML benchmark; macOS/Linux
+  PyInstaller packages are not built on this Windows machine (run
+  `scripts/build_macos.sh` / `scripts/build_linux.sh` on those hosts or CI);
+  `release.yml` still publishes Windows assets only.
+
 ## Product constraints
 
-- Local Windows desktop app, native dark WebView2 window, single-file exe.
-- Any ordinary local Windows image folder; **no ownCloud integration**, no
+- Local-first desktop app for Windows, macOS (Apple Silicon) and Linux, with a
+  native dark app window on each (WebView2, WKWebView, Qt WebEngine); Windows
+  remains the single-file exe/installer release.
+- Any ordinary local image folder; **no ownCloud integration**, no
   cloud upload, library manager or subscription.
 - One book → one searchable, bookmarked `<Book Title>.pdf` (canonical internal
   `out/book.pdf`); optional `<Book Title>.md`, `out/book.txt`, `out/report.json`.
@@ -29,7 +123,10 @@ Earlier history, reviews, audits and research are consolidated in
 
 - Local FastAPI + pywebview desktop app (`desktop.py`); pinned single-file
   PyInstaller build embeds Python, OpenCV, OCRmyPDF, RapidOCR, PP-DocLayoutV4,
-  UVDoc, tessdata and license/notice docs.
+  UVDoc, tessdata and license/notice docs. Platform-aware launcher/settings use
+  WebView2 (Windows), WKWebView (macOS) and Qt WebEngine/PySide6 (Linux, bundled
+  in the Linux build); browser fallback exists for macOS/Linux only when no
+  native backend starts.
 - Three-step workspace: Books/Home with cover thumbnails; **1. Setup & options**;
   **2. Process & Review pages** with progress/activity log, flagged filter and
   page grid; **3. Ready** output panel with **Save PDF…**, **Open PDF** and
@@ -58,10 +155,11 @@ Earlier history, reviews, audits and research are consolidated in
   keyboard shortcuts, focus-trapped native dialog, zoom, draggable overlays,
   processed/rectified/camera/before-curl previews, hold-to-compare.
 - GPU acceleration: ONNX Runtime DirectML on Windows (CUDA optional via
-  `scripts/setup_gpu_studio.ps1`); UVDoc/layout/RapidOCR dispatches serialized
-  through a shared execution lock; runtime version fingerprint covers
-  `onnxruntime`, `onnxruntime-directml` and `onnxruntime-gpu`; automatic CPU
-  fallback diagnostics in System health.
+  `scripts/setup_gpu_studio.ps1`) and CoreML on macOS Apple Silicon (MLProgram,
+  GPU/ANE/CPU, persistent compile cache, env compute-unit override); UVDoc/layout/
+  RapidOCR dispatches serialized through a shared execution lock; runtime version
+  fingerprint covers `onnxruntime`, `onnxruntime-directml` and `onnxruntime-gpu`;
+  automatic CPU fallback diagnostics in System health.
 - Release 1.2.0 geometry/dewarp/manual-crop release: robust curved page/spread boundary reconstruction with projective + Coons mesh rectification, curved fold detection and gradient edge snapping; cubic/multi-pass guarded smart dewarp; edge-preserving guarded UVDoc fallback with per-page neural override; four-corner camera-photo re-crop override with validated persistence, backups and review UI polish. Side-by-side comparison against 1.1.4 on real test books confirmed complete curved page margins, no facing-page strips, full titles/inner text and straighter left-page text; tests now 176 passing.
 - Release 1.1.4 UI/cancellation fixes: reprocess/rebuild/OCR tools moved to top of Step 2 with explicit stage/full-rebuild actions, preview modal background scroll lock, and cancelled preprocessing status/UI refresh fixes.
 - Release 1.1.3 licensing/installer/docs standardization: CC BY-NC-SA 4.0 license/notice files bundled in exe/installer/ZIP, publisher/copyright/license-page/start-menu uninstall shortcut, `TextbookScanner-<version>-windows-x64-setup.exe` naming and historical doc consolidation.
@@ -82,6 +180,12 @@ Earlier history, reviews, audits and research are consolidated in
 cancellation; `provenance.py`: stage identities, manifest/hash cache;
 `backups.py`: validated backup/restore; `maintenance.py`: safe GC;
 `settings.py`, `versions.py`, `gpu.py`, `models.py`, `doctor.py`.
+Cross-platform: `TextbookScannerMac.spec`, `TextbookScannerLinux.spec`,
+`scripts/setup_macos.sh`, `scripts/setup_linux.sh`, `scripts/build_macos.sh`,
+`scripts/build_linux.sh`, `scripts/install_linux.sh`, `start.sh`,
+`assets/TextbookScanner.{png,icns}`, `docs/PLATFORMS.md`,
+`packaging/qt-linux-notice.txt`, `packaging/licenses/LGPL-3.0.txt`,
+`tests/test_cross_platform.py`, `tests/test_boundary_fixes.py`.
 `pipeline/`: import/preprocess/prepare/build_pdf/ocr/compare/orientation/
 dewarp/smart_dewarp/layout/calibration/geometry.
 `templates/`, `static/`: UI, offline Inter font + font license, app JS/CSS.
@@ -93,17 +197,31 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 ## Verification
 
 - Full source suite with `TEXTBOOK_SCANNER_REGRESSION=1` and
-  `TEXTBOOK_SCANNER_CORPUS=1`: **176 tests ran and passed**;
-  `ruff check src tests desktop.py` and
-  `node --check src/textbook_scanner/static/app.js` pass.
+  `TEXTBOOK_SCANNER_CORPUS=1`: **201 tests ran and passed** (176 at v1.2.0 + 19
+  cross-platform + 5 boundary-fix + 1 defaults tests); `ruff check src tests
+  desktop.py` and `node --check src/textbook_scanner/static/app.js` pass.
+  `uv lock --check` and `uv run --locked --extra linux-native` (no-op on
+  Windows) pass. Opt-in dark-cradle camera fixture regression
+  (`tests/test_spread_regression.py`) passes (aspect ~1.399).
+- Real-book validation: 131-photo textbook project audit (129/129 spread photos
+  detected, 0 trapezoid width anomalies) and 12-page end-to-end reprocess of
+  the reported problem photos; outputs visually checked full-page, balanced, no
+  cut-off margins or spine-block confusion.
+- Cross-platform desktop smokes on Windows: native WebView2 window start/autoclose
+  and forced browser-mode start/autoclose both exited 0 with isolated
+  `TEXTBOOK_SCANNER_HOME`. `scripts/bundle_inputs.py` verified directly with a
+  temporary PyInstaller workpath on Windows (icons + Windows hidden imports).
+  macOS/Linux builds & CoreML runtime are left to CI/real hardware.
 - Local single-file payload built with PyInstaller (`dist\Textbook Scanner.exe`,
   hash above); package regression passed native window, 2 pages, 2,829/2,732
   extracted characters, originals untouched, job `done`.
-- Local installer `TextbookScanner-1.2.0-windows-x64-setup.exe` built with Inno
-  Setup 6.7.3 + verified Microsoft WebView2 bootstrapper. Isolated installer
-  test passed install, same-folder upgrade, native installed-app startup and
-  uninstall with seeded data/photo markers intact, license docs verified and
-  production shortcuts untouched.
+- Release 1.2.0 local installer (historical): built with Inno Setup 6.7.3 +
+  verified Microsoft WebView2 bootstrapper; isolated installer test passed
+  install, same-folder upgrade, native installed-app startup and uninstall with
+  seeded data/photo markers intact, license docs verified and production
+  shortcuts untouched. For 1.3.0 the installer, portable ZIP and checksums are
+  produced by `.github/workflows/release.yml` on the `v1.3.0` tag; verify
+  downloads against the release `SHA256SUMS.txt`.
 
 ## Important invariants
 
@@ -142,6 +260,14 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 - Asset naming: `TextbookScanner-<version>-windows-x64-setup.exe` +
   `TextbookScanner-<version>-Windows-x64.zip` (portable extra) +
   `SHA256SUMS.txt`; release title `Textbook Scanner v<version>`.
+- macOS: `bash scripts/setup_macos.sh` → `bash scripts/build_macos.sh` →
+  `dist/release/TextbookScanner-<version>-macOS-arm64.zip` +
+  `SHA256SUMS-macos-arm64.txt`. Linux: `bash scripts/setup_linux.sh` →
+  `bash scripts/build_linux.sh` → `dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz`
+  + `SHA256SUMS-linux-x86_64.txt`; optional `bash scripts/install_linux.sh`.
+- Linux native-window extra: `linux-native` (PySide6 6.12.1 + QtPy 2.4.3 in
+  `uv.lock`; LGPL-3.0; only installed on Linux). Linux wheel floor for PySide6:
+  glibc 2.34 x86_64 / glibc 2.39 aarch64.
 - Tagged `v*.*.*` pushes can run `.github/workflows/release.yml`; local builds
   use the same scripts and are verified locally. CI refreshes the manifest hash
   for its own payload; release `SHA256SUMS.txt` is authoritative.
@@ -158,6 +284,12 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   recovery of hidden, blurred or glare-obscured text.
 - No GPU model rewrite or automatic assumption that downscaled detection or more
   workers improve quality; preprocessing remains deliberately bounded/serial.
+- Cross-platform limits: macOS needs 15+ Apple Silicon (pinned ONNX Runtime 1.32
+  wheel is arm64 + macOS 14; OpenCV 5.1/pikepdf wheels need macOS 15); Linux
+  packaged builds target x86_64 (glibc 2.34+); CoreML acceleration is
+  unit-tested and CI-checked for provider registration but still needs real
+  Apple Silicon performance/accuracy verification. macOS/Linux distributables are
+  unsigned/ad-hoc and not yet published by `release.yml`.
 - Complex tables, captions, maps and historical fonts remain difficult; review
   flagged pages and keep originals.
 - Keep school scans private and respect copyright/school rules; do not share

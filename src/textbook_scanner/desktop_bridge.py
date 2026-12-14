@@ -103,7 +103,7 @@ class DesktopAPI:
         return str(dest)
 
     def open_folder(self, directory: str = "") -> bool:
-        """Open a local book output folder or configured export folder in Explorer."""
+        """Open a local book output folder or export folder in the system file manager."""
         if not directory:
             return False
         self._ensure_same_origin()

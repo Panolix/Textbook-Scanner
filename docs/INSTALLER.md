@@ -1,23 +1,21 @@
 # Windows installer and release assets
 
-Release **v1.2.0** provides:
+Release **v1.3.0** provides:
 
-- `TextbookScanner-1.2.0-windows-x64-setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-1.2.0-Windows-x64.zip`: portable app and documentation (kept as a Textbook Scanner-specific extra).
+- `TextbookScanner-1.3.0-windows-x64-setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-1.3.0-Windows-x64.zip`: portable app and documentation (kept as a Textbook Scanner-specific extra).
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The locally built and packaged-tested app payload is the 429,176,033-byte
-single-file exe:
-`51f272fd9ce17e0cabbdd71da7341d1c84fbcc759e7e5a59e2893d1f2a81d903`.
-Local installer SHA-256:
-`be2c2d1c5e8aa8d15d4de31706cfe070b32bfb84b521117af3740328a7f7e15e`;
-portable ZIP SHA-256:
-`16c408bf034f40a5c30e1382fb28e84a5bc090d091927ebdb6829fa7de69f397`.
-The release assets were built locally and verified with the isolated installer
-smoke test (including native installed-app startup) and the packaged app
-regression; authoritative checksums are attached in `SHA256SUMS.txt`.
-No user book photos, models copied from a user project, or application database
-are added by the installer/ZIP packaging step.
+The 1.3.0 assets are built and published by the tag-triggered
+`.github/workflows/release.yml` workflow (payload build, manifest refresh, Inno
+Setup packaging, isolated installer smoke and release upload). Authoritative
+checksums and sizes are attached to the GitHub release in `SHA256SUMS.txt`; the
+`packaging/release-manifest.json` hash is refreshed by the workflow for its own
+payload and the release `SHA256SUMS.txt` is authoritative. The 1.2.0 assets were
+built locally with the same scripts and verified with the packaged app
+regression and an isolated installer install/upgrade/native-startup/uninstall
+smoke. No user book photos, models copied from a user project, or application
+database are added by the installer/ZIP packaging step.
 
 The installer displays the CC BY-NC-SA 4.0 license page and installs `LICENSE`,
 `NOTICE`, `COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`,
@@ -101,7 +99,7 @@ uv run --locked python scripts\build_installer.py `
 
 # Isolated install/upgrade/native startup/uninstall smoke
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-1.2.0-windows-x64-setup.exe'
+  --installer 'dist\release\TextbookScanner-1.3.0-windows-x64-setup.exe'
 ```
 
 The app hash and source version must match `packaging/release-manifest.json`.
@@ -115,8 +113,8 @@ explicit extra.
 `.github/workflows/release.yml` publishes a release from an existing tag:
 
 ```text
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 The workflow:
@@ -144,12 +142,14 @@ be built and published locally with the sequence above plus `gh release upload`.
 
 The 1.2.0 installer passed an isolated install, same-folder upgrade, native
 installed-app startup, and uninstall with seeded database/original-photo
-markers intact and production shortcuts untouched. Local 1.2.0 setup SHA-256:
-`be2c2d1c5e8aa8d15d4de31706cfe070b32bfb84b521117af3740328a7f7e15e`.
+markers intact and production shortcuts untouched. For 1.3.0 the workflow runs
+the silent isolated install/upgrade/uninstall smoke (with `--skip-native`) and
+the locally verified packaged app regression/native startup remains unchanged
+in the Windows payload.
 
 ```powershell
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-1.2.0-windows-x64-setup.exe'
+  --installer 'dist\release\TextbookScanner-1.3.0-windows-x64-setup.exe'
 ```
 
 The test uses a new approved temp folder and a unique test AppId. Production
@@ -174,6 +174,7 @@ SmartScreen may report an unknown publisher. No trust stores or security
 settings are changed to suppress that warning. Release hashes provide integrity
 checks, not an Authenticode publisher identity.
 
-GitHub releases inherit the repository's private visibility. The private camera
-fixtures and personal app data are excluded from Git and all release assets.
+The source repository and GitHub releases are public. Private camera fixtures,
+personal book projects and app data remain excluded from Git and from all
+release assets.
 

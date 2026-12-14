@@ -1,0 +1,284 @@
+# Platform support: Windows, macOS (Apple Silicon) and Linux
+
+Textbook Scanner keeps one local-first Python core (FastAPI + SQLite + OpenCV +
+OCRmyPDF/RapidOCR + ONNX Runtime) and opens it in a **native desktop window on
+every supported OS**:
+
+| Platform | Native window | Inference acceleration | Packaged output |
+| --- | --- | --- | --- |
+| Windows 10/11 x64 | WebView2 via pywebview/WinForms (already required by the installer) | DirectML by default; CUDA optional (`scripts/setup_gpu_studio.ps1`) | Single-file `Textbook Scanner.exe`, installer, portable ZIP |
+| macOS 15+ on Apple Silicon (M1 or newer) | WKWebView via pywebview/PyObjC | **CoreML** execution provider (GPU, Neural Engine, CPU; automatic CPU fallback) | `dist/release/TextbookScanner-<version>-macOS-arm64.zip` containing `Textbook Scanner.app` |
+| Linux x86_64 (glibc 2.34+) | Qt WebEngine via pywebview + PySide6 (bundled in the packaged build) | CPU (ONNX Runtime CPU EP) | `dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz` (one-folder, relocatable) |
+
+The desktop launcher (`desktop.py`) still falls back to the default browser if
+no native backend can start on macOS/Linux, or when `TEXTBOOK_SCANNER_BROWSER=1`
+is set. Normal releases and source setups below use the native window.
+
+No book data leaves the machine on any platform. The camera/photo folder,
+projects, PDFs and logs stay local.
+
+## Where data is stored
+
+| Mode | Location |
+| --- | --- |
+| Source checkout | Repo root: `data/`, `projects/` |
+| Windows portable exe (writable folder) | Next to the exe: `data/`, `projects/` |
+| Windows installer / read-only folder | `%LOCALAPPDATA%\Textbook Scanner` |
+| macOS `.app` bundle | `~/Library/Application Support/Textbook Scanner` (never inside the signed bundle) |
+| Linux portable tarball (writable folder) | Next to `textbook-scanner`: `data/`, `projects/` |
+| Linux read-only/AppImage-like install | `$XDG_DATA_HOME/textbook-scanner` (default `~/.local/share/textbook-scanner`) |
+
+`TEXTBOOK_SCANNER_HOME` overrides the app root everywhere (useful for isolated
+tests); `TEXTBOOK_SCANNER_MODELS` shares an existing verified model folder.
+The CoreML compile cache lives under `<data dir>/ml-cache/coreml` (override:
+`TEXTBOOK_SCANNER_COREML_CACHE_DIR`).
+
+## macOS (Apple Silicon)
+
+Requirements:
+
+- Apple Silicon Mac (M1/M2/M3/M4 or newer).
+- macOS **15 or newer**: the pinned `opencv-python-headless` 5.1 and
+  `pikepdf` 10.18 wheels for macOS arm64 are built for macOS 15, and the pinned
+  `onnxruntime` 1.32 wheel targets macOS 14 arm64. Intel Macs are not supported
+  by the pinned ONNX Runtime wheel.
+- `uv` (installed automatically by `scripts/setup_macos.sh` if missing).
+
+### Run from source
+
+```bash
+bash scripts/setup_macos.sh
+./start.sh
+```
+
+`setup_macos.sh` syncs `uv.lock`, copies local tessdata extras if present,
+verifies/downloads the pinned models and checks imports. `start.sh` launches
+`desktop.py`, which opens a native WKWebView window with the dark app background.
+PyObjC (Cocoa, WebKit, Quartz, Security, UniformTypeIdentifiers) is installed
+automatically on macOS by `pywebview`.
+
+Optional Classic OCR (Tesseract):
+
+```bash
+brew install tesseract
+```
+
+Neural OCR (RapidOCR) is bundled and works without Tesseract. The pinned German
+and English tessdata are downloaded by `scripts/models.py`.
+
+### Build the `.app`
+
+```bash
+bash scripts/build_macos.sh
+```
+
+This builds an onedir PyInstaller app bundle (`TextbookScannerMac.spec` →
+`dist/Textbook Scanner.app`), embeds Python, the app code, Qt-free native
+WebKit window, models, license/notice docs and icon (`TextbookScanner.icns`),
+then packages it with `ditto` into
+`dist/release/TextbookScanner-<version>-macOS-arm64.zip` plus
+`SHA256SUMS-macos-arm64.txt`.
+
+Notes:
+
+- PyInstaller applies an ad-hoc signature. The build is not notarized with a
+  paid Apple Developer ID. On first launch, right-click **Textbook Scanner.app**
+  → **Open**, or clear the quarantine flag:
+  `xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"`.
+- Builds must run on macOS (Apple Silicon runner `macos-15` in CI); cross-builds
+  from Windows/Linux are not supported by PyInstaller.
+- If the app was started from a read-only location, user data goes to
+  `~/Library/Application Support/Textbook Scanner`.
+
+### CoreML acceleration
+
+`gpu.py` selects execution providers in this order:
+**CUDA → DirectML → CoreML → CPU**. On macOS, the official `onnxruntime` wheel
+includes `CoreMLExecutionProvider`; it is used for:
+
+- UVDoc dewarp (`pipeline/dewarp.py`) and PP-DocLayoutV4 (`pipeline/doclayout.py`)
+  through `gpu.create_inference_session()`.
+- RapidOCR detection/recognition in OCRmyPDF (`ocr_layout.py`), orientation
+  consensus (`pipeline/orientation.py`) and smart-dewarp readability guards
+  (`pipeline/smart_dewarp.py`) through `gpu.rapidocr_provider_params()`.
+
+Provider options (`gpu.coreml_provider_options()`):
+
+| Option | Value | Why |
+| --- | --- | --- |
+| `ModelFormat` | `MLProgram` | Supported by CoreML 5+/macOS 12+; enables GPU/ANE execution and modern ops (e.g. `GridSample`, `LayerNormalization`) |
+| `MLComputeUnits` | `ALL` (default) | Lets CoreML schedule across CPU, GPU and Neural Engine on Apple Silicon |
+| `RequireStaticInputShapes` | `0` | Allows the models' dynamic shapes; ONNX Runtime partitions unsupported nodes/subgraphs to the CPU EP |
+| `EnableOnSubgraphs` | `0` | Conservative partitioning of control-flow subgraphs |
+| `SpecializationStrategy` | `FastPrediction` | Lower prediction latency after first compile |
+| `AllowLowPrecisionAccumulationOnGPU` | `0` | Keeps float32 accumulation for OCR/geometry accuracy |
+| `ModelCacheDirectory` | `<data dir>/ml-cache/coreml` | Persists compiled CoreML models; avoids slow recompiles every launch |
+
+Environment switches:
+
+- `TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS=ALL|CPUAndGPU|CPUAndNeuralEngine|CPUOnly`
+  (invalid values fall back to `ALL`).
+- `TEXTBOOK_SCANNER_COREML_CACHE_DIR=/path` to relocate the CoreML model cache.
+- `TEXTBOOK_SCANNER_FORCE_CPU=1` to disable acceleration completely.
+
+Safety behavior:
+
+- UVDoc/layout/RapidOCR dispatches are serialized through the shared execution
+  lock (`gpu.execution_lock()`) so GPU/Neural Engine sessions do not run
+  concurrently across threads.
+- If a CoreML session fails at initialization, `create_inference_session()`
+  records the failure and falls back to CPU for the rest of the process; System
+  health shows `CPU (CoreMLExecutionProvider failed at init: …; using CPU fallback)`.
+- Per-call inference failures stay handled by the existing guards (layout falls
+  back to geometric blocks, UVDoc/readability guards treat the failure as
+  unavailable evidence rather than approving a page).
+- `tests/test_cross_platform.py` covers provider selection, options, RapidOCR
+  parameters, compute-unit validation, session fallback and summary text with
+  mocks. CI runs a real provider-registration assertion on `macos-15`.
+
+**Not yet verified on physical Apple Silicon in this repository's Windows dev
+session:** the code paths are unit-tested and the provider is checked on the
+macOS CI runner, but real CoreML performance/accuracy on UVDoc, PP-DocLayoutV4
+and RapidOCR should be benchmarked on the target Mac before relying on speed
+claims. Use `TEXTBOOK_SCANNER_FORCE_CPU=1` for an A/B reference run.
+
+## Linux
+
+Supported target: **x86_64**, glibc 2.34+ (Ubuntu 22.04+, Debian 12+, Fedora 35+,
+Arch, etc.). PySide6 WebEngine Linux wheels are tagged manylinux_2_34 x86_64
+(and manylinux_2_39 aarch64, e.g. Ubuntu 24.04 arm64); the Linux packaged build
+is built on x86_64.
+
+### System libraries
+
+The PySide6 wheel includes Qt itself, but Qt WebEngine needs the usual desktop
+graphics/network libraries. Typical packages:
+
+```bash
+# Debian/Ubuntu
+sudo apt-get install -y \
+  tesseract-ocr tesseract-ocr-deu \
+  libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+  libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+  libnss3 libnspr4 libgbm1 libasound2t64 fonts-liberation
+# (on Ubuntu 22.04 / Debian 12 use libasound2 instead of libasound2t64)
+
+# Fedora
+sudo dnf install -y tesseract tesseract-langpack-deu \
+  mesa-libEGL mesa-libGL libxkbcommon-x11 xcb-util-cursor xcb-util-wm \
+  xcb-util-image xcb-util-keysyms xcb-util-renderutil nss nspr gbm alsa-lib
+
+# Arch
+sudo pacman -S --needed tesseract tesseract-data-deu \
+  libgl libxkbcommon-x11 xcb-util-cursor xcb-util-wm xcb-util-image \
+  xcb-util-keysyms xcb-util-renderutil nss nspr gbm alsa-lib
+```
+
+Tesseract is optional (Classic OCR); Neural OCR works without it. Packages for
+classic OCR must include `tesseract-ocr-deu`/equivalent, or rely on the pinned
+`deu.traineddata` downloaded by `scripts/models.py`.
+
+### Run from source
+
+```bash
+bash scripts/setup_linux.sh
+./start.sh
+```
+
+`setup_linux.sh` runs `uv sync --locked --extra linux-native` (PySide6 + QtPy
+from the lockfile), copies system tessdata extras, verifies/downloads pinned
+models and checks imports. `start.sh` runs `desktop.py` with the `linux-native`
+extra; `pywebview` selects Qt WebEngine and opens a native dark window. If Qt
+cannot initialize (for example a headless/remote session), `desktop.py` logs the
+reason and serves the same UI in the default browser; force that with:
+
+```bash
+./start.sh --browser
+# or
+TEXTBOOK_SCANNER_BROWSER=1 uv run --locked --extra linux-native python desktop.py
+```
+
+In browser mode native folder/save dialogs are unavailable (the web UI hides
+those buttons); paths can be typed and the PDF is opened/downloaded via the
+browser. The native Qt window has the same native folder picker, Save PDF dialog
+and open-folder behavior as Windows/macOS; closing during an active job confirms
+via zenity/kdialog or the Qt message box (if neither is available it cancels the
+job safely and closes, matching the previous non-Windows behavior).
+
+For frozen Linux builds, `desktop.py` sets `QTWEBENGINE_DISABLE_SANDBOX=1` and
+`PYWEBVIEW_GUI=qt` before importing pywebview: PyInstaller bundles do not ship
+the system SUID sandbox helper, and the window only renders the local
+same-origin UI. Source runs keep Qt's normal sandbox.
+
+### Build, package and install
+
+```bash
+bash scripts/build_linux.sh
+```
+
+Builds `TextbookScannerLinux.spec` (one-folder `dist/TextbookScanner/`),
+collects PySide6/Qt WebEngine through PyInstaller's Qt hooks, stages docs,
+license notices (`licenses/LGPL-3.0.txt`, `qt-linux-notice.txt`), icon and a
+`.desktop` file, and creates
+`dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz` with
+`SHA256SUMS-linux-x86_64.txt`.
+
+Extract and run `./textbook-scanner` directly (portable), or install per-user:
+
+```bash
+bash scripts/install_linux.sh --source /path/to/extracted/TextbookScanner
+# or from the repo after build_linux.sh:
+bash scripts/install_linux.sh
+```
+
+`install_linux.sh` copies the app to `~/.local/opt/TextbookScanner`, symlinks
+`~/.local/bin/textbook-scanner`, and writes
+`~/.local/share/applications/textbook-scanner.desktop` with absolute `Exec=` and
+`Icon=` paths. `--uninstall` removes the executable, symlink, icon and menu
+entry while leaving `data/` and `projects/` intact. `--prefix DIR` changes the
+install prefix.
+
+Qt/PySide6 are LGPL-3.0; see `THIRD_PARTY_LICENSES.md` and
+`packaging/qt-linux-notice.txt`. The Qt shared libraries stay as replaceable
+files in `_internal` (one-folder distribution).
+
+## Verification
+
+Local checks (any OS):
+
+```bash
+uv run --locked ruff check src tests desktop.py
+node --check src/textbook_scanner/static/app.js
+uv run --locked python -m unittest discover -s tests -q
+# with corpus/regression flags as documented in HANDOFF.md
+```
+
+CI (`.github/workflows/regression.yml`):
+
+- `windows-latest`: existing lint, `pip-audit`, model download, full test suite.
+- `unix` matrix:
+  - `ubuntu-latest`: lint, optional Tesseract install, model download, full
+    test suite.
+  - `macos-15` (Apple Silicon): lint, Tesseract via Homebrew, model download,
+    full test suite, and a real check that `CoreMLExecutionProvider` is listed
+    and selected by `gpu.onnx_providers()`.
+
+Windows packaging remains unchanged (`TextbookScannerOneFile.spec`,
+`scripts/build_installer.py`); the shared `scripts/bundle_inputs.py` now only
+collects Windows-specific webview/pythonnet modules on Windows and bundles the
+platform icon (`.ico`, `.icns`, `.png`).
+
+## Known limits
+
+- macOS Intel and macOS < 15 are not supported by the pinned wheels.
+- Linux packaged builds target x86_64; on Linux arm64 the PySide6 WebEngine
+  wheel requires glibc 2.39+ (Ubuntu 24.04+), otherwise the browser fallback is
+  used. PyInstaller Linux wheels are x86_64.
+- macOS/Linux distribution builds are not code-signed with paid certificates
+  (Windows installer is also unsigned apart from the Microsoft WebView2
+  bootstrapper).
+- CoreML speedups are model- and chip-dependent; unsupported ops stay on CPU.
+  Benchmark on target hardware; the OCR quality gates and page review behavior
+  are unchanged across platforms.
+- The macOS/Linux packaged builds have not been produced/published in this
+  Windows session; the specs and scripts are ready to run on macOS/Linux or CI.

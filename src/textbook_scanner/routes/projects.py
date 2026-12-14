@@ -124,7 +124,9 @@ def create_project_route(
     source_dir: str = Form(""),
     language: str = Form("de-DE"),
     page_size: str = Form("auto"),
-    split_spreads: str = Form(""),
+    # Textbook photos are normally double-page spreads; the setup page can
+    # still turn this off for single-page captures.
+    split_spreads: str = Form("on"),
     start_process: str = Form(""),
 ):
     clean_dir = source_dir.strip()

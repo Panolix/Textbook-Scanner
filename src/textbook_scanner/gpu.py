@@ -7,11 +7,20 @@ import subprocess
 import sys
 import threading
 from functools import lru_cache
+from pathlib import Path
 
 # DirectML shares a single D3D12 device queue per process; concurrent InferenceSession.run()
 # calls across threads (e.g. layout + OCR workers) can trigger access violations unless serialized.
+# CoreML sessions are serialized through the same lock so UVDoc, layout and RapidOCR never
+# compete for unified memory, GPU or the Neural Engine at the same time.
 _EXECUTION_LOCK = threading.RLock()
 _RUNTIME_CPU_FALLBACK: str | None = None
+_COREML_COMPUTE_UNITS = {
+    "ALL": "ALL",
+    "CPUANDGPU": "CPUAndGPU",
+    "CPUANDNEURALENGINE": "CPUAndNeuralEngine",
+    "CPUONLY": "CPUOnly",
+}
 
 
 def execution_lock() -> threading.RLock:
@@ -73,6 +82,54 @@ def _cuda_runtime_usable() -> bool:
     return False
 
 
+def _coreml_available() -> bool:
+    """CoreML EP ships in the official macOS onnxruntime wheels (Apple Silicon)."""
+    return (
+        sys.platform == "darwin"
+        and "CoreMLExecutionProvider" in available_onnx_providers()
+    )
+
+
+def coreml_compute_units() -> str:
+    """Validated MLComputeUnits setting for CoreML (default ALL = CPU + GPU + ANE)."""
+    raw = os.environ.get("TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS", "").strip().upper()
+    return _COREML_COMPUTE_UNITS.get(raw, "ALL")
+
+
+def coreml_cache_dir() -> Path:
+    """Writable cache for CoreML-compiled subgraphs (avoids slow recompiles)."""
+    override = os.environ.get("TEXTBOOK_SCANNER_COREML_CACHE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    from . import settings
+
+    return settings.DATA_DIR / "ml-cache" / "coreml"
+
+
+def coreml_provider_options() -> dict[str, str]:
+    """Provider options for CoreMLExecutionProvider.
+
+    MLProgram + flexible input shapes lets ONNX Runtime partition supported
+    Conv/Gelu/LayerNorm/GridSample nodes to CoreML (GPU/ANE) and keep any
+    unsupported nodes on the CPU EP. Float32 accumulation is kept for OCR and
+    grid-prediction accuracy; a persistent cache avoids recompiling models.
+    """
+    cache = coreml_cache_dir()
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return {
+        "ModelFormat": "MLProgram",
+        "MLComputeUnits": coreml_compute_units(),
+        "RequireStaticInputShapes": "0",
+        "EnableOnSubgraphs": "0",
+        "SpecializationStrategy": "FastPrediction",
+        "AllowLowPrecisionAccumulationOnGPU": "0",
+        "ModelCacheDirectory": str(cache),
+    }
+
+
 def onnx_providers() -> list[str]:
     """Return prioritized ONNX Runtime execution providers for inference."""
     if force_cpu_requested() or _RUNTIME_CPU_FALLBACK is not None:
@@ -83,8 +140,21 @@ def onnx_providers() -> list[str]:
         providers.append("CUDAExecutionProvider")
     elif "DmlExecutionProvider" in available:
         providers.append("DmlExecutionProvider")
+    elif _coreml_available():
+        providers.append("CoreMLExecutionProvider")
     providers.append("CPUExecutionProvider")
     return providers
+
+
+def onnx_provider_args() -> list[object]:
+    """Provider sequence for InferenceSession, with options attached to CoreML."""
+    args: list[object] = []
+    for provider in onnx_providers():
+        if provider == "CoreMLExecutionProvider":
+            args.append((provider, coreml_provider_options()))
+        else:
+            args.append(provider)
+    return args
 
 
 def is_gpu_onnx_active() -> bool:
@@ -100,7 +170,9 @@ def create_inference_session(model_path, sess_options=None):
     providers = onnx_providers()
     try:
         return ort.InferenceSession(
-            str(model_path), sess_options=sess_options, providers=providers
+            str(model_path),
+            sess_options=sess_options,
+            providers=onnx_provider_args(),
         )
     except Exception as exc:
         if providers == ["CPUExecutionProvider"]:
@@ -112,7 +184,8 @@ def create_inference_session(model_path, sess_options=None):
         )
         with _EXECUTION_LOCK:
             _RUNTIME_CPU_FALLBACK = (
-                f"CPU ({providers[0]} failed at init: {type(exc).__name__}; using CPU fallback)"
+                f"CPU ({providers[0]} failed at init: {type(exc).__name__}; "
+                "using CPU fallback)"
             )
         return session
 
@@ -136,6 +209,28 @@ def nvidia_gpu_name() -> str | None:
     return None
 
 
+@lru_cache(maxsize=1)
+def apple_gpu_name() -> str | None:
+    """Return the Apple Silicon chip name (e.g. 'Apple M3 Pro') on macOS."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if out.returncode == 0:
+            lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+            if lines:
+                return lines[0]
+    except Exception:
+        return None
+    return None
+
+
 def rapidocr_provider_params() -> dict[str, object]:
     """Return RapidOCR EngineConfig ONNX Runtime parameters for active hardware."""
     providers = onnx_providers()
@@ -149,6 +244,26 @@ def rapidocr_provider_params() -> dict[str, object]:
         }
     if providers[0] == "DmlExecutionProvider":
         return {"EngineConfig.onnxruntime.use_dml": True}
+    if providers[0] == "CoreMLExecutionProvider":
+        options = coreml_provider_options()
+        return {
+            "EngineConfig.onnxruntime.use_coreml": True,
+            "EngineConfig.onnxruntime.coreml_ep_cfg.ModelFormat": options[
+                "ModelFormat"
+            ],
+            "EngineConfig.onnxruntime.coreml_ep_cfg.MLComputeUnits": options[
+                "MLComputeUnits"
+            ],
+            "EngineConfig.onnxruntime.coreml_ep_cfg.RequireStaticInputShapes": 0,
+            "EngineConfig.onnxruntime.coreml_ep_cfg.EnableOnSubgraphs": 0,
+            "EngineConfig.onnxruntime.coreml_ep_cfg.SpecializationStrategy": options[
+                "SpecializationStrategy"
+            ],
+            "EngineConfig.onnxruntime.coreml_ep_cfg.AllowLowPrecisionAccumulationOnGPU": 0,
+            "EngineConfig.onnxruntime.coreml_ep_cfg.ModelCacheDirectory": options[
+                "ModelCacheDirectory"
+            ],
+        }
     return {
         "EngineConfig.onnxruntime.intra_op_num_threads": 1,
         "EngineConfig.onnxruntime.inter_op_num_threads": 1,
@@ -159,14 +274,24 @@ def acceleration_summary() -> dict[str, object]:
     providers = onnx_providers()
     active = providers[0] if providers else "CPUExecutionProvider"
     gpu_name = nvidia_gpu_name()
+    apple_name = apple_gpu_name()
     if active == "CUDAExecutionProvider":
         detail = f"CUDA ({gpu_name or 'NVIDIA GPU'})"
     elif active == "DmlExecutionProvider":
         detail = f"DirectML ({gpu_name or 'GPU'})"
+    elif active == "CoreMLExecutionProvider":
+        detail = (
+            f"CoreML / Metal / ANE ({apple_name or 'Apple Silicon'}, "
+            f"{coreml_compute_units()})"
+        )
     elif _RUNTIME_CPU_FALLBACK is not None:
         detail = _RUNTIME_CPU_FALLBACK
+    elif apple_name and "CoreMLExecutionProvider" not in available_onnx_providers():
+        detail = f"CPU (Apple GPU detected: {apple_name}; CoreML unavailable)"
     elif gpu_name:
-        detail = f"CPU (GPU detected: {gpu_name}; run scripts/setup_gpu_studio.ps1 for CUDA)"
+        detail = (
+            f"CPU (GPU detected: {gpu_name}; run scripts/setup_gpu_studio.ps1 for CUDA)"
+        )
     else:
         detail = "CPU"
     return {
@@ -174,5 +299,6 @@ def acceleration_summary() -> dict[str, object]:
         "providers": providers,
         "gpu_active": active != "CPUExecutionProvider",
         "nvidia_gpu": gpu_name,
+        "apple_gpu": apple_name,
         "detail": detail,
     }

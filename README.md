@@ -1,12 +1,12 @@
 # Textbook Scanner
 
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](https://creativecommons.org/licenses/by-nc-sa/4.0/)
-![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)
+![Platform](https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-blue.svg)
 
-A local-first Windows desktop app: camera photos → corrected pages → one
-searchable, bookmarked PDF per book. **Choose any ordinary image folder on your
-Windows machine.** There is no ownCloud integration, cloud upload, library
-manager or subscription.
+A local-first desktop app for Windows, macOS (Apple Silicon) and Linux: camera
+photos → corrected pages → one searchable, bookmarked PDF per book. **Choose any
+ordinary image folder on your computer.** There is no ownCloud integration,
+cloud upload, library manager or subscription.
 
 ## Installation
 
@@ -30,14 +30,40 @@ optional separate installation; RapidOCR is bundled and works without it.
 
 Double-click **Textbook Scanner.exe** or its Desktop/Start Menu shortcut.
 The single-file release embeds Python, OpenCV, OCRmyPDF, RapidOCR and the pinned
-OCR/layout/dewarp models. It opens a native dark WebView2 window, not a terminal
-or browser tab. Windows 10/11 with Microsoft Edge WebView2 is required.
+OCR/layout/dewarp models. It opens a native dark app window (WebView2 on
+Windows), not a terminal or browser tab. Windows 10/11 with Microsoft Edge
+WebView2 is required.
 
-Books live in `projects/`, and state/logs in `data/`, next to the exe. Keep the
-app in a writable folder. Only one app instance may use a data folder at a time.
-Closing during a job asks before safely cancelling; completed pages and the
+Books live in `projects/`, and state/logs in `data/`, next to the exe on
+Windows/Linux portable builds. On macOS, and when a Windows/Linux install folder
+is read-only, they live in the platform user-data folder (`~/Library/Application
+Support/Textbook Scanner` on macOS, `%LOCALAPPDATA%\Textbook Scanner` on Windows,
+`$XDG_DATA_HOME/textbook-scanner` on Linux). Keep the app in a writable folder
+when you want portable data. Only one app instance may use a data folder at a
+time. Closing during a job asks before safely cancelling; completed pages and the
 last successful PDF are retained. Books can be deleted from the Home list or
 the book setup panel; deletion never removes the original camera folder.
+
+### macOS (Apple Silicon) and Linux
+
+Both platforms run the same local-first FastAPI core, neural OCR/layout/dewarp
+pipeline and native dark app window:
+
+- **macOS 15+ on Apple Silicon (M-series):** native WKWebView window via pyobjc
+  and ONNX Runtime **CoreML** acceleration (GPU + Neural Engine, automatic CPU
+  fallback). From a source checkout:
+  `bash scripts/setup_macos.sh && ./start.sh`.
+  Build a `.app` ZIP with `bash scripts/build_macos.sh`.
+- **Linux x86_64 (glibc 2.34+):** native Qt WebEngine window via PySide6 (LGPLv3)
+  installed by `bash scripts/setup_linux.sh && ./start.sh`; the packaged build
+  bundles Qt so no browser is needed. Build a tarball with
+  `bash scripts/build_linux.sh`; optional per-user menu/shortcut install with
+  `bash scripts/install_linux.sh`. Browser mode remains available with
+  `./start.sh --browser`.
+
+System prerequisites, optional Tesseract setup, build/install steps, CoreML
+environment switches and known platform limits are documented in
+[docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## What's included
 
@@ -72,10 +98,12 @@ the book setup panel; deletion never removes the original camera folder.
 - **Output settings:** choose a **Finished PDF output folder** in Settings for
   automatic export at the end of processing (with collision-safe filename
   suffixing), or use native **Save PDF…** per book. The **System health & models**
-  panel reports bundled models, GPU provider and optional tools.
+  panel reports bundled models, accelerator provider (DirectML, CUDA, CoreML or
+  CPU) and optional tools.
 - **Desktop polish:** bundled offline Inter typography, open-book app icon,
   draggable crop/split/four-corner overlays, hold-to-compare previews, safe
-  single-instance locking and a native dark WebView2 window.
+  single-instance locking and a native dark app window (WebView2, WKWebView or
+  Qt WebEngine depending on platform).
 
 ## Scan a book
 
@@ -84,8 +112,12 @@ the book setup panel; deletion never removes the original camera folder.
    **Continue to setup →**.
 2. In **1. Setup & options**, set the book title/author and options:
    **Split double-page spreads**, OCR language/engine, page shape/DPI, and image
-   cleanup. **auto** page size estimates proportions and uses 297 mm only as a
-   scale reference, not a measurement of the book.
+   cleanup. New books already default to spread splitting on, **Match the book
+   (auto)** page shape, 300 DPI, auto-rotate, curved-edge auto-crop, smart curl
+   correction and lighting leveling at 75%; deep neural unwarp stays opt-in
+   (guarded automatic fallback still runs on difficult pages). **auto** page
+   size estimates proportions and uses 297 mm only as a scale reference, not a
+   measurement of the book.
 3. Optionally upload a separate blank white-sheet photo as a **White-sheet
    light reference**. It is stored separately and excluded from the PDF,
    including an identical renamed file in the image folder.
@@ -204,11 +236,11 @@ next to the original files is not protection against drive failure.
 
 ## Source development
 
-The project pins **Python 3.14.10**, the newest stable Windows interpreter with
-the required ONNX Runtime wheel. `uv.lock` pins the package environment. The
-source package retains Python 3.12+ support; the shipped release is tested on
-the pinned interpreter. Tesseract's available Windows installer remains 5.5.3;
-upstream 5.5.4 has no release assets.
+The project targets **Python 3.14.10** (the pinned interpreter used for builds);
+`uv.lock` pins the cross-platform package environment. The source package retains
+Python 3.12+ support; the shipped release is tested on the pinned interpreter.
+Tesseract's available Windows installer remains 5.5.3; upstream 5.5.4 has no
+release assets.
 
 ```powershell
 uv sync --locked
@@ -216,10 +248,24 @@ uv run --locked python scripts\models.py --download
 uv run --locked python desktop.py
 ```
 
+On macOS and Linux use the setup scripts instead (they install the pinned models
+and, on Linux, the `linux-native` PySide6 extra for the native window):
+
+```bash
+bash scripts/setup_macos.sh   # macOS 15+ Apple Silicon
+bash scripts/setup_linux.sh   # Linux x86_64
+./start.sh
+```
+
 `Textbook Scanner (debug).bat` also opens the native source app. For browser-only
 debugging: `uv run --locked uvicorn textbook_scanner.main:app --host 127.0.0.1 --port 8000`.
 Use `TEXTBOOK_SCANNER_HOME` for isolated source state and
 `TEXTBOOK_SCANNER_MODELS` to share an existing verified model folder.
+`TEXTBOOK_SCANNER_BROWSER=1` forces browser mode on any platform; on macOS and
+Linux the app only falls back to the browser automatically if no native webview
+backend can start. See [docs/PLATFORMS.md](docs/PLATFORMS.md) for CoreML switches
+(`TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS`, `TEXTBOOK_SCANNER_COREML_CACHE_DIR`,
+`TEXTBOOK_SCANNER_FORCE_CPU`).
 
 Model URLs/revisions and SHA-256 checksums are in
 `src/textbook_scanner/models.json`. Downloads are verified and atomic. Both
@@ -254,9 +300,23 @@ bundled in the exe resources, installer `docs/` and portable ZIP. See
 [docs/INSTALLER.md](docs/INSTALLER.md) for build and isolated
 install/upgrade/uninstall testing.
 
+macOS and Linux packages are built natively on their target OS with the shared
+asset collector and the same model/license bundle:
+
+```bash
+# macOS 15+ Apple Silicon -> dist/release/TextbookScanner-<version>-macOS-arm64.zip
+bash scripts/build_macos.sh
+
+# Linux x86_64 -> dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz
+bash scripts/build_linux.sh
+bash scripts/install_linux.sh          # optional per-user menu entry + symlink
+```
+
 The GitHub workflow tests synthetic OCR, pipeline safety, UI/API and restore
-behavior without redistributing private textbook photos. `testdata/`, `data/`,
-`projects/`, models and binaries remain gitignored. No commit/push is automatic.
+behavior without redistributing private textbook photos on Windows,
+`ubuntu-latest` and `macos-15` (Apple Silicon, including a CoreML provider
+registration check). `testdata/`, `data/`, `projects/`, models and binaries
+remain gitignored. No commit/push is automatic.
 
 ## Scope and limitations
 
@@ -267,7 +327,7 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes: [docs/RELEASE_1.2.0.md](docs/RELEASE_1.2.0.md).
+Release notes: [docs/RELEASE_1.3.0.md](docs/RELEASE_1.3.0.md).
 Earlier reviews, audits, research notes and build history are preserved in
 [docs/HISTORY.md](docs/HISTORY.md).
 

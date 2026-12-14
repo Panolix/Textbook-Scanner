@@ -153,6 +153,7 @@ class AuditHardeningTests(unittest.TestCase):
             local_app = Path(tmp) / "LocalApp"
             with (
                 patch.object(settings, "_is_writable_dir", return_value=False),
+                patch("textbook_scanner.settings.sys.platform", "win32"),
                 patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}),
             ):
                 chosen = settings._frozen_app_root()

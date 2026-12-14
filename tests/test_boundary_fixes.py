@@ -1,0 +1,129 @@
+"""Regression tests for spread boundary cropping, spine and warp fixes."""
+
+from __future__ import annotations
+
+import unittest
+
+import cv2
+import numpy as np
+
+from textbook_scanner.pipeline import page_boundary as pb
+
+PAPER = (238, 238, 236)
+
+
+def _count_color(image: np.ndarray, color: tuple[int, int, int], tol: int = 60) -> int:
+    diff = np.abs(image.astype(np.int16) - np.array(color, np.int16)).sum(axis=2)
+    return int((diff < tol).sum())
+
+
+def _wood_scene(h: int = 800, w: int = 1200) -> np.ndarray:
+    rng = np.random.default_rng(7)
+    scene = np.full((h, w, 3), (105, 135, 170), np.uint8)
+    scene = np.clip(
+        scene.astype(np.int16) + rng.integers(-4, 5, scene.shape), 0, 255
+    ).astype(np.uint8)
+    cv2.rectangle(scene, (40, 45), (1160, 755), PAPER, -1)
+    return scene
+
+
+class BoundaryFixTests(unittest.TestCase):
+    def test_spiral_note_block_edge_does_not_capture_middle_spine(self):
+        scene = _wood_scene()
+        # True binding crease at the silhouette midpoint (x = 600).
+        cv2.line(scene, (600, 50), (600, 750), (172, 172, 172), 3)
+        # Bright margin belonging to the right page between crease and block.
+        cv2.rectangle(scene, (608, 300), (632, 340), (40, 180, 40), -1)
+        # Left-page marker.
+        cv2.rectangle(scene, (520, 300), (555, 340), (40, 40, 200), -1)
+        # Dark edge of a spiral note block sitting on the right page, far
+        # enough from the centre to be a false spine candidate.
+        cv2.rectangle(scene, (642, 55), (650, 745), (70, 70, 70), -1)
+        cv2.rectangle(scene, (655, 120), (900, 190), (225, 225, 225), -1)
+
+        boundaries = pb.detect_spread_boundaries(scene)
+        self.assertIsNotNone(boundaries)
+        left, right = boundaries
+        self.assertLess(abs(float(left.right[:, 0].mean()) - 600.0), 4.0)
+        self.assertLess(abs(float(right.left[:, 0].mean()) - 600.0), 4.0)
+        # The right page must start at the binding crease, not the block edge.
+        self.assertLess(float(right.quad[0, 0]), 615.0)
+
+        left_image = pb.warp_boundary_image(scene, left, None)
+        right_image = pb.warp_boundary_image(scene, right, None)
+        self.assertGreater(_count_color(left_image, (40, 40, 200)), 300)
+        self.assertEqual(_count_color(left_image, (40, 180, 40)), 0)
+        self.assertGreater(_count_color(right_image, (40, 180, 40)), 300)
+        self.assertEqual(_count_color(right_image, (40, 40, 200)), 0)
+
+    def test_warm_page_margins_and_dark_content_do_not_shift_outer_edges(self):
+        scene = _wood_scene()
+        # Warm/cream outer margins can resemble desk wood in chroma.
+        cv2.rectangle(scene, (40, 45), (150, 755), (185, 210, 225), -1)
+        cv2.rectangle(scene, (1050, 45), (1160, 755), (185, 210, 225), -1)
+        # Dark photo block inside the left page.
+        cv2.rectangle(scene, (390, 150), (520, 520), (35, 35, 35), -1)
+        cv2.line(scene, (600, 50), (600, 750), (172, 172, 172), 3)
+
+        boundaries = pb.detect_spread_boundaries(scene)
+        self.assertIsNotNone(boundaries)
+        left, right = boundaries
+        self.assertLess(abs(float(left.quad[0, 0]) - 40.0), 9.0)
+        self.assertLess(abs(float(left.quad[3, 0]) - 40.0), 9.0)
+        self.assertLess(abs(float(right.quad[1, 0]) - 1160.0), 9.0)
+        self.assertLess(abs(float(right.quad[2, 0]) - 1160.0), 9.0)
+        for page in (left, right):
+            top_width = np.linalg.norm(page.quad[1] - page.quad[0])
+            bottom_width = np.linalg.norm(page.quad[2] - page.quad[3])
+            self.assertLess(
+                abs(top_width - bottom_width) / max(top_width, bottom_width), 0.04
+            )
+        left_image = pb.warp_boundary_image(scene, left, None)
+        self.assertGreater(_count_color(left_image, (35, 35, 35)), 5000)
+
+    def test_dark_cradle_bar_above_page_is_not_taken_as_page_edge(self):
+        rng = np.random.default_rng(11)
+        scene = np.full((800, 1200, 3), (32, 32, 32), np.uint8)
+        scene = np.clip(
+            scene.astype(np.int16) + rng.integers(-3, 4, scene.shape), 0, 255
+        ).astype(np.uint8)
+        # Dark clamp/cradle bar slightly different from the background.
+        cv2.rectangle(scene, (380, 15), (820, 110), (55, 46, 40), -1)
+        cv2.rectangle(scene, (60, 140), (1140, 720), PAPER, -1)
+        cv2.line(scene, (600, 148), (600, 712), (172, 172, 172), 3)
+
+        boundaries = pb.detect_spread_boundaries(scene)
+        self.assertIsNotNone(boundaries)
+        left, right = boundaries
+        self.assertLess(abs(float(left.quad[0, 1]) - 140.0), 8.0)
+        self.assertLess(abs(float(right.quad[1, 1]) - 140.0), 8.0)
+        self.assertLess(float(left.top[:, 1].max()), 152.0)
+
+    def test_raw_candidate_fit_rejects_bimodal_cover_edge_jump(self):
+        y = np.arange(0, 100, 1.0)
+        rng = np.random.default_rng(3)
+        x = np.where(
+            y <= 65,
+            50.0 + 0.03 * y + rng.normal(0, 0.4, len(y)),
+            20.0 + rng.normal(0, 0.4, len(y)),
+        )
+        fit = pb._fit_candidate_curve(y, x, curvature_limit=15.0)
+        self.assertIsNotNone(fit)
+        self.assertLess(abs(float(pb._eval_curve(fit, 0.0)) - 50.0), 6.0)
+        # Extrapolation to the bottom follows the dominant page edge instead
+        # of diving toward the shifted book-cover cluster or image corner.
+        bottom = float(pb._eval_curve(fit, 100.0))
+        self.assertGreater(bottom, 42.0)
+        self.assertLess(bottom, 62.0)
+
+    def test_eval_curve_extends_linearly_outside_fitted_range(self):
+        fit = (np.array([-40.0, 10.0, 100.0]), 0.0, 100.0, 0.0)
+        # At t=1: value 70, derivative -70; at parameter 125 (t=1.5) the
+        # linear extension gives 35 (quadratic extrapolation would give 25).
+        self.assertAlmostEqual(float(pb._eval_curve(fit, 125.0)), 35.0, places=6)
+        # At t=-1: value 50, derivative 90; parameter -25 (t=-1.5) -> 5.
+        self.assertAlmostEqual(float(pb._eval_curve(fit, -25.0)), 5.0, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,8 @@
-"""One shared, verified asset collection for both PyInstaller distributions."""
+"""One shared, verified asset collection for all PyInstaller distributions."""
 
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import sys
 import tomllib
@@ -18,8 +19,15 @@ def bundle_inputs(root: Path):
         (str(src / "templates"), "textbook_scanner/templates"),
         (str(src / "static"), "textbook_scanner/static"),
         (str(src / "models.json"), "textbook_scanner"),
-        (str(root / "assets/TextbookScanner.ico"), "assets"),
     ]
+    for icon_name in (
+        "TextbookScanner.ico",
+        "TextbookScanner.icns",
+        "TextbookScanner.png",
+    ):
+        icon_path = root / "assets" / icon_name
+        if icon_path.is_file():
+            datas.append((str(icon_path), "assets"))
     for name in (
         "LICENSE",
         "NOTICE",
@@ -61,31 +69,63 @@ def bundle_inputs(root: Path):
     datas.append((str(release_path), "textbook_scanner"))
     datas += copy_metadata("textbook-scanner")
     binaries, hidden = [], collect_submodules("textbook_scanner")
-    for package in (
+    packages = [
         "ocrmypdf",
         "rapidocr",
         "onnxruntime",
         "pypdfium2",
         "pikepdf",
         "webview",
-        "pythonnet",
-        "clr_loader",
         "uvicorn",
-    ):
+    ]
+    # pythonnet/clr_loader only exist on Windows (pywebview's EdgeChromium/WinForms backend).
+    if sys.platform == "win32":
+        packages += ["pythonnet", "clr_loader"]
+    for package in packages:
         package_data, package_bins, package_hidden = collect_all(package)
         datas += package_data
         binaries += package_bins
         hidden += package_hidden
     hidden += [
-        "webview.platforms.edgechromium",
-        "webview.platforms.winforms",
-        "clr",
-        "clr_loader",
-        "pythonnet",
         "uvicorn.logging",
         "uvicorn.loops.auto",
         "uvicorn.protocols.http.auto",
         "uvicorn.protocols.websockets.auto",
         "uvicorn.lifespan.on",
     ]
+    if sys.platform == "win32":
+        hidden += [
+            "webview.platforms.edgechromium",
+            "webview.platforms.winforms",
+            "clr",
+            "clr_loader",
+            "pythonnet",
+        ]
+    elif sys.platform == "darwin":
+        hidden += ["webview.platforms.cocoa"]
+    else:
+        hidden += ["webview.platforms.gtk", "webview.platforms.qt"]
+        # Linux native window: bundle Qt WebEngine (PySide6, LGPLv3) when the
+        # linux-native extra is installed. PyInstaller's PySide6 hooks collect
+        # QtWebEngineProcess, resources, locales and translations.
+        if importlib.util.find_spec("PySide6") is not None and (
+            importlib.util.find_spec("qtpy") is not None
+        ):
+            hidden += [
+                "qtpy",
+                "PySide6.QtCore",
+                "PySide6.QtGui",
+                "PySide6.QtWidgets",
+                "PySide6.QtNetwork",
+                "PySide6.QtWebChannel",
+                "PySide6.QtWebEngineCore",
+                "PySide6.QtWebEngineWidgets",
+            ]
+            for extra_doc, dest in (
+                ("packaging/licenses/LGPL-3.0.txt", "docs/licenses"),
+                ("packaging/qt-linux-notice.txt", "docs"),
+            ):
+                extra_path = root / extra_doc
+                if extra_path.is_file():
+                    datas.append((str(extra_path), dest))
     return datas, binaries, hidden

@@ -52,6 +52,11 @@ pre-0.2 README and dewarp-research snapshots into one place.
   Coons mesh rectification; stronger cubic/multi-pass smart dewarp; guarded
   edge-preserving UVDoc fallback and per-page neural override; four-corner
   camera-photo re-crop override and review UI polish; 176-test regression suite.
+- **2026-12-14 — 1.3.0:** native desktop windows on Windows/macOS/Linux
+  (WebView2, WKWebView, bundled Qt WebEngine), Apple Silicon CoreML acceleration
+  for UVDoc/layout/RapidOCR, platform-aware data paths/Tesseract discovery,
+  macOS `.app` and Linux tarball/install scripts, Unix CI matrix and 195-test
+  regression suite.
 
 Detailed per-release changes remain in the preserved `docs/RELEASE_*.md` files.
 

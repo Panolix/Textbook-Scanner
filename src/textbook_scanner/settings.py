@@ -20,22 +20,40 @@ def _is_writable_dir(path: Path) -> bool:
         return False
 
 
+def _platform_user_data_dir(
+    platform: str | None = None,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Per-user application data folder for Windows, macOS and Linux."""
+    platform = platform or sys.platform
+    env = os.environ if env is None else env
+    home = home or Path.home()
+    if platform == "win32":
+        base = Path(env.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        return base / "Textbook Scanner"
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "Textbook Scanner"
+    base = Path(env.get("XDG_DATA_HOME") or (home / ".local" / "share"))
+    return base / "textbook-scanner"
+
+
 def _frozen_app_root() -> Path:
+    # A signed macOS .app bundle is read-only; user data never lives inside it.
+    if sys.platform == "darwin":
+        return _platform_user_data_dir()
     exe_dir = Path(sys.executable).resolve().parent
     if _is_writable_dir(exe_dir):
         return exe_dir
-    local_app_data = Path(
-        os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
-    )
-    return local_app_data / "Textbook Scanner"
+    # Windows: %LOCALAPPDATA%\Textbook Scanner
+    # Linux (e.g. read-only AppImage/package): $XDG_DATA_HOME/textbook-scanner
+    return _platform_user_data_dir()
 
 
 if getattr(sys, "frozen", False):
-    # PyInstaller: keep user data/projects next to the .exe when writable,
-    # falling back to %LOCALAPPDATA%\Textbook Scanner if installed in Program Files.
-    APP_ROOT = Path(
-        os.environ.get("TEXTBOOK_SCANNER_HOME") or _frozen_app_root()
-    )
+    # PyInstaller: keep user data/projects next to the executable when writable
+    # (portable Windows/Linux builds), otherwise use the platform user-data folder.
+    APP_ROOT = Path(os.environ.get("TEXTBOOK_SCANNER_HOME") or _frozen_app_root())
 else:
     APP_ROOT = Path(
         os.environ.get("TEXTBOOK_SCANNER_HOME", Path(__file__).resolve().parents[2])
@@ -102,10 +120,24 @@ PAGE_SIZES = {
     "a3": (297.0, 420.0),
 }
 
-TESSERACT_CANDIDATES = [
-    Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
-    Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
-]
+if sys.platform == "win32":
+    TESSERACT_CANDIDATES = [
+        Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+        Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+    ]
+elif sys.platform == "darwin":
+    # GUI-launched apps do not inherit the shell PATH; check Homebrew/MacPorts.
+    TESSERACT_CANDIDATES = [
+        Path("/opt/homebrew/bin/tesseract"),
+        Path("/usr/local/bin/tesseract"),
+        Path("/opt/local/bin/tesseract"),
+    ]
+else:
+    TESSERACT_CANDIDATES = [
+        Path("/usr/bin/tesseract"),
+        Path("/usr/local/bin/tesseract"),
+        Path("/snap/bin/tesseract"),
+    ]
 
 
 def ensure_dirs() -> None:
@@ -121,6 +153,44 @@ def find_tesseract() -> Path | None:
         if candidate.exists():
             return candidate
     return None
+
+
+def tesseract_system_tessdata_dirs() -> list[Path]:
+    """Existing tessdata folders shipped with system Tesseract installs."""
+    dirs: list[Path] = []
+    env_prefix = os.environ.get("TESSDATA_PREFIX")
+    if env_prefix:
+        dirs.append(Path(env_prefix))
+    tesseract = find_tesseract()
+    if tesseract is not None:
+        dirs.append(tesseract.parent / "tessdata")
+        # Homebrew and /usr/local installs keep shared data under share/tessdata.
+        dirs.append(tesseract.parent.parent / "share" / "tessdata")
+        dirs.append(tesseract.parent.parent / "share" / "tesseract-ocr" / "tessdata")
+    if sys.platform == "darwin":
+        dirs.extend(
+            [
+                Path("/opt/homebrew/share/tessdata"),
+                Path("/usr/local/share/tessdata"),
+                Path("/opt/local/share/tessdata"),
+            ]
+        )
+    elif sys.platform != "win32":
+        dirs.extend(
+            [
+                Path("/usr/share/tesseract-ocr/5/tessdata"),
+                Path("/usr/share/tesseract-ocr/4.00/tessdata"),
+                Path("/usr/share/tessdata"),
+                Path("/usr/local/share/tessdata"),
+            ]
+        )
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for directory in dirs:
+        if directory not in seen and directory.is_dir():
+            seen.add(directory)
+            unique.append(directory)
+    return unique
 
 
 def tesseract_version() -> str | None:
@@ -178,11 +248,10 @@ def tesseract_env() -> dict[str, str]:
 def has_tesseract_german() -> bool:
     if (TESSDATA_DIR / "deu.traineddata").exists():
         return True
-    tesseract = find_tesseract()
-    if tesseract:
-        default = tesseract.parent / "tessdata" / "deu.traineddata"
-        return default.exists()
-    return False
+    return any(
+        (directory / "deu.traineddata").exists()
+        for directory in tesseract_system_tessdata_dirs()
+    )
 
 
 def ocrmypdf_version() -> str | None:

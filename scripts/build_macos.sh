@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Build "Textbook Scanner.app" and a distributable ZIP on macOS (Apple Silicon).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+export PATH="$HOME/.local/bin:$PATH"
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "The macOS .app bundle must be built on macOS." >&2
+  exit 1
+fi
+ARCH="$(uname -m)"
+if [[ "$ARCH" != "arm64" ]]; then
+  echo "Warning: official macOS builds target Apple Silicon (arm64); building on $ARCH." >&2
+fi
+
+uv sync --locked
+uv run --locked python scripts/models.py --download
+
+VERSION="$(uv run --locked python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+
+uv run --locked pyinstaller --noconfirm --clean TextbookScannerMac.spec
+
+APP="dist/Textbook Scanner.app"
+if [[ ! -d "$APP" ]]; then
+  echo "Build failed: $APP was not created." >&2
+  exit 1
+fi
+
+# Ad-hoc verification of the bundle signature PyInstaller applied.
+codesign --verify --deep --strict "$APP" || true
+
+mkdir -p dist/release
+ZIP="dist/release/TextbookScanner-${VERSION}-macOS-${ARCH}.zip"
+rm -f "$ZIP"
+ditto -c -k --keepParent "$APP" "$ZIP"
+(
+  cd dist/release
+  shasum -a 256 "$(basename "$ZIP")" > "SHA256SUMS-macos-${ARCH}.txt"
+)
+
+echo ""
+echo "Built: $ZIP"
+echo "Checksums: dist/release/SHA256SUMS-macos-${ARCH}.txt"
+echo "Note: unsigned/ad-hoc builds require right-click > Open (or removing the quarantine attribute) on first launch."

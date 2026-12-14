@@ -30,3 +30,52 @@ jobs:
         run: uv run --locked python scripts/models.py --download
       - name: Unit, safety, UI/API, restore and synthetic OCR regressions
         run: uv run --locked python -m unittest discover -s tests -v
+
+  unix:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS Apple Silicon (CoreML)
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TEXTBOOK_SCANNER_CORPUS: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Static lint check (ruff)
+        run: uv tool run ruff check src tests desktop.py
+      - name: Install optional Classic OCR (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu
+      - name: Install optional Classic OCR (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tesseract
+      - name: Download and verify pinned model assets
+        run: uv run --locked python scripts/models.py --download
+      - name: Unit, safety, UI/API, restore and synthetic OCR regressions
+        run: uv run --locked python -m unittest discover -s tests -v
+      - name: Verify CoreML execution provider (macOS Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          uv run --locked python - <<'PY'
+          import platform
+          from textbook_scanner import gpu
+
+          print("platform:", platform.system(), platform.machine())
+          providers = gpu.available_onnx_providers()
+          print("available providers:", providers)
+          assert "CoreMLExecutionProvider" in providers, providers
+          assert "CoreMLExecutionProvider" in gpu.onnx_providers(), gpu.onnx_providers()
+          print("acceleration:", gpu.acceleration_summary()["detail"])
+          PY

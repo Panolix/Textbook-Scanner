@@ -1,4 +1,10 @@
-"""Native Windows window for Textbook Scanner (WebView2, no terminal/browser tab)."""
+"""Desktop window for Textbook Scanner.
+
+Uses the native webview on each platform (WebView2 on Windows, WKWebView on
+macOS, WebKitGTK/Qt on Linux when installed). When no native webview backend is
+available on macOS/Linux, or TEXTBOOK_SCANNER_BROWSER=1 is set, the local
+server opens in the system default browser instead.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +14,14 @@ import logging
 from logging.handlers import RotatingFileHandler
 import multiprocessing
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
 import traceback
+import webbrowser
 from pathlib import Path
 
 import requests
@@ -82,13 +91,132 @@ def _log(message: str) -> None:
         fh.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {message.rstrip()}\n")
 
 
+_CLOSE_PROMPT = (
+    "A book job is still running. Cancel it safely and close?\n\n"
+    "Completed pages and the previous PDF will be kept."
+)
+
+
 def _message_box(message: str) -> None:
-    if sys.platform != "win32":
-        return
+    """Show a blocking startup error using the platform's native dialog."""
     try:
-        ctypes.windll.user32.MessageBoxW(0, message, "Textbook Scanner", 0x10)
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(0, message, "Textbook Scanner", 0x10)
+            return
+        if sys.platform == "darwin":
+            subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    'display alert "Textbook Scanner" message (item 1 of argv) as critical',
+                    "-e",
+                    "end run",
+                    message,
+                ],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            return
+        for command in (
+            ["zenity", "--error", "--title=Textbook Scanner", f"--text={message}"],
+            ["kdialog", "--title", "Textbook Scanner", "--error", message],
+        ):
+            if shutil.which(command[0]):
+                subprocess.run(command, capture_output=True, timeout=30, check=False)
+                return
     except Exception:
         pass
+
+
+def _confirm_close() -> bool:
+    """Ask before cancelling active jobs; a missing dialog allows closing."""
+    # Zenity/kdialog or the Qt fallback below cover normal Linux desktops.
+    if sys.platform == "win32":
+        try:
+            answer = ctypes.windll.user32.MessageBoxW(
+                0, _CLOSE_PROMPT, "Textbook Scanner", 0x34
+            )
+            return answer == 6
+        except Exception:
+            return True
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    'display alert "Textbook Scanner" message (item 1 of argv) '
+                    'buttons {"Cancel", "Close"} default button "Close" '
+                    'cancel button "Cancel"',
+                    "-e",
+                    "end run",
+                    _CLOSE_PROMPT,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if result.returncode == 0:
+                return result.stdout.strip() == "Close"
+            return True
+        except Exception:
+            return True
+    for command in (
+        [
+            "zenity",
+            "--question",
+            "--title=Textbook Scanner",
+            f"--text={_CLOSE_PROMPT}",
+            "--ok-label=Close",
+            "--cancel-label=Cancel",
+        ],
+        [
+            "kdialog",
+            "--title",
+            "Textbook Scanner",
+            "--warningyesno",
+            _CLOSE_PROMPT,
+            "--yes-label",
+            "Close",
+            "--no-label",
+            "Cancel",
+        ],
+    ):
+        if shutil.which(command[0]):
+            try:
+                return subprocess.run(command, timeout=120, check=False).returncode == 0
+            except Exception:
+                return True
+    # No zenity/kdialog: when the Qt window is running, use its native message box.
+    try:
+        from qtpy.QtWidgets import QApplication, QMessageBox
+
+        if QApplication.instance() is not None:
+            answer = QMessageBox.warning(
+                None,
+                "Textbook Scanner",
+                _CLOSE_PROMPT,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return answer == QMessageBox.StandardButton.Yes
+    except Exception:
+        pass
+    return True
+
+
+def _browser_mode_requested() -> bool:
+    return os.environ.get("TEXTBOOK_SCANNER_BROWSER", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 
 
 def _free_port() -> int:
@@ -150,15 +278,50 @@ _SPLASH_HTML = """<!doctype html>
 
 
 def _app_icon_path() -> str | None:
+    if sys.platform == "win32":
+        filename = "TextbookScanner.ico"
+    elif sys.platform == "darwin":
+        filename = "TextbookScanner.icns"
+    else:
+        filename = "TextbookScanner.png"
     candidates = []
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        candidates.append(Path(sys._MEIPASS) / "assets" / "TextbookScanner.ico")
-    candidates.append(Path(__file__).resolve().parent / "assets" / "TextbookScanner.ico")
-    candidates.append(settings.APP_ROOT / "assets" / "TextbookScanner.ico")
+        candidates.append(Path(sys._MEIPASS) / "assets" / filename)
+    candidates.append(Path(__file__).resolve().parent / "assets" / filename)
+    candidates.append(settings.APP_ROOT / "assets" / filename)
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
     return None
+
+
+def _serve_in_browser(
+    url: str,
+    server_done: threading.Event,
+    server_errors: list[BaseException],
+) -> None:
+    """Serve the UI in the system default browser until interrupted."""
+    _wait_for_server(url, server_done, server_errors)
+    if not os.environ.get("TEXTBOOK_SCANNER_NO_BROWSER"):
+        try:
+            webbrowser.open(url, new=1)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        print(f"Textbook Scanner is running at {url} (Ctrl+C to stop)", flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+    autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
+    if autoclose:
+        deadline = time.time() + float(autoclose)
+        while time.time() < deadline and not server_done.is_set():
+            time.sleep(0.2)
+        return
+    try:
+        while not server_done.wait(0.5):
+            pass
+    except KeyboardInterrupt:
+        pass
 
 
 def main() -> None:
@@ -198,75 +361,93 @@ def main() -> None:
             server_done.set()
 
     threading.Thread(target=serve, name="textbook-server", daemon=True).start()
-    try:
-        import webview
+    autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
+    use_browser = _browser_mode_requested()
+    window = None
+    loaded = threading.Event()
 
-        api = DesktopAPI(url)
-        window = webview.create_window(
-            "Textbook Scanner",
-            html=_SPLASH_HTML,
-            width=1440,
-            height=1000,
-            min_size=(1000, 700),
-            confirm_close=False,
-            js_api=api,
-        )
-        api._window = window
+    def closing():
+        with db.connect() as connection:
+            active = connection.execute(
+                "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+            ).fetchone()
+        if active:
+            if not _confirm_close():
+                return False
+            manager.cancel_all()
+            manager.wait_idle(timeout=5.0)
+        return True
 
-        def closing():
-            with db.connect() as connection:
-                active = connection.execute(
-                    "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
-                ).fetchone()
-            if active:
-                if sys.platform == "win32":
-                    try:
-                        answer = ctypes.windll.user32.MessageBoxW(
-                            0,
-                            "A book job is still running. Cancel it safely and close?\n\nCompleted pages and the previous PDF will be kept.",
-                            "Textbook Scanner",
-                            0x34,
-                        )
-                        if answer != 6:
-                            return False
-                    except Exception:
-                        pass
-                manager.cancel_all()
-                manager.wait_idle(timeout=5.0)
-            return True
-
-        window.events.closing += closing
-
-        autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
-
-        def boot_ui() -> None:
+    def boot_ui() -> None:
+        try:
+            _wait_for_server(url, server_done, server_errors)
+            window.load_url(url)
+            loaded.set()
+        except Exception as exc:  # noqa: BLE001
+            _log("desktop server wait failed:\n" + traceback.format_exc())
+            _message_box(
+                "Textbook Scanner could not start its local service.\n\n"
+                f"{exc}\n\nDetails: {LOG_PATH}"
+            )
             try:
-                _wait_for_server(url, server_done, server_errors)
-                window.load_url(url)
-            except Exception as exc:  # noqa: BLE001
-                _log("desktop server wait failed:\n" + traceback.format_exc())
+                window.destroy()
+            except Exception:
+                pass
+            return
+        if autoclose:
+            time.sleep(float(autoclose))
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+    if not use_browser:
+        try:
+            if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
+                # The bundled Qt WebEngine has no system SUID sandbox helper; it only
+                # renders this local, same-origin UI. Source runs keep Qt's sandbox.
+                os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+                os.environ.setdefault("PYWEBVIEW_GUI", "qt")
+            import webview
+
+            api = DesktopAPI(url)
+            window = webview.create_window(
+                "Textbook Scanner",
+                html=_SPLASH_HTML,
+                width=1440,
+                height=1000,
+                min_size=(1000, 700),
+                confirm_close=False,
+                background_color="#0a0d12",
+                js_api=api,
+            )
+            api._window = window
+            window.events.closing += closing
+            webview.start(func=boot_ui, icon=_app_icon_path())
+            return
+        except Exception as exc:  # noqa: BLE001
+            if sys.platform == "win32" and not use_browser:
+                _log("desktop startup failed:\n" + traceback.format_exc())
                 _message_box(
-                    "Textbook Scanner could not start its local service.\n\n"
+                    "Textbook Scanner could not open its window.\n\n"
                     f"{exc}\n\nDetails: {LOG_PATH}"
                 )
-                try:
-                    window.destroy()
-                except Exception:
-                    pass
+                raise
+            _log(
+                f"native window unavailable ({type(exc).__name__}: {exc}); "
+                "falling back to the default browser\n" + traceback.format_exc()
+            )
+            if loaded.is_set():
                 return
-            if autoclose:
-                time.sleep(float(autoclose))
-                try:
-                    window.destroy()
-                except Exception:
-                    pass
+    else:
+        _log("browser mode requested via TEXTBOOK_SCANNER_BROWSER")
 
-        icon_path = _app_icon_path()
-        webview.start(func=boot_ui, icon=icon_path)
+    try:
+        _serve_in_browser(url, server_done, server_errors)
     except Exception as exc:  # noqa: BLE001
-        _log("desktop startup failed:\n" + traceback.format_exc())
+        _log("browser fallback failed:\n" + traceback.format_exc())
         _message_box(
-            "Textbook Scanner could not open its window.\n\n"
+            "Textbook Scanner could not start its local service.\n\n"
             f"{exc}\n\nDetails: {LOG_PATH}"
         )
         raise
