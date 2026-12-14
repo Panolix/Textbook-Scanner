@@ -22,6 +22,7 @@ from ..provenance import (
     file_hash,
     prep_key,
     project_for_job,
+    read_json,
     reference_hash,
     reference_path,
     require_current_import,
@@ -37,9 +38,21 @@ from .calibration import (
 from .dewarp import dewarp_page
 from .import_images import make_thumb_from_image
 from .orientation import apply_rotation, detect_rotation
-from .page_geometry import find_page_quad, order_points, single_page_aspect
-from .smart_dewarp import smart_dewarp_page
-from .spread import _quad_angles_ok, bright_page_box, crop_box, warp_spread_page
+from .page_boundary import warp_boundary_image
+from .page_geometry import (
+    find_page_boundary,
+    find_page_quad as find_page_quad,
+    normalize_quad_fraction,
+    order_points,
+    single_page_aspect,
+)
+from .smart_dewarp import neural_dewarp_page, smart_dewarp_page
+from .spread import (
+    _quad_angles_ok,
+    bright_page_box,
+    crop_box,
+    warp_spread_page,
+)
 
 
 def read_bgr(path: Path) -> np.ndarray:
@@ -243,12 +256,16 @@ def reduce_glare(image: np.ndarray) -> np.ndarray:
     local_floor = cv2.resize(ink_floor, (w, h), interpolation=cv2.INTER_LINEAR)
     # Stretch only pixels sitting below the bright paper surface back toward true dark ink.
     below = np.maximum(0.0, local_paper - luma)
-    span = np.maximum(24.0, local_paper - np.minimum(local_paper - 24.0, local_floor * 0.85))
+    span = np.maximum(
+        24.0, local_paper - np.minimum(local_paper - 24.0, local_floor * 0.85)
+    )
     normalized = np.clip(1.0 - (below / span), 0.0, 1.0)
-    gamma_l = np.clip((normalized ** 1.45) * 246.0, 0.0, 255.0)
+    gamma_l = np.clip((normalized**1.45) * 246.0, 0.0, 255.0)
     # Only darken ink/midtones inside glare; keep white paper background bright.
     mask = veil * np.clip((local_paper - luma - 6.0) / 28.0, 0.0, 1.0) * 0.80
-    lab[..., 0] = np.clip(luma * (1.0 - mask) + np.minimum(luma, gamma_l) * mask, 0.0, 255.0)
+    lab[..., 0] = np.clip(
+        luma * (1.0 - mask) + np.minimum(luma, gamma_l) * mask, 0.0, 255.0
+    )
     return cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
@@ -395,8 +412,7 @@ def _preprocess_one_page(
         source = Path(page["source_path"])
         revision = prep_key(project, page, calibration_hash=calibration_hash)
         work_path = (
-            work_dir
-            / f"page_{page_no:04d}_{revision[:12]}_{uuid.uuid4().hex[:8]}.jpg"
+            work_dir / f"page_{page_no:04d}_{revision[:12]}_{uuid.uuid4().hex[:8]}.jpg"
         )
         if (
             use_cache
@@ -408,7 +424,6 @@ def _preprocess_one_page(
         ):
             logs.append(f"Page {page_no}: reused validated preprocessing")
             return "cached", page["id"], None, logs
-        image = read_bgr(source)
         # Keep import-stage provenance, but drop stale processing flags.
         flags = [
             flag
@@ -441,13 +456,61 @@ def _preprocess_one_page(
                 for flag in flags
                 if not flag.startswith(("rotated:", "page_rectified"))
             ]
-        if "single_page" in flags and "low_edge_confidence" in (
-            page["flags"] or ""
-        ):
+        if "single_page" in flags and "low_edge_confidence" in (page["flags"] or ""):
             flags.append("low_edge_confidence")
+        override_quad = None
+        if page["quad_override"]:
+            try:
+                override_quad = normalize_quad_fraction(
+                    json.loads(page["quad_override"])
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Manual page corners are invalid: {exc}") from exc
+        override_geometry = None
+        if override_quad is not None:
+            original = Path(page["original_path"]) if page["original_path"] else None
+            if original is None or not original.is_file():
+                raise ValueError(
+                    "Camera photo is unavailable for this legacy import; re-import "
+                    "the photos before using manual page corners"
+                )
+            source_geometry = read_json(geometry_path(source), {})
+            if not isinstance(source_geometry, dict):
+                source_geometry = {}
+            rotation = source_geometry.get("rotation", 0)
+            if rotation not in (0, 90, 180, 270):
+                rotation = 0
+            camera_upright = read_bgr(original)
+            if rotation:
+                camera_upright = apply_rotation(camera_upright, rotation)
+            cam_h, cam_w = camera_upright.shape[:2]
+            quad_pixels = np.asarray(override_quad, np.float32) * np.array(
+                [float(cam_w - 1), float(cam_h - 1)], np.float32
+            )
+            aspect = single_page_aspect(
+                quad_pixels,
+                project["page_size"],
+                project["page_width_mm"],
+                project["page_height_mm"],
+            )
+            frame_size = source_geometry.get("frame_size")
+            if not (isinstance(frame_size, (list, tuple)) and len(frame_size) == 2):
+                frame_size = [cam_w, cam_h]
+            override_geometry = {
+                "frame_size": list(frame_size),
+                "rotation": rotation,
+                "quad": quad_pixels.tolist(),
+                "aspect": aspect,
+            }
+            image = warp_spread_page(camera_upright, quad_pixels, aspect)
+            flags.extend(["manual_quad", "page_rectified"])
+            logs.append(
+                f"Page {page_no}: rebuilt from the camera photo with manual page corners"
+            )
+        else:
+            image = read_bgr(source)
 
-        # Correct in source coordinates before any additional rotation or
-        # UVDoc. Split-page references follow the import's exact geometry.
+        # Correct lighting in the page coordinate system before further processing.
         if reference is not None:
             if external_reference:
                 try:
@@ -455,54 +518,44 @@ def _preprocess_one_page(
                         reference,
                         source,
                         "split_spread" in flags or "single_page" in flags,
+                        geometry_override=override_geometry,
                     )
                     if not reference_covers_page(mapped_reference):
-                        raise ValueError(
-                            "Sheet does not cover this page's image area"
-                        )
+                        raise ValueError("Sheet does not cover this page's image area")
                 except ValueError as exc:
                     # Handheld/casual reference shots still supply a useful
                     # global white point. Do not stretch or extrapolate a
                     # shading map, and do not block the book pipeline.
                     image = np.clip(
-                        np.rint(
-                            image.astype(np.float32) * wb_gains.reshape(1, 1, 3)
-                        ),
+                        np.rint(image.astype(np.float32) * wb_gains.reshape(1, 1, 3)),
                         0,
                         255,
                     ).astype(np.uint8)
                     flags.extend(["reference_wb", "reference_wb_only"])
-                    logs.append(
-                        f"Page {page_no}: reference white balance only ({exc})"
-                    )
+                    logs.append(f"Page {page_no}: reference white balance only ({exc})")
                 else:
                     image = apply_flatfield(image, mapped_reference)
                     flags.extend(["flatfield", "reference_wb"])
-            else:
+            elif override_geometry is None:
                 image = apply_flatfield(image, reference)
                 flags.extend(["flatfield", "reference_wb"])
+            else:
+                logs.append(
+                    f"Page {page_no}: legacy page reference skipped for manual camera crop"
+                )
 
-        if page["crop_override"]:
-            x0, y0, x1, y1 = json.loads(page["crop_override"])
-            h, w = image.shape[:2]
-            image = image[
-                round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)
-            ]
-            if min(image.shape[:2]) < 10:
-                raise ValueError("Manual crop is too small")
-            flags.append("manual_crop")
         already_rotated = (
             "orientation_attempted" in flags
             or "orientation_checked" in flags
             or any(flag.startswith("rotated:") for flag in flags)
         )
-        if project["auto_rotate"] and not already_rotated:
+        if project["auto_rotate"] and not already_rotated and override_quad is None:
             angle = detect_rotation(image, language=project["ocr_language"])
             if angle:
                 image = apply_rotation(image, angle)
                 flags.append(f"rotated:{angle}")
                 logs.append(f"Page {page_no}: rotated {angle}°")
-        elif already_rotated:
+        elif already_rotated or override_quad is not None:
             logs.append(f"Page {page_no}: using orientation checked at import")
 
         # Bring existing raw single-page imports through the same known-
@@ -510,19 +563,20 @@ def _preprocess_one_page(
         # a processing flag, not import provenance: every rerun starts raw.
         if (
             project["smart_crop"]
-            and not page["crop_override"]
             and "split_spread" not in flags
             and "single_page" not in flags
+            and "page_rectified" not in flags
+            and "page_warped" not in flags
         ):
-            quad = find_page_quad(image)
-            if quad is not None:
+            boundary = find_page_boundary(image)
+            if boundary is not None:
                 aspect = single_page_aspect(
-                    quad,
+                    boundary.quad,
                     project["page_size"],
                     project["page_width_mm"],
                     project["page_height_mm"],
                 )
-                image = warp_spread_page(image, quad, aspect)
+                image = warp_boundary_image(image, boundary, aspect)
                 flags.append("page_warped")
             else:
                 flags.append("low_edge_confidence")
@@ -542,13 +596,15 @@ def _preprocess_one_page(
                 logs.append(f"Page {page_no}: UVDoc dewarp failed: {exc}")
                 flags.append("dewarp_failed")
         elif project["dewarp"]:
-            # UVDoc zooms and shifts the page. Once the four-point warp
-            # has squared it, that only eats the margins.
             logs.append(
-                f"Page {page_no}: page already flattened by the four-point "
-                "warp; skipping UVDoc"
+                f"Page {page_no}: geometry rectified page; neural unwarp will run "
+                "with edge-preserving normalization and quality guards"
             )
 
+        # Preserve the pre-tone raster for the neural unwarp candidate: UVDoc
+        # was trained on natural photos, so lighting leveling before it can
+        # change its predicted grid.
+        tone_source = image
         if project["auto_wb"] and reference is None:
             image = auto_white_balance(image)
             flags.append("auto_wb")
@@ -557,13 +613,9 @@ def _preprocess_one_page(
             # The page was already warped to a straight paper rectangle at
             # import; re-detecting edges here would only crop it again.
             logs.append(f"Page {page_no}: using import-rectified page")
-        elif (
-            "split_spread" in flags
-            and project["smart_crop"]
-            and not page["crop_override"]
-        ):
-            quad = find_page_quad(image)
-            if quad is None and project["smart_crop"]:
+        elif "split_spread" in flags and project["smart_crop"]:
+            boundary = find_page_boundary(image)
+            if boundary is None and project["smart_crop"]:
                 box = bright_page_box(image)
                 if box is not None and (
                     box[2] >= image.shape[1] * 0.75 and box[3] >= image.shape[0] * 0.75
@@ -571,42 +623,58 @@ def _preprocess_one_page(
                     image = crop_box(image, box, margin_ratio=0.012)
                     flags.append("smart_crop")
                     logs.append(f"Page {page_no}: smart-cropped to page area")
-                    quad = find_page_quad(image)
-            if quad is not None:
+                    boundary = find_page_boundary(image)
+            if boundary is not None:
+                quad = boundary.quad
                 qh, qw = image.shape[:2]
-                q_w = (float(np.linalg.norm(quad[1] - quad[0])) + float(np.linalg.norm(quad[2] - quad[3]))) * 0.5
-                q_h = (float(np.linalg.norm(quad[3] - quad[0])) + float(np.linalg.norm(quad[2] - quad[1]))) * 0.5
-                if not _quad_angles_ok(quad, 78.0, 102.0) or q_w < qw * 0.78 or q_h < qh * 0.78:
-                    quad = None
-            if quad is None:
+                q_w = (
+                    float(np.linalg.norm(quad[1] - quad[0]))
+                    + float(np.linalg.norm(quad[2] - quad[3]))
+                ) * 0.5
+                q_h = (
+                    float(np.linalg.norm(quad[3] - quad[0]))
+                    + float(np.linalg.norm(quad[2] - quad[1]))
+                ) * 0.5
+                if (
+                    not _quad_angles_ok(quad, 78.0, 102.0)
+                    or q_w < qw * 0.77
+                    or q_h < qh * 0.77
+                ):
+                    boundary = None
+            if boundary is None:
                 # Do not crop blindly: keeping the frame is safer than
                 # cutting a map or a poster. The flag tells the user to
                 # review the page.
                 flags.append("low_edge_confidence")
                 logs.append(f"Page {page_no}: page edge not found; keeping full frame")
             else:
-                image = warp_page(image, quad)
+                image = warp_boundary_image(image, boundary, None)
 
         if "page_rectified" in flags or "page_warped" in flags:
             # The four-point warp already squared the page, and Hough
             # deskew on an illustration-heavy page tends to over-rotate.
             logs.append(f"Page {page_no}: page already squared by the four-point warp")
-        elif (
-            "split_spread" in flags
-            and project["smart_crop"]
-            and not page["crop_override"]
-        ):
+        elif "split_spread" in flags and project["smart_crop"]:
             image, angle = deskew(image)
             if abs(angle) >= 0.25:
                 flags.append(f"deskewed:{angle:.2f}")
 
-        # Uncertain pages keep their outer margins; manual crops are explicit.
+        # Crop percentages refer to the rectified page before manual rotation.
+        if page["crop_override"]:
+            x0, y0, x1, y1 = json.loads(page["crop_override"])
+            h, w = image.shape[:2]
+            image = image[round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)]
+            if min(image.shape[:2]) < 10:
+                raise ValueError("Manual crop is too small")
+            flags.append("manual_crop")
         if page["rotation_override"]:
             image = apply_rotation(image, page["rotation_override"])
             flags.append(f"manual_rotation:{page['rotation_override']}")
         side = page["side"] if "side" in page.keys() and page["side"] else "single"
         proj_keys = set(project.keys()) if hasattr(project, "keys") else set(project)
-        raw_strength = project["lighting_strength"] if "lighting_strength" in proj_keys else 75
+        raw_strength = (
+            project["lighting_strength"] if "lighting_strength" in proj_keys else 75
+        )
         light_strength = max(0.25, min(1.0, float(raw_strength) / 100.0))
         if project["level_lighting"] and "flatfield" not in flags:
             image = level_page_lighting(image, side=side, strength=light_strength)
@@ -614,7 +682,11 @@ def _preprocess_one_page(
             logs.append(
                 f"Page {page_no}: leveled uneven lighting (strength {int(round(light_strength * 100))}%)"
             )
-        if proj_keys and project["glare_reduction"] if "glare_reduction" in proj_keys else False:
+        if (
+            proj_keys and project["glare_reduction"]
+            if "glare_reduction" in proj_keys
+            else False
+        ):
             image = reduce_glare(image)
             flags.append("glare_reduced")
             logs.append(f"Page {page_no}: reduced overhead highlight glare")
@@ -626,8 +698,15 @@ def _preprocess_one_page(
             "metrics": {},
         }
         use_curl = curl_enabled(project, page)
+        curl_override = (
+            page["curl_override"] if "curl_override" in page.keys() else "inherit"
+        )
+        neural_requested = curl_override != "off" and (
+            bool(project["dewarp"]) or curl_override == "neural"
+        )
         before_dewarp_image = None
-        if use_curl and ("page_rectified" in flags or "page_warped" in flags):
+        geometry_flags = "page_rectified" in flags or "page_warped" in flags
+        if use_curl and geometry_flags:
             try:
                 # Run curl correction before downsampling so remapping samples full camera detail.
                 correction = smart_dewarp_page(
@@ -666,6 +745,81 @@ def _preprocess_one_page(
                 "reason": "page_geometry_uncertain",
                 "metrics": {},
             }
+        if geometry_flags and "dewarped" not in flags and curl_override != "off":
+            smart_metrics = report.get("metrics") or {}
+            strong_curl_evidence = (
+                report.get("status") in ("skipped", "review")
+                and float(smart_metrics.get("curl_before", 0.0)) >= 1.5
+                and int(smart_metrics.get("lines_before", 0)) >= 4
+            )
+            try_neural = neural_requested or strong_curl_evidence
+            if try_neural:
+                try:
+                    use_tone_source = report.get("status") != "accepted"
+                    neural_input = tone_source if use_tone_source else image
+                    neural = neural_dewarp_page(
+                        neural_input,
+                        project["ocr_language"] or "deu",
+                        None,
+                        side,
+                        force=neural_requested,
+                    )
+                    logs.append(
+                        f"Page {page_no}: neural unwarp check {neural.status} — "
+                        f"{neural.reason.replace('_', ' ')}"
+                    )
+                    if neural.status == "accepted":
+                        if before_dewarp_image is None:
+                            before_dewarp_image = image
+                        corrected = neural.image
+                        if use_tone_source:
+                            # Re-apply the same tone pipeline to the unwarped page.
+                            if "auto_wb" in flags:
+                                corrected = auto_white_balance(corrected)
+                            if "leveled_lighting" in flags:
+                                corrected = level_page_lighting(
+                                    corrected, side=side, strength=light_strength
+                                )
+                            if "glare_reduced" in flags:
+                                corrected = reduce_glare(corrected)
+                        image = corrected
+                        if "dewarp_review" in flags:
+                            flags = [flag for flag in flags if flag != "dewarp_review"]
+                        flags.append("neural_dewarped")
+                        report = {
+                            "status": "accepted",
+                            "reason": neural.reason,
+                            "metrics": {
+                                **neural.metrics,
+                                "smart_trial": report,
+                            },
+                        }
+                    elif not smart_metrics or report.get("status") != "accepted":
+                        if neural.status == "review":
+                            report = {
+                                "status": "review",
+                                "reason": neural.reason,
+                                "metrics": neural.metrics,
+                            }
+                            if "dewarp_review" not in flags:
+                                flags.append("dewarp_review")
+                        else:
+                            report.setdefault("metrics", {})["neural"] = {
+                                "status": neural.status,
+                                "reason": neural.reason,
+                            }
+                    else:
+                        report.setdefault("metrics", {})["neural"] = {
+                            "status": neural.status,
+                            "reason": neural.reason,
+                        }
+                except Exception as exc:  # noqa: BLE001
+                    logs.append(
+                        f"Page {page_no}: neural unwarp check unavailable; keeping page ({exc})"
+                    )
+                    if report.get("status") != "accepted":
+                        if "dewarp_review" not in flags:
+                            flags.append("dewarp_review")
         image, dpi_meta = fit_to_page(
             image,
             project["page_size"],
@@ -673,15 +827,16 @@ def _preprocess_one_page(
             project["page_width_mm"],
             project["page_height_mm"],
         )
+        dewarped = "smart_dewarped" in flags or "neural_dewarped" in flags
         was_resampled = (
             "page_rectified" in flags
             or "page_warped" in flags
-            or "smart_dewarped" in flags
+            or dewarped
             or "dewarped" in flags
             or any(f.startswith("deskewed:") for f in flags)
         )
         if was_resampled:
-            clarity_amount = 0.08 if "smart_dewarped" in flags else 0.22
+            clarity_amount = 0.08 if dewarped else 0.22
             image = restore_text_crispness(image, amount=clarity_amount)
             flags.append("clarity_restored")
         if before_dewarp_image is not None:
@@ -696,7 +851,7 @@ def _preprocess_one_page(
                 before_fitted = restore_text_crispness(before_fitted, amount=0.22)
             save_jpeg(before_fitted, before_dewarp, before_dpi)
             report["before_hash"] = file_hash(before_dewarp)
-        if "smart_dewarped" not in flags:
+        if not dewarped:
             before_dewarp.unlink(missing_ok=True)
         write_json(report_path, report)
         if max(image.shape[:2]) < 1500:

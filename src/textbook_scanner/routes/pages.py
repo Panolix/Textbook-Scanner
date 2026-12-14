@@ -14,10 +14,63 @@ from .. import db
 from ..jobs import ProjectBusy, manager
 from ..pipeline.calibration import geometry_path
 from ..pipeline.import_images import load_rgb
+from ..pipeline.page_geometry import normalize_quad_fraction
 from ..provenance import dewarp_paths, output_pages, parse_json, read_json
 from .shared import PageEdit, _save_manifest, published_ocr_checks, templates
 
 router = APIRouter()
+
+
+def _auto_quad_fractions(source: Path, side: str) -> list[list[float]]:
+    """Suggested page-region corners in upright camera-frame fractions."""
+    metadata = geometry_path(source)
+    geometry = read_json(metadata, {}) if metadata.is_file() else {}
+    if not isinstance(geometry, dict):
+        geometry = {}
+    frame = geometry.get("frame_size")
+    if isinstance(frame, (list, tuple)) and len(frame) == 2:
+        width, height = float(frame[0]), float(frame[1])
+    else:
+        try:
+            image = load_rgb(source)
+            width, height = float(image.width), float(image.height)
+        except Exception:  # noqa: BLE001
+            width, height = 1.0, 1.0
+    rotation = geometry.get("rotation", 0)
+    if rotation in (90, 270):
+        width, height = height, width
+    width = max(width, 1.0)
+    height = max(height, 1.0)
+    quad = geometry.get("quad")
+    if isinstance(quad, list) and len(quad) == 4:
+        try:
+            points = [
+                [
+                    min(1.0, max(0.0, float(point[0]) / width)),
+                    min(1.0, max(0.0, float(point[1]) / height)),
+                ]
+                for point in quad
+            ]
+            return points
+        except (TypeError, ValueError, IndexError):
+            pass
+    crop = geometry.get("crop")
+    if isinstance(crop, list) and len(crop) == 4:
+        try:
+            x0, y0, x1, y1 = (float(value) for value in crop)
+            return [
+                [max(0.0, min(1.0, x0 / width)), max(0.0, min(1.0, y0 / height))],
+                [max(0.0, min(1.0, x1 / width)), max(0.0, min(1.0, y0 / height))],
+                [max(0.0, min(1.0, x1 / width)), max(0.0, min(1.0, y1 / height))],
+                [max(0.0, min(1.0, x0 / width)), max(0.0, min(1.0, y1 / height))],
+            ]
+        except (TypeError, ValueError):
+            pass
+    if side == "left":
+        return [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]
+    if side == "right":
+        return [[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]]
+    return [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 
 
 @router.get("/projects/{project_id}/pages", response_class=HTMLResponse)
@@ -49,6 +102,18 @@ def page_metadata(project_id: int, page_no: int):
     crop = parse_json(page["crop_override"], [0, 0, 1, 1])
     if not isinstance(crop, list) or len(crop) != 4:
         crop = [0, 0, 1, 1]
+    quad_override = parse_json(page["quad_override"], None)
+    if not (
+        isinstance(quad_override, list)
+        and len(quad_override) == 4
+        and all(
+            isinstance(point, list)
+            and len(point) == 2
+            and all(isinstance(value, (int, float)) for value in point)
+            for point in quad_override
+        )
+    ):
+        quad_override = None
     phrases = parse_json(page["expected_phrases"], [])
     if not isinstance(phrases, list):
         phrases = []
@@ -91,6 +156,8 @@ def page_metadata(project_id: int, page_no: int):
         "approved": bool(page["approved"]),
         "rotation": page["rotation_override"],
         "crop": crop,
+        "quad": quad_override,
+        "quad_auto": _auto_quad_fractions(Path(page["source_path"]), page["side"]),
         "expected_phrases": phrases,
         "curl": page["curl_override"],
         "ocr_check": published_ocr_checks(project).get(page_no, {}),
@@ -103,7 +170,10 @@ def page_metadata(project_id: int, page_no: int):
             "work": base + "/work",
             "camera": base + "/camera" if page["original_path"] else None,
             "before": base + "/before_dewarp"
-            if before.is_file() and "smart_dewarped" in page["flags"]
+            if before.is_file()
+            and (
+                "smart_dewarped" in page["flags"] or "neural_dewarped" in page["flags"]
+            )
             else None,
         },
     }
@@ -170,6 +240,24 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                     )
                 updates["crop_override"] = json.dumps(crop) if crop is not None else ""
                 status = "needs_preprocess"
+            if "quad" in edit.model_fields_set or edit.reset:
+                if edit.quad is None or edit.quad == []:
+                    updates["quad_override"] = ""
+                    if page["quad_override"] or edit.reset:
+                        status = "needs_preprocess"
+                else:
+                    if not page["original_path"]:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Re-import the photos to use manual page corners from the camera photo",
+                        )
+                    try:
+                        ordered_quad = normalize_quad_fraction(edit.quad)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    updates["quad_override"] = json.dumps(ordered_quad)
+                    updates["crop_override"] = ""
+                    status = "needs_preprocess"
             if edit.excluded is not None:
                 updates["excluded"] = int(edit.excluded)
                 status = status or "needs_pdf"
@@ -212,6 +300,7 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                         db.update_page(
                             sibling["id"],
                             crop_override="",
+                            quad_override="",
                             approved=0,
                             prep_revision="",
                         )

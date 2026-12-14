@@ -71,8 +71,11 @@ class SpreadRegressionTests(unittest.TestCase):
                 self.assertRegex(text[0], r"\b18\b")
                 self.assertRegex(text[1], r"\b19\b")
                 for page in reader.pages:
+                    # Curved-boundary rectification preserves the real outer
+                    # paper margins (measured fixture ratio ~1.399); the older
+                    # straight-edge fit clipped a few millimetres off the side.
                     self.assertAlmostEqual(
-                        float(page.mediabox.width) * 25.4 / 72, 210.4, delta=1.0
+                        float(page.mediabox.width) * 25.4 / 72, 212.3, delta=1.0
                     )
                     self.assertAlmostEqual(
                         float(page.mediabox.height) * 25.4 / 72, 297.0, delta=1.0

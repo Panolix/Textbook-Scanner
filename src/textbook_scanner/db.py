@@ -139,6 +139,7 @@ _V1_PAGE_COLUMNS = {
     "work_hash": "TEXT NOT NULL DEFAULT ''",
     "expected_phrases": "TEXT NOT NULL DEFAULT '[]'",
     "curl_override": "TEXT NOT NULL DEFAULT 'inherit'",
+    "quad_override": "TEXT NOT NULL DEFAULT ''",
 }
 
 _V1_JOB_COLUMNS = {
@@ -170,12 +171,15 @@ ALLOWED_PAGE_COLUMNS = {
     "work_hash",
     "expected_phrases",
     "curl_override",
+    "quad_override",
 }
 
 UPDATABLE_PAGE_COLUMNS = ALLOWED_PAGE_COLUMNS - {"project_id", "created_at"}
 
 
-def _ensure_columns(conn: sqlite3.Connection, table: str, specs: dict[str, str]) -> None:
+def _ensure_columns(
+    conn: sqlite3.Connection, table: str, specs: dict[str, str]
+) -> None:
     existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
     for name, declaration in specs.items():
         if name not in existing:
@@ -213,10 +217,19 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    _ensure_columns(
+        conn,
+        "pages",
+        {"quad_override": "TEXT NOT NULL DEFAULT ''"},
+    )
+
+
 MIGRATIONS = {
     1: _migrate_v1,
     2: _migrate_v2,
     3: _migrate_v3,
+    4: _migrate_v4,
 }
 
 

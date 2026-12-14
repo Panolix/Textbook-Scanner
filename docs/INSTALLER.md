@@ -1,18 +1,18 @@
 # Windows installer and release assets
 
-Release **v1.1.4** provides:
+Release **v1.2.0** provides:
 
-- `TextbookScanner-1.1.4-windows-x64-setup.exe`: per-user Inno Setup installer.
-- `TextbookScanner-1.1.4-Windows-x64.zip`: portable app and documentation (kept as a Textbook Scanner-specific extra).
+- `TextbookScanner-1.2.0-windows-x64-setup.exe`: per-user Inno Setup installer.
+- `TextbookScanner-1.2.0-Windows-x64.zip`: portable app and documentation (kept as a Textbook Scanner-specific extra).
 - `SHA256SUMS.txt`: SHA-256 checksums of both downloads.
 
-The locally built and packaged-tested app payload is the 429,125,083-byte
+The locally built and packaged-tested app payload is the 429,176,033-byte
 single-file exe:
-`39670b9dbbb6a38baac5ffdf6e4bd56e38f9f87761fda3866d1df1392c071390`.
+`51f272fd9ce17e0cabbdd71da7341d1c84fbcc759e7e5a59e2893d1f2a81d903`.
 Local installer SHA-256:
-`0fd7a80f0b2d1d049c08c4a93b3b2e6f95e94111b0aff1c83cb4f370260f90dc`;
+`be2c2d1c5e8aa8d15d4de31706cfe070b32bfb84b521117af3740328a7f7e15e`;
 portable ZIP SHA-256:
-`45849d30a63b804ae6d2ddf3af35e3aeb1718c22811f535e8a1ce05fe7c88bd7`.
+`16c408bf034f40a5c30e1382fb28e84a5bc090d091927ebdb6829fa7de69f397`.
 The release assets were built locally and verified with the isolated installer
 smoke test (including native installed-app startup) and the packaged app
 regression; authoritative checksums are attached in `SHA256SUMS.txt`.
@@ -101,7 +101,7 @@ uv run --locked python scripts\build_installer.py `
 
 # Isolated install/upgrade/native startup/uninstall smoke
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-1.1.4-windows-x64-setup.exe'
+  --installer 'dist\release\TextbookScanner-1.2.0-windows-x64-setup.exe'
 ```
 
 The app hash and source version must match `packaging/release-manifest.json`.
@@ -115,8 +115,8 @@ explicit extra.
 `.github/workflows/release.yml` publishes a release from an existing tag:
 
 ```text
-git tag v1.1.4
-git push origin v1.1.4
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 The workflow:
@@ -142,14 +142,14 @@ be built and published locally with the sequence above plus `gh release upload`.
 
 ## Isolated installer test
 
-The 1.1.4 installer passed an isolated install, same-folder upgrade, native
+The 1.2.0 installer passed an isolated install, same-folder upgrade, native
 installed-app startup, and uninstall with seeded database/original-photo
-markers intact and production shortcuts untouched. Local 1.1.4 setup SHA-256:
-`0fd7a80f0b2d1d049c08c4a93b3b2e6f95e94111b0aff1c83cb4f370260f90dc`.
+markers intact and production shortcuts untouched. Local 1.2.0 setup SHA-256:
+`be2c2d1c5e8aa8d15d4de31706cfe070b32bfb84b521117af3740328a7f7e15e`.
 
 ```powershell
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-1.1.4-windows-x64-setup.exe'
+  --installer 'dist\release\TextbookScanner-1.2.0-windows-x64-setup.exe'
 ```
 
 The test uses a new approved temp folder and a unique test AppId. Production
@@ -176,3 +176,4 @@ checks, not an Authenticode publisher identity.
 
 GitHub releases inherit the repository's private visibility. The private camera
 fixtures and personal app data are excluded from Git and all release assets.
+

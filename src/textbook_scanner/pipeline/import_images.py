@@ -26,7 +26,13 @@ from ..provenance import (
 )
 from .calibration import geometry_path, save_geometry
 from .orientation import apply_rotation, detect_rotation, quick_verify_rotation
-from .page_geometry import find_page_quad, measure_page_quality, single_page_aspect
+from .page_boundary import warp_boundary_image
+from .page_geometry import (
+    find_page_boundary,
+    find_page_quad as find_page_quad,
+    measure_page_quality,
+    single_page_aspect,
+)
 from .spread import (
     bright_page_box,
     crop_box,
@@ -34,7 +40,7 @@ from .spread import (
     find_spine_x,
     page_aspect,
     spread_aspect,
-    spread_page_quads,
+    spread_page_boundaries,
     warp_spread_page,
 )
 
@@ -205,6 +211,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                     "sort_order",
                     "expected_phrases",
                     "curl_override",
+                    "quad_override",
                 ):
                     record[key] = old[key]
                 if (
@@ -272,13 +279,17 @@ def _generate_one_image(
             decision = (
                 pre_decision
                 if pre_decision is not None
-                else detect_rotation(bgr, detailed=True, language=project["ocr_language"])
+                else detect_rotation(
+                    bgr, detailed=True, language=project["ocr_language"]
+                )
             )
             angle = decision["angle"] if isinstance(decision, dict) else decision
             status = decision["status"] if isinstance(decision, dict) else "checked"
             flags.extend(["orientation_attempted", f"orientation_{status}"])
             if isinstance(decision, dict) and decision.get("consensus"):
-                logs.append(f"{path.name}: orientation matched book consensus ({angle}°)")
+                logs.append(
+                    f"{path.name}: orientation matched book consensus ({angle}°)"
+                )
             if angle:
                 rotation = angle
                 bgr = apply_rotation(bgr, angle)
@@ -295,13 +306,26 @@ def _generate_one_image(
             is_cover, cover_quad = detect_single_cover_quad(bgr)
             if is_cover:
                 single_flags = [
-                    "single_page" if flag == "split_spread" else flag
-                    for flag in flags
+                    "single_page" if flag == "split_spread" else flag for flag in flags
                 ]
                 geometry = {"frame_size": frame_size, "rotation": rotation}
-                if cover_quad is None:
-                    cover_quad = find_page_quad(bgr)
-                if cover_quad is not None:
+                boundary = find_page_boundary(bgr)
+                if boundary is not None:
+                    cover_quad = boundary.quad
+                    aspect = single_page_aspect(
+                        cover_quad,
+                        project["page_size"],
+                        project["page_width_mm"],
+                        project["page_height_mm"],
+                    )
+                    bgr = warp_boundary_image(bgr, boundary, aspect)
+                    geometry.update(
+                        quad=cover_quad.tolist(),
+                        boundary=boundary.to_dict(),
+                        aspect=aspect,
+                    )
+                    single_flags.append("page_rectified")
+                elif cover_quad is not None:
                     aspect = single_page_aspect(
                         cover_quad,
                         project["page_size"],
@@ -315,9 +339,7 @@ def _generate_one_image(
                     height, width = bgr.shape[:2]
                     geometry["crop"] = [0, 0, width, height]
                     single_flags.append("low_edge_confidence")
-                logs.append(
-                    f"{path.name}: single page or cover detected; kept unsplit"
-                )
+                logs.append(f"{path.name}: single page or cover detected; kept unsplit")
                 quality = measure_page_quality(
                     bgr,
                     project["page_size"],
@@ -365,12 +387,17 @@ def _generate_one_image(
                     )
                 )
                 return out_records, logs
-        quads = (
-            spread_page_quads(bgr)
+        boundaries = (
+            spread_page_boundaries(bgr)
             if project["smart_crop"] and split is None
             else None
         )
-        if quads is not None:
+        quads = (
+            [boundary.quad for boundary in boundaries]
+            if boundaries is not None
+            else None
+        )
+        if boundaries is not None and quads is not None:
             aspect = page_aspect(
                 project["page_size"],
                 project["page_width_mm"],
@@ -384,20 +411,21 @@ def _generate_one_image(
             pages = [
                 Image.fromarray(
                     cv2.cvtColor(
-                        warp_spread_page(bgr, quad, aspect),
+                        warp_boundary_image(bgr, boundary, aspect),
                         cv2.COLOR_BGR2RGB,
                     )
                 )
-                for quad in quads
+                for boundary in boundaries
             ]
             geometries = [
                 {
                     "frame_size": frame_size,
                     "rotation": rotation,
-                    "quad": quad.tolist(),
+                    "quad": boundary.quad.tolist(),
+                    "boundary": boundary.to_dict(),
                     "aspect": aspect,
                 }
-                for quad in quads
+                for boundary in boundaries
             ]
             flags.extend(["spread_crop", "page_rectified"])
             logs.append(
@@ -466,9 +494,7 @@ def _generate_one_image(
                 )
             filename = f"{file_stem}_{slot}.jpg"
             destination = source_out / filename
-            part.save(
-                destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300)
-            )
+            part.save(destination, "JPEG", quality=95, subsampling=0, dpi=(300, 300))
             save_geometry(destination, geometry)
             thumb = thumbs / filename
             make_thumb_from_image(part, thumb)
@@ -498,28 +524,35 @@ def _generate_one_image(
             decision = (
                 pre_decision
                 if pre_decision is not None
-                else detect_rotation(bgr, detailed=True, language=project["ocr_language"])
+                else detect_rotation(
+                    bgr, detailed=True, language=project["ocr_language"]
+                )
             )
             rotation = decision["angle"] if isinstance(decision, dict) else decision
             status = decision["status"] if isinstance(decision, dict) else "checked"
             bgr = apply_rotation(bgr, rotation)
             flags.extend(["orientation_attempted", f"orientation_{status}"])
             if isinstance(decision, dict) and decision.get("consensus"):
-                logs.append(f"{path.name}: orientation matched book consensus ({rotation}°)")
+                logs.append(
+                    f"{path.name}: orientation matched book consensus ({rotation}°)"
+                )
             if rotation:
                 flags.append(f"rotated:{rotation}")
                 logs.append(f"{path.name}: page rotated {rotation}°")
         geometry = {"frame_size": frame_size, "rotation": rotation}
-        quad = find_page_quad(bgr) if project["smart_crop"] else None
-        if quad is not None:
+        boundary = find_page_boundary(bgr) if project["smart_crop"] else None
+        quad = boundary.quad if boundary is not None else None
+        if boundary is not None and quad is not None:
             aspect = single_page_aspect(
                 quad,
                 project["page_size"],
                 project["page_width_mm"],
                 project["page_height_mm"],
             )
-            bgr = warp_spread_page(bgr, quad, aspect)
-            geometry.update(quad=quad.tolist(), aspect=aspect)
+            bgr = warp_boundary_image(bgr, boundary, aspect)
+            geometry.update(
+                quad=quad.tolist(), boundary=boundary.to_dict(), aspect=aspect
+            )
             flags.append("page_rectified")
             logs.append(
                 f"{path.name}: single page rectified, height/width {aspect:.3f}"
@@ -545,17 +578,17 @@ def _generate_one_image(
         )
         if quality["low_dpi"]:
             flags.append("low_dpi")
-            logs.append(f"{path.name}: low effective DPI ({quality['effective_dpi']:.0f} DPI)")
+            logs.append(
+                f"{path.name}: low effective DPI ({quality['effective_dpi']:.0f} DPI)"
+            )
         if quality["blurry"]:
             flags.append("blurry")
-            logs.append(f"{path.name}: image looks blurry (sharpness {quality['sharpness']:.0f})")
+            logs.append(
+                f"{path.name}: image looks blurry (sharpness {quality['sharpness']:.0f})"
+            )
         filename = f"{file_stem}_0.jpg"
         destination = source_out / filename
-        if (
-            path.suffix.lower() in (".jpg", ".jpeg")
-            and quad is None
-            and rotation == 0
-        ):
+        if path.suffix.lower() in (".jpg", ".jpeg") and quad is None and rotation == 0:
             shutil.copy2(path, destination)
             thumb_img = img
         else:
@@ -657,7 +690,9 @@ def _generate_images(
                 max_workers=min(workers, len(indices)), thread_name_prefix="orient"
             ) as pool:
                 orient_futures = {
-                    pool.submit(_probe_orientation, idx, images[idx], expected_angle): idx
+                    pool.submit(
+                        _probe_orientation, idx, images[idx], expected_angle
+                    ): idx
                     for idx in indices
                 }
                 try:
@@ -666,7 +701,11 @@ def _generate_images(
                         idx, res = future.result()
                         pre_decisions[idx] = res
                         done_count += 1
-                        if done_count == 1 or done_count % 5 == 0 or done_count == total:
+                        if (
+                            done_count == 1
+                            or done_count % 5 == 0
+                            or done_count == total
+                        ):
                             ctx.progress(
                                 15 + int(30 * done_count / total),
                                 f"Checking orientation ({done_count}/{total})",
@@ -710,7 +749,10 @@ def _generate_images(
             top_angle, top_count = Counter(checked_angles).most_common(1)[0]
             if top_count >= max(2, len(checked_angles) * 0.65):
                 for idx, res in enumerate(pre_decisions):
-                    if res is not None and res.get("status") in ("review", "unavailable"):
+                    if res is not None and res.get("status") in (
+                        "review",
+                        "unavailable",
+                    ):
                         pre_decisions[idx] = {
                             "angle": top_angle,
                             "status": "checked",
@@ -721,9 +763,7 @@ def _generate_images(
     if workers == 1:
         for index, path in enumerate(images):
             source_name = names[str(path)]
-            ctx.progress(
-                45 + int(50 * (index + 1) / total), f"Importing {source_name}"
-            )
+            ctx.progress(45 + int(50 * (index + 1) / total), f"Importing {source_name}")
             item_records, logs = _generate_one_image(
                 path,
                 source_name,
@@ -740,7 +780,9 @@ def _generate_images(
                 ctx.log(msg)
             ordered[index] = item_records
     else:
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="import") as pool:
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="import"
+        ) as pool:
             futures = {
                 pool.submit(
                     _generate_one_image,

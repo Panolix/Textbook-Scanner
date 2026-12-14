@@ -127,7 +127,9 @@ def require_current_import(project) -> None:
 
 def curl_enabled(project, page) -> bool:
     override = page["curl_override"]
-    return bool(project["smart_dewarp"]) if override == "inherit" else override == "on"
+    if override == "inherit":
+        return bool(project["smart_dewarp"]) or bool(project["dewarp"])
+    return override in ("on", "neural")
 
 
 def reference_path(project, pages) -> Path | None:
@@ -163,9 +165,7 @@ def prep_key(project, page, *, calibration_hash=...) -> str:
     keys = set(project.keys()) if hasattr(project, "keys") else set(project)
     processing = {
         key: (
-            project[key]
-            if key in keys
-            else (75 if key == "lighting_strength" else 0)
+            project[key] if key in keys else (75 if key == "lighting_strength" else 0)
         )
         for key in PREP_FIELDS
     }
@@ -188,6 +188,10 @@ def prep_key(project, page, *, calibration_hash=...) -> str:
             "reference": calibration_hash,
             "rotation": page["rotation_override"],
             "crop": page["crop_override"],
+            "quad": page["quad_override"] if "quad_override" in page.keys() else "",
+            "curl_override": page["curl_override"]
+            if "curl_override" in page.keys()
+            else "inherit",
         }
     )
 

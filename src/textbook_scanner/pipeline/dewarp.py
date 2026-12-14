@@ -54,9 +54,8 @@ def _interpolate_grid(grid: np.ndarray, width: int, height: int) -> np.ndarray:
     return vertical[:, left] * (1 - x) + vertical[:, left + 1] * x
 
 
-def dewarp_page(image: np.ndarray) -> np.ndarray:
-    """Return a flattened version of a photographed page."""
-    height, width = image.shape[:2]
+def model_grid(image: np.ndarray) -> np.ndarray:
+    """Return UVDoc's raw 45x31 normalized coordinate grid for an image."""
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     resized = cv2.resize(rgb, (496, 720), interpolation=cv2.INTER_AREA)
     blob = resized.astype(np.float32) / 255.0
@@ -64,8 +63,13 @@ def dewarp_page(image: np.ndarray) -> np.ndarray:
     session = _session()
     with _SESSION_LOCK:
         result = session.run(None, {session.get_inputs()[0].name: blob})[0]
-    grid = np.transpose(result[0], (1, 2, 0))
-    grid = _interpolate_grid(grid, width, height)
+    return np.transpose(result[0], (1, 2, 0))
+
+
+def dewarp_page(image: np.ndarray) -> np.ndarray:
+    """Return a flattened version of a photographed page."""
+    height, width = image.shape[:2]
+    grid = _interpolate_grid(model_grid(image), width, height)
     map_x = ((grid[..., 0] + 1.0) / 2.0) * (width - 1)
     map_y = ((grid[..., 1] + 1.0) / 2.0) * (height - 1)
     return cv2.remap(

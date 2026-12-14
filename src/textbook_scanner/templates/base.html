@@ -95,22 +95,32 @@
           <button class="btn btn-primary" type="button" data-review-edit="approve">Approve</button>
           <button class="btn" type="button" data-review-edit="rotate">Rotate 90°</button>
           <button class="btn" type="button" data-review-edit="exclude">Exclude from PDF</button>
-          <button class="btn" type="button" data-review-edit="reset">Reset crop &amp; rotation</button>
+          <button class="btn" type="button" data-review-edit="reset">Reset crop, corners &amp; rotation</button>
         </div>
         <details class="advanced" id="ocr-text-panel">
           <summary>Extracted PDF text</summary>
           <pre id="preview-ocr-text" class="ocr-text-preview"></pre>
         </details>
         <details class="advanced" id="crop-details">
-          <summary>Adjust page crop</summary>
-          <p class="hint">Drag edges on the preview image or fine-tune percentages below. Originals stay untouched.</p>
+          <summary>Trim page margins</summary>
+          <p class="hint">Drag edges on the preview image or fine-tune percentages below. Percentages refer to the rectified page before manual rotation. Originals stay untouched.</p>
           <div class="field-grid field-grid-2 crop-fields">
             <label class="field">Left (%)<input id="crop-left" type="number" min="0" max="98" step="0.1" value="0"></label>
             <label class="field">Top (%)<input id="crop-top" type="number" min="0" max="98" step="0.1" value="0"></label>
             <label class="field">Right (%)<input id="crop-right" type="number" min="2" max="100" step="0.1" value="100"></label>
             <label class="field">Bottom (%)<input id="crop-bottom" type="number" min="2" max="100" step="0.1" value="100"></label>
           </div>
-          <button class="btn" type="button" data-review-edit="crop">Save crop</button>
+          <button class="btn" type="button" data-review-edit="crop">Save trim crop</button>
+        </details>
+        <details class="advanced" id="quad-details">
+          <summary>Re-crop page from camera photo</summary>
+          <p class="hint">Drag the four corners onto the real page edges. Use this when automatic cropping cut off text or included the facing page. The page is rebuilt from the original camera photo.</p>
+          <p class="hint hidden" id="quad-unavailable">Camera photo is unavailable for this legacy import. Re-import the photos to enable corner re-cropping.</p>
+          <p class="hint" id="quad-readout"></p>
+          <div class="review-actions">
+            <button class="btn" type="button" id="quad-reset-btn" data-review-edit="quad-reset">Use automatic corners</button>
+            <button class="btn btn-primary" type="button" id="quad-save-btn" data-review-edit="quad">Save page corners</button>
+          </div>
         </details>
         <details class="advanced" id="split-controls">
           <summary>Override spread split</summary>
@@ -131,6 +141,7 @@
             <select id="page-curl">
               <option value="inherit">Use book setting</option>
               <option value="on">Check and correct if safe</option>
+              <option value="neural">Deep neural unwarp for this page</option>
               <option value="off">Skip curl correction</option>
             </select>
           </label>

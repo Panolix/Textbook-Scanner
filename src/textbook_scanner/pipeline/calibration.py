@@ -12,6 +12,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ..provenance import read_json, write_json
 from .orientation import apply_rotation
+from .page_boundary import BoundaryCurves, warp_boundary_image
 from .spread import warp_spread_page
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
@@ -132,16 +133,39 @@ def check_reference(
     return geometry, width, height
 
 
-def page_reference(reference: np.ndarray, source: Path, split: bool) -> np.ndarray:
-    """Apply the import's rotation and warp/crop to the calibration photo too."""
-    geometry, width, height = check_reference(reference, source, split)
-    mapped = cv2.resize(reference, (width, height), interpolation=cv2.INTER_AREA)
-    if geometry is None:
-        return mapped
-    mapped = apply_rotation(mapped, geometry["rotation"])
+def apply_geometry_warp(mapped: np.ndarray, geometry: dict) -> np.ndarray:
+    """Apply stored upright-frame page geometry to a page/reference image."""
+    boundary = BoundaryCurves.from_dict(geometry.get("boundary"))
+    if boundary is not None:
+        return warp_boundary_image(mapped, boundary, geometry.get("aspect"))
     if "quad" in geometry:
         return warp_spread_page(
             mapped, np.asarray(geometry["quad"], np.float32), geometry["aspect"]
         )
     x0, y0, x1, y1 = geometry["crop"]
     return mapped[y0:y1, x0:x1]
+
+
+def page_reference(
+    reference: np.ndarray,
+    source: Path,
+    split: bool,
+    *,
+    geometry_override: dict | None = None,
+) -> np.ndarray:
+    """Apply the import's rotation and warp/crop to the calibration photo too."""
+    if geometry_override is not None:
+        geometry = geometry_override
+        width, height = geometry["frame_size"]
+        ref_h, ref_w = reference.shape[:2]
+        if abs((ref_w / ref_h) / (width / height) - 1) > 0.01:
+            raise ValueError(
+                "Reference framing differs; spatial light correction is not suitable"
+            )
+    else:
+        geometry, width, height = check_reference(reference, source, split)
+    mapped = cv2.resize(reference, (width, height), interpolation=cv2.INTER_AREA)
+    if geometry is None:
+        return mapped
+    mapped = apply_rotation(mapped, geometry["rotation"])
+    return apply_geometry_warp(mapped, geometry)

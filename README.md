@@ -54,9 +54,11 @@ the book setup panel; deletion never removes the original camera folder.
   (**Printed number on imported page 1**) sets PDF viewer page labels.
 - **Image cleanup and quality:** white-sheet light reference (global white
   balance with safe fallback), **Lighting & gutter whitening** strength slider
-  (25–100%), **Reduce overhead glare**, auto white balance, smart page-edge crop,
-  automatic page-size proportion detection (A5/A4/A3/custom/auto), DPI choice,
-  optional deep neural UVDoc unwarp, and conservative curl correction with
+  (25–100%), **Reduce overhead glare**, auto white balance, curved-boundary
+  page-edge crop and spread-fold mesh rectification, automatic page-size
+  proportion detection (A5/A4/A3/custom/auto), DPI choice, conservative
+  multi-pass curl correction (including cubic top/middle/bottom warps) and a
+  guarded, edge-preserving deep neural UVDoc unwarp fallback with
   before/after comparison.
 - **Orientation:** automatic orientation uses bundled RapidOCR neural models
   with book-wide consensus for large imports; Tesseract OSD is the fallback.
@@ -72,8 +74,8 @@ the book setup panel; deletion never removes the original camera folder.
   suffixing), or use native **Save PDF…** per book. The **System health & models**
   panel reports bundled models, GPU provider and optional tools.
 - **Desktop polish:** bundled offline Inter typography, open-book app icon,
-  draggable crop/split overlays, hold-to-compare previews, safe single-instance
-  locking and a native dark WebView2 window.
+  draggable crop/split/four-corner overlays, hold-to-compare previews, safe
+  single-instance locking and a native dark WebView2 window.
 
 ## Scan a book
 
@@ -100,10 +102,12 @@ the book setup panel; deletion never removes the original camera folder.
    card, arrow keys, **Next flagged**, zoom, and the **Processed** /
    **Rectified / before manual edits** / **Camera photo (upright)** /
    **Before curl correction** previews.
-6. Approve images or save non-destructive rotation, crop, curl and spread-split
-   overrides. Exclude unwanted pages explicitly, or use **Move earlier** /
-   **Move later**. Run **Process book** again to apply edits. Unchanged pages are
-   reused.
+6. Approve images or save non-destructive rotation, trim-crop, camera-corner
+   re-crop, curl and spread-split overrides. Use **Re-crop page from camera
+   photo** to drag four corners onto the real page edges when automatic
+   cropping cut off text or included the facing page. Exclude unwanted pages
+   explicitly, or use **Move earlier** / **Move later**. Run **Process book**
+   again to apply edits. Unchanged pages are reused.
 7. Keep the finished `<Book Title>.pdf`. OCR is an invisible text layer;
    illustrations, colours, maps and tables remain images. DocFetcher can index
    the output afterwards.
@@ -135,11 +139,14 @@ the book setup panel; deletion never removes the original camera folder.
 
 **A** approves a processed image, **R** rotates it, **F** moves to the next
 flagged page, arrows navigate, and Escape closes the native focus-trapped review
-dialog. Crop percentages refer to the rectified source before manual rotation.
-A split override refers to the full upright camera frame and resets old crops
-on both halves. All edits leave the original capture unchanged. Hold **C** (or
-use **Hold to compare original**) to compare against the before-curl/camera
-preview.
+dialog. Trim-crop percentages refer to the rectified page before manual
+rotation. **Re-crop page from camera photo** stores four camera-frame corners
+per page, rebuilds that page from the original camera photo, and clears any
+old trim crop; **Use automatic corners** removes the override. A split override
+refers to the full upright camera frame and resets old crops and corner
+overrides on both halves. All edits leave the original capture unchanged. Hold
+**C** (or use **Hold to compare original**) to compare against the
+before-curl/camera preview.
 
 For an OCR check, add known visible phrases in the page inspector, one per line.
 Missing expected phrases prevent replacing the last good PDF. **Compare OCR**
@@ -170,10 +177,17 @@ helps curl and glare. For the X-T5, consistent manual focus/WB, low ISO and a
 moderate focal length help more than aggressive software corrections. See the
 [historical capture notes](docs/HISTORY.md#historical-capture-notes) for the detailed setup.
 
-Automatic curl correction remains conservative: anchored edges, regular mesh,
-straightness improvement, word retention and native-resolution checks. Uncertain
-corrections keep the existing image and are flagged. Experimental UVDoc is not
-blindly applied after successful perspective correction.
+Curved page boundaries and curved spread folds are fitted with robust boundary
+curves and rectified with a projective + Coons mesh patch, preserving full
+outer margins and avoiding a strip of the facing page. Automatic curl
+correction remains conservative: anchored edges, regular mesh, straightness
+improvement, word retention and native-resolution checks; strong warps can be
+handled over successive guarded passes. For pages whose text baselines are
+sparse or whose residual warp is large, a guarded edge-preserving UVDoc
+candidate is tried automatically (or explicitly via **Deep neural unwarp for
+this page** / the book's **Deep neural unwarp** option). It must pass geometry,
+straightness and readability gates at analysis and native resolution; uncertain
+corrections keep the existing image and are flagged.
 
 ## Backup and portability
 
@@ -253,7 +267,7 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes: [docs/RELEASE_1.1.4.md](docs/RELEASE_1.1.4.md).
+Release notes: [docs/RELEASE_1.2.0.md](docs/RELEASE_1.2.0.md).
 Earlier reviews, audits, research notes and build history are preserved in
 [docs/HISTORY.md](docs/HISTORY.md).
 

@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from . import db, settings
+from .pipeline.page_boundary import BoundaryCurves
+from .pipeline.page_geometry import normalize_quad_fraction
 from .provenance import PATH_FIELDS, file_hash, save_manifest
 
 MAX_BACKUP_BYTES = 64 * 1024**3
@@ -288,7 +290,12 @@ def restore_project(stream) -> int:
                     270,
                 ) or page.get("side", "single") not in ("single", "left", "right"):
                     raise ValueError("Backup page orientation is invalid")
-                if page.get("curl_override", "inherit") not in ("inherit", "on", "off"):
+                if page.get("curl_override", "inherit") not in (
+                    "inherit",
+                    "on",
+                    "off",
+                    "neural",
+                ):
                     raise ValueError("Backup page curl setting is invalid")
                 if page.get("crop_override"):
                     crop = json.loads(page["crop_override"])
@@ -302,6 +309,11 @@ def restore_project(stream) -> int:
                         or not 0 <= crop[1] < crop[3] <= 1
                     ):
                         raise ValueError("Backup page crop is invalid")
+                if page.get("quad_override"):
+                    try:
+                        normalize_quad_fraction(json.loads(page["quad_override"]))
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Backup page corners are invalid") from exc
                 phrases = json.loads(page.get("expected_phrases", "[]"))
                 if (
                     not isinstance(phrases, list)
@@ -337,6 +349,26 @@ def restore_project(stream) -> int:
                         raise ValueError("Backup page geometry is invalid")
                     if data["rotation"] in (90, 270):
                         width, height = height, width
+                    if "boundary" in data:
+                        boundary = BoundaryCurves.from_dict(data["boundary"])
+                        if boundary is None:
+                            raise ValueError("Backup page boundary is invalid")
+                        for points in (
+                            boundary.quad,
+                            boundary.top,
+                            boundary.right,
+                            boundary.bottom,
+                            boundary.left,
+                        ):
+                            if (
+                                (points[:, 0] < -0.1 * width).any()
+                                or (points[:, 0] > 1.1 * width).any()
+                                or (points[:, 1] < -0.1 * height).any()
+                                or (points[:, 1] > 1.1 * height).any()
+                            ):
+                                raise ValueError(
+                                    "Backup page boundary is outside the camera frame"
+                                )
                     if "quad" in data:
                         quad = data["quad"]
                         if len(quad) != 4 or any(

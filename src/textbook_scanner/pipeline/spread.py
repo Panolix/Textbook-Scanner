@@ -12,9 +12,12 @@ import cv2
 import numpy as np
 
 from .. import settings
+from .page_boundary import BoundaryCurves, detect_spread_boundaries
 
 
-def _scaled_view(image: np.ndarray, target_long: int = 1200) -> tuple[np.ndarray, float]:
+def _scaled_view(
+    image: np.ndarray, target_long: int = 1200
+) -> tuple[np.ndarray, float]:
     h, w = image.shape[:2]
     scale = min(1.0, float(target_long) / max(1, h, w))
     if scale >= 0.999:
@@ -57,14 +60,17 @@ def _foreground_mask_scaled(
         if med_s >= 42.0 and med_v >= 75.0:
             chromatic_strips.append(np.median(slab.reshape(-1, 3), axis=0))
 
-    all_border_vals = np.concatenate(
-        [shsv[..., 2].ravel() for _, shsv, _ in strips]
-    )
+    all_border_vals = np.concatenate([shsv[..., 2].ravel() for _, shsv, _ in strips])
     overall_border_val = float(np.median(all_border_vals))
     if len(chromatic_strips) >= 2 and overall_border_val >= 78.0:
         # Match against each lit chromatic border strip individually so bright lamp
         # hotspots on top/right wood are suppressed without affecting neutral white shadows.
-        min_edge_sat = min(float(np.median(shsv[..., 1])) for _, shsv, _ in strips if float(np.median(shsv[..., 1])) >= 42.0 and float(np.median(shsv[..., 2])) >= 75.0)
+        min_edge_sat = min(
+            float(np.median(shsv[..., 1]))
+            for _, shsv, _ in strips
+            if float(np.median(shsv[..., 1])) >= 42.0
+            and float(np.median(shsv[..., 2])) >= 75.0
+        )
         sat_floor = max(36.0, min_edge_sat * 0.52)
         sat_mask = hsv[..., 1] >= sat_floor
         is_desk = np.zeros((h, w), dtype=bool)
@@ -111,7 +117,11 @@ def grabcut_book_mask(
         return None
     scale = min(1.0, 360.0 / max(h, w))
     small = (
-        cv2.resize(image, (max(32, round(w * scale)), max(32, round(h * scale))), interpolation=cv2.INTER_AREA)
+        cv2.resize(
+            image,
+            (max(32, round(w * scale)), max(32, round(h * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
         if scale < 1.0
         else image
     )
@@ -226,8 +236,17 @@ def _trim_desk_box(small: np.ndarray) -> tuple[int, int, int, int] | None:
     out = [0, 0, sw, sh]
     trimmed_sides = 0
 
-    def _edge_inward(patch: np.ndarray, strip_lab: np.ndarray, strip_hsv: np.ndarray, axis: int, reverse: bool) -> int | None:
-        if float(np.median(strip_hsv[..., 1])) < 35.0 or float(np.median(strip_hsv[..., 2])) < 70.0:
+    def _edge_inward(
+        patch: np.ndarray,
+        strip_lab: np.ndarray,
+        strip_hsv: np.ndarray,
+        axis: int,
+        reverse: bool,
+    ) -> int | None:
+        if (
+            float(np.median(strip_hsv[..., 1])) < 35.0
+            or float(np.median(strip_hsv[..., 2])) < 70.0
+        ):
             return None
         if float(np.std(strip_lab[..., 1:3])) > 26.0:
             return None
@@ -299,8 +318,10 @@ def bright_page_box(
     box_s = found[1] if found else None
     # On dark full-bleed spreads, brightness masks lose dark foreground art or hit the borders;
     # prefer conservative uniform desk trimming over cropping half a picture away.
-    if box_s is None or (box_s[0] <= 2 and box_s[0] + box_s[2] >= sw - 2) or (
-        box_s[2] < sw * 0.78 or box_s[3] < sh * 0.72
+    if (
+        box_s is None
+        or (box_s[0] <= 2 and box_s[0] + box_s[2] >= sw - 2)
+        or (box_s[2] < sw * 0.78 or box_s[3] < sh * 0.72)
     ):
         trimmed = _trim_desk_box(small)
         if trimmed is not None:
@@ -623,10 +644,18 @@ def _quads_from_mask(
     if not all(_quad_ok(quad, image, 0.10) for quad in quads):
         return None
     lq, rq = quads
-    lw = (float(np.linalg.norm(lq[1] - lq[0])) + float(np.linalg.norm(lq[2] - lq[3]))) * 0.5
-    rw = (float(np.linalg.norm(rq[1] - rq[0])) + float(np.linalg.norm(rq[2] - rq[3]))) * 0.5
-    lh = (float(np.linalg.norm(lq[3] - lq[0])) + float(np.linalg.norm(lq[2] - lq[1]))) * 0.5
-    rh = (float(np.linalg.norm(rq[3] - rq[0])) + float(np.linalg.norm(rq[2] - rq[1]))) * 0.5
+    lw = (
+        float(np.linalg.norm(lq[1] - lq[0])) + float(np.linalg.norm(lq[2] - lq[3]))
+    ) * 0.5
+    rw = (
+        float(np.linalg.norm(rq[1] - rq[0])) + float(np.linalg.norm(rq[2] - rq[3]))
+    ) * 0.5
+    lh = (
+        float(np.linalg.norm(lq[3] - lq[0])) + float(np.linalg.norm(lq[2] - lq[1]))
+    ) * 0.5
+    rh = (
+        float(np.linalg.norm(rq[3] - rq[0])) + float(np.linalg.norm(rq[2] - rq[1]))
+    ) * 0.5
     if min(lw, rw) / max(1e-6, lw, rw) < 0.82:
         return None
     if min(lh, rh) / max(1e-6, lh, rh) < 0.88:
@@ -639,7 +668,9 @@ def _quads_from_mask(
     return quads
 
 
-def _quad_angles_ok(quad: np.ndarray, min_deg: float = 78.0, max_deg: float = 102.0) -> bool:
+def _quad_angles_ok(
+    quad: np.ndarray, min_deg: float = 78.0, max_deg: float = 102.0
+) -> bool:
     if not np.isfinite(quad).all() or not cv2.isContourConvex(quad.astype(np.float32)):
         return False
     for i in range(4):
@@ -656,7 +687,9 @@ def _quad_angles_ok(quad: np.ndarray, min_deg: float = 78.0, max_deg: float = 10
 
 
 def _contour_to_quad(
-    contour: np.ndarray, mask: np.ndarray | None = None, box: tuple[int, int, int, int] | None = None
+    contour: np.ndarray,
+    mask: np.ndarray | None = None,
+    box: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray | None:
     rect = cv2.minAreaRect(contour)
     area = cv2.contourArea(contour)
@@ -670,6 +703,7 @@ def _contour_to_quad(
         cx = cols[(cols >= pw * 0.10) & (cols <= pw * 0.90)]
         ry = rows[(rows >= ph * 0.10) & (rows <= ph * 0.90)]
         if len(cx) >= 25 and len(ry) >= 25:
+
             def _trimmed(idx: np.ndarray, vals: np.ndarray) -> np.ndarray:
                 med = float(np.median(vals))
                 mad = max(2.0, float(np.median(np.abs(vals - med))))
@@ -744,7 +778,9 @@ def detect_single_cover_quad(image: np.ndarray) -> tuple[bool, np.ndarray | None
             if (
                 gfold is None
                 and (gw / max(1, gh)) <= 0.94
-                and ((min(left_m, right_m) >= 0.08 and gw <= sw * 0.78) or sw < sh * 0.95)
+                and (
+                    (min(left_m, right_m) >= 0.08 and gw <= sw * 0.78) or sw < sh * 0.95
+                )
             ):
                 candidates.append(gc)
     if not candidates:
@@ -757,9 +793,7 @@ def detect_single_cover_quad(image: np.ndarray) -> tuple[bool, np.ndarray | None
     return True, (quad_s / scale).astype(np.float32)
 
 
-def find_spine_x(
-    image: np.ndarray, x0: int = 0, x1: int | None = None
-) -> float | None:
+def find_spine_x(image: np.ndarray, x0: int = 0, x1: int | None = None) -> float | None:
     """Locate the book spine crease inside the central region of an open spread."""
     small, scale = _scaled_view(image, 900)
     sh, sw = small.shape[:2]
@@ -804,13 +838,29 @@ def _fit_desk_side_line(
 
     # Transpose horizontal/vertical axes so one scan path handles all four edges.
     if side == "top":
-        shsv, slab, band = hsv[:strip_px, lo:hi], lab[:strip_px, lo:hi], lab[:depth_lim, :]
+        shsv, slab, band = (
+            hsv[:strip_px, lo:hi],
+            lab[:strip_px, lo:hi],
+            lab[:depth_lim, :],
+        )
     elif side == "bot":
-        shsv, slab, band = hsv[sh - strip_px :, lo:hi], lab[sh - strip_px :, lo:hi], lab[sh - depth_lim :, :][::-1]
+        shsv, slab, band = (
+            hsv[sh - strip_px :, lo:hi],
+            lab[sh - strip_px :, lo:hi],
+            lab[sh - depth_lim :, :][::-1],
+        )
     elif side == "left":
-        shsv, slab, band = hsv[lo:hi, :strip_px], lab[lo:hi, :strip_px], np.swapaxes(lab[:, :depth_lim], 0, 1)
+        shsv, slab, band = (
+            hsv[lo:hi, :strip_px],
+            lab[lo:hi, :strip_px],
+            np.swapaxes(lab[:, :depth_lim], 0, 1),
+        )
     else:
-        shsv, slab, band = hsv[lo:hi, sw - strip_px :], lab[lo:hi, sw - strip_px :], np.swapaxes(lab[:, sw - depth_lim :][:, ::-1], 0, 1)
+        shsv, slab, band = (
+            hsv[lo:hi, sw - strip_px :],
+            lab[lo:hi, sw - strip_px :],
+            np.swapaxes(lab[:, sw - depth_lim :][:, ::-1], 0, 1),
+        )
 
     if float(np.median(shsv[..., 1])) < 35.0 or float(np.median(shsv[..., 2])) < 70.0:
         return None
@@ -848,7 +898,11 @@ def _fit_desk_side_line(
     if len(arr) < 6:
         return None
     line = _fit_line(arr)
-    slope = abs(line[0] / max(1e-6, abs(line[1]))) if is_horiz else abs(line[1] / max(1e-6, abs(line[0])))
+    slope = (
+        abs(line[0] / max(1e-6, abs(line[1])))
+        if is_horiz
+        else abs(line[1] / max(1e-6, abs(line[0])))
+    )
     return line if slope <= 0.08 else None
 
 
@@ -888,11 +942,21 @@ def _find_desk_spread_quads(small: np.ndarray) -> list[np.ndarray] | None:
     spine_l = np.array([1.0, 0.0, -gutter_x], np.float64)
     try:
         lq = np.array(
-            [outer[0], _intersect(spine_l, top_l), _intersect(spine_l, bot_l), outer[3]],
+            [
+                outer[0],
+                _intersect(spine_l, top_l),
+                _intersect(spine_l, bot_l),
+                outer[3],
+            ],
             np.float32,
         )
         rq = np.array(
-            [_intersect(spine_l, top_l), outer[1], outer[2], _intersect(spine_l, bot_l)],
+            [
+                _intersect(spine_l, top_l),
+                outer[1],
+                outer[2],
+                _intersect(spine_l, bot_l),
+            ],
             np.float32,
         )
     except ValueError:
@@ -901,7 +965,29 @@ def _find_desk_spread_quads(small: np.ndarray) -> list[np.ndarray] | None:
     return quads if all(_quad_ok(q, small, 0.10) for q in quads) else None
 
 
+def spread_page_boundaries(image: np.ndarray) -> list[BoundaryCurves] | None:
+    """Return curved [left, right] page boundaries, with legacy quad fallback."""
+    boundaries = detect_spread_boundaries(image)
+    if boundaries is not None:
+        return boundaries
+    quads = _legacy_spread_page_quads(image)
+    if quads is None:
+        return None
+    return [BoundaryCurves.straight(quad) for quad in quads]
+
+
 def spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
+    """Return [left, right] page quadrilaterals, or None if unsure.
+
+    Corners are ordered top-left, top-right, bottom-right, bottom-left.
+    """
+    boundaries = spread_page_boundaries(image)
+    if boundaries is None:
+        return None
+    return [boundary.quad for boundary in boundaries]
+
+
+def _legacy_spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
     """Return [left, right] page quadrilaterals, or None if unsure.
 
     Corners are ordered top-left, top-right, bottom-right, bottom-left.
@@ -934,7 +1020,9 @@ def spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
             if not (
                 _fold(_profiles(gmask, gbox)) is None
                 and (gw / max(1, gh)) <= 0.94
-                and ((min(left_m, right_m) >= 0.08 and gw <= sw * 0.78) or sw < sh * 0.95)
+                and (
+                    (min(left_m, right_m) >= 0.08 and gw <= sw * 0.78) or sw < sh * 0.95
+                )
             ):
                 quads_s = _quads_from_mask(small, gmask, gbox)
     if quads_s is None:

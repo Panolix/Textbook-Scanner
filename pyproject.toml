@@ -1,6 +1,6 @@
 [project]
 name = "textbook-scanner"
-version = "1.1.4"
+version = "1.2.0"
 description = "Local-first Windows desktop app that turns camera photos of textbook pages into searchable, bookmarked PDFs."
 readme = "README.md"
 license = "CC-BY-NC-SA-4.0"

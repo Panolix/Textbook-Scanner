@@ -7,6 +7,7 @@
   const zoomResetBtn = document.getElementById('zoom-reset-btn');
   const cropDetails = document.getElementById('crop-details');
   const splitDetails = document.getElementById('split-controls');
+  const quadDetails = document.getElementById('quad-details');
   const sourceSelect = document.getElementById('preview-source');
   const zoom = document.getElementById('preview-zoom');
   const feedback = document.getElementById('review-feedback');
@@ -22,7 +23,8 @@
     document.documentElement.classList.toggle('modal-open', Boolean(document.querySelector('dialog[open]')));
   }
   let currentCard = null, currentData = null, image = null, returnFocus = null;
-  let cropOverlay = null, splitOverlay = null, compareSavedSource = null;
+  let cropOverlay = null, splitOverlay = null, quadOverlay = null, compareSavedSource = null;
+  let quadCorners = [], quadAvailable = false;
   let viewToken = 0, filter = 'all', changing = false, busy = false, settingsDirty = false;
   let activeJob = null, pollTimer = null, retries = 0;
   const warnings = /low_|error|failed|mismatch|review|unavailable|pending/;
@@ -86,6 +88,44 @@
     syncOverlays();
   }
 
+  function validQuadCorners(points) {
+    if (!Array.isArray(points) || points.length !== 4) return false;
+    let area2 = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = points[i], b = points[(i + 1) % 4];
+      area2 += a[0] * b[1] - b[0] * a[1];
+    }
+    if (Math.abs(area2) < 400) return false;
+    const sign = Math.sign(area2);
+    for (let i = 0; i < 4; i++) {
+      const a = points[i], b = points[(i + 1) % 4], c = points[(i + 2) % 4];
+      const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+      if (cross * sign <= 0.01) return false;
+    }
+    return true;
+  }
+
+  function renderQuadOverlay() {
+    if (!quadOverlay || quadCorners.length !== 4) return;
+    const path = quadOverlay.querySelector('.quad-shade');
+    const polygon = quadOverlay.querySelector('.quad-outline');
+    const handles = quadOverlay.querySelectorAll('.quad-handle');
+    const pts = quadCorners.map(([x, y]) => [Number(x).toFixed(2), Number(y).toFixed(2)]);
+    polygon.setAttribute('points', pts.map(p => `${p[0]},${p[1]}`).join(' '));
+    const outline = pts.map((p, index) => `${index === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' ') + ' Z';
+    path.setAttribute('d', `M 0 0 H 100 V 100 H 0 Z ${outline}`);
+    handles.forEach((handle, index) => {
+      const [x, y] = quadCorners[index];
+      handle.style.left = `${x}%`;
+      handle.style.top = `${y}%`;
+    });
+    const readout = document.getElementById('quad-readout');
+    if (readout) {
+      const labels = ['TL', 'TR', 'BR', 'BL'];
+      readout.textContent = 'Corner positions: ' + pts.map((p, index) => `${labels[index]} ${p[0]}%, ${p[1]}%`).join(' · ');
+    }
+  }
+
   function syncOverlays() {
     if (cropOverlay) {
       const showCrop = Boolean(cropDetails?.open && currentData && sourceSelect?.value !== 'camera');
@@ -108,6 +148,11 @@
         const pos = Math.max(5, Math.min(95, Number(document.getElementById('split-position')?.value || 50)));
         splitOverlay.style.left = `${pos}%`;
       }
+    }
+    if (quadOverlay) {
+      const showQuad = Boolean(quadDetails?.open && currentData && sourceSelect?.value === 'camera' && quadAvailable && quadCorners.length === 4);
+      quadOverlay.classList.toggle('hidden', !showQuad);
+      if (showQuad) renderQuadOverlay();
     }
   }
 
@@ -174,7 +219,44 @@
         splitOverlay.addEventListener('pointercancel', onUp);
       });
     }
-    stage.append(cropOverlay, splitOverlay);
+    if (!quadOverlay) {
+      quadOverlay = document.createElement('div');
+      quadOverlay.className = 'quad-overlay hidden';
+      quadOverlay.innerHTML = '<svg class="quad-shape" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="quad-shade" fill-rule="evenodd"/><polygon class="quad-outline"/></svg>';
+      const labels = ['Top-left corner', 'Top-right corner', 'Bottom-right corner', 'Bottom-left corner'];
+      for (let index = 0; index < 4; index++) {
+        const handle = document.createElement('div');
+        handle.className = 'quad-handle';
+        handle.dataset.corner = String(index);
+        handle.title = `${labels[index]} — drag to the page corner`;
+        handle.addEventListener('pointerdown', e => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (busy || changing || !quadAvailable) return;
+          handle.setPointerCapture(e.pointerId);
+          const onMove = ev => {
+            const rect = stage.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const px = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
+            const py = Math.max(0, Math.min(100, ((ev.clientY - rect.top) / rect.height) * 100));
+            const proposed = quadCorners.map((point, i) => i === index ? [px, py] : point.slice());
+            if (!validQuadCorners(proposed)) return;
+            quadCorners = proposed;
+            syncOverlays();
+          };
+          const onUp = () => {
+            handle.removeEventListener('pointermove', onMove);
+            handle.removeEventListener('pointerup', onUp);
+            handle.removeEventListener('pointercancel', onUp);
+          };
+          handle.addEventListener('pointermove', onMove);
+          handle.addEventListener('pointerup', onUp);
+          handle.addEventListener('pointercancel', onUp);
+        });
+        quadOverlay.appendChild(handle);
+      }
+    }
+    stage.append(cropOverlay, splitOverlay, quadOverlay);
     syncOverlays();
   }
 
@@ -194,6 +276,12 @@
     document.querySelectorAll('[data-review-edit]').forEach(button => {
       button.disabled = busy || changing || !currentData ||
         (button.dataset.reviewEdit === 'approve' && currentData.status !== 'preprocessed');
+    });
+    document.querySelectorAll('#quad-details [data-review-edit]').forEach(button => {
+      button.disabled = busy || changing || !currentData || !quadAvailable;
+      if (button.dataset.reviewEdit === 'quad-reset') {
+        button.disabled = button.disabled || !(currentData && Array.isArray(currentData.quad) && currentData.quad.length === 4);
+      }
     });
   }
 
@@ -219,6 +307,12 @@
     ['left', 'top', 'right', 'bottom'].forEach((key, index) => {
       document.getElementById(`crop-${key}`).value = Math.round(crop[index] * 1000) / 10;
     });
+    const quadSource = Array.isArray(data.quad) && data.quad.length === 4 ? data.quad : data.quad_auto;
+    quadCorners = Array.isArray(quadSource) && quadSource.length === 4
+      ? quadSource.map(point => [Number(point[0]) * 100, Number(point[1]) * 100])
+      : [];
+    quadAvailable = Boolean(data.images.camera && quadCorners.length === 4);
+    document.getElementById('quad-unavailable')?.classList.toggle('hidden', quadAvailable);
     document.getElementById('expected-phrases').value = data.expected_phrases.join('\n');
     document.getElementById('page-curl').value = data.curl;
     const ocrTextBox = document.getElementById('preview-ocr-text');
@@ -274,6 +368,9 @@
       fillInspector(data);
       if (data.status !== 'preprocessed') sourceSelect.value = 'source';
       else if (data.ocr_check?.used_before_curl && data.images.before) sourceSelect.value = 'before';
+      if (quadDetails?.open && data.images.camera) sourceSelect.value = 'camera';
+      else if (splitDetails?.open && data.side !== 'single' && data.images.camera) sourceSelect.value = 'camera';
+      else if (cropDetails?.open) sourceSelect.value = 'source';
       setSource();
       feedback.textContent = busy ? 'A job is running; previews are read-only until it finishes.' : 'Original photos stay safe. Edits apply on your next Process book run.';
     } catch (error) {
@@ -289,6 +386,9 @@
     stage.replaceChildren();
     cropOverlay = null;
     splitOverlay = null;
+    quadOverlay = null;
+    quadCorners = [];
+    quadAvailable = false;
     spinner?.classList.add('hidden');
     image = null;
     currentData = null;
@@ -336,6 +436,8 @@
     if (action === 'reset') payload = {reset: true};
     if (action === 'up' || action === 'down') payload = {move: action};
     if (action === 'crop') payload = {crop: ['left','top','right','bottom'].map(key => Number(document.getElementById(`crop-${key}`).value) / 100)};
+    if (action === 'quad') payload = {quad: quadCorners.map(([x, y]) => [Number(x) / 100, Number(y) / 100])};
+    if (action === 'quad-reset') payload = {quad: null};
     if (action === 'split') payload = {split: Number(document.getElementById('split-position').value) / 100};
     if (action === 'phrases') payload = {expected_phrases: document.getElementById('expected-phrases').value.split('\n').filter(text => text.trim())};
     if (action === 'curl') payload = {curl: document.getElementById('page-curl').value};
@@ -365,7 +467,11 @@
       filterPages();
       if (token === viewToken && modal.open) {
         fillInspector(data);
-        feedback.textContent = action === 'approve' ? 'Image approved.' : 'Saved. Process book will apply the change; your original is untouched.';
+        feedback.textContent = action === 'approve'
+          ? 'Image approved.'
+          : action === 'quad' || action === 'quad-reset'
+            ? 'Page corners saved. Process book will rebuild this page from the camera photo; your original is untouched.'
+            : 'Saved. Process book will apply the change; your original is untouched.';
       }
     } catch (error) {
       if (token === viewToken) feedback.textContent = error.message;
@@ -566,11 +672,37 @@
   compareHoldBtn?.addEventListener('pointerdown', beginCompare);
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => compareHoldBtn?.addEventListener(ev, endCompare));
   zoomResetBtn?.addEventListener('click', () => { if (zoom) { zoom.value = '100'; applyZoom(); } });
-  cropDetails?.addEventListener('toggle', syncOverlays);
-  splitDetails?.addEventListener('toggle', () => {
-    if (splitDetails.open && currentData && sourceSelect?.value !== 'camera' && currentData.images.camera) {
-      sourceSelect.value = 'camera';
+  function closeOtherReviewDetails(except) {
+    [cropDetails, splitDetails, quadDetails].forEach(details => {
+      if (details && details !== except && details.open) details.open = false;
+    });
+  }
+  function switchPreviewSource(value) {
+    if (!sourceSelect || sourceSelect.value === value) return;
+    const option = sourceSelect.querySelector(`[value="${value}"]`);
+    if (option && !option.disabled) {
+      sourceSelect.value = value;
       setSource();
+    }
+  }
+  cropDetails?.addEventListener('toggle', () => {
+    if (cropDetails.open && currentData) {
+      closeOtherReviewDetails(cropDetails);
+      switchPreviewSource('source');
+    }
+    syncOverlays();
+  });
+  splitDetails?.addEventListener('toggle', () => {
+    if (splitDetails.open && currentData) {
+      closeOtherReviewDetails(splitDetails);
+      if (currentData.side !== 'single' && currentData.images.camera) switchPreviewSource('camera');
+    }
+    syncOverlays();
+  });
+  quadDetails?.addEventListener('toggle', () => {
+    if (quadDetails.open && currentData) {
+      closeOtherReviewDetails(quadDetails);
+      if (currentData.images.camera) switchPreviewSource('camera');
     }
     syncOverlays();
   });

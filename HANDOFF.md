@@ -1,14 +1,14 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current release: **1.1.4**.
+Updated 2026-12-14. Current release: **1.2.0**.
 
-Current locally built payload: `dist\Textbook Scanner.exe`, **429,125,083 bytes**,
+Current locally built payload: `dist\Textbook Scanner.exe`, **429,176,033 bytes**,
 SHA-256
-`39670b9dbbb6a38baac5ffdf6e4bd56e38f9f87761fda3866d1df1392c071390`.
-Installer: `TextbookScanner-1.1.4-windows-x64-setup.exe`, SHA-256
-`0fd7a80f0b2d1d049c08c4a93b3b2e6f95e94111b0aff1c83cb4f370260f90dc`.
-Portable ZIP (Textbook Scanner-specific extra): `TextbookScanner-1.1.4-Windows-x64.zip`,
-SHA-256 `45849d30a63b804ae6d2ddf3af35e3aeb1718c22811f535e8a1ce05fe7c88bd7`.
+`51f272fd9ce17e0cabbdd71da7341d1c84fbcc759e7e5a59e2893d1f2a81d903`.
+Installer: `TextbookScanner-1.2.0-windows-x64-setup.exe`, SHA-256
+`be2c2d1c5e8aa8d15d4de31706cfe070b32bfb84b521117af3740328a7f7e15e`.
+Portable ZIP (Textbook Scanner-specific extra): `TextbookScanner-1.2.0-Windows-x64.zip`,
+SHA-256 `16c408bf034f40a5c30e1382fb28e84a5bc090d091927ebdb6829fa7de69f397`.
 Verified payload/version hashes are in `packaging/release-manifest.json`.
 Earlier history, reviews, audits and research are consolidated in
 `docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
@@ -42,16 +42,19 @@ Earlier history, reviews, audits and research are consolidated in
   inputs/settings/software/models/edits, stale-output detection and reference-
   safe cleanup of unreferenced derived intermediates.
 - Preprocessing: white-sheet light reference (WB-only safe fallback), auto WB,
-  lighting/gutter whitening slider (25–100%), overhead glare reduction, smart
-  crop/page-shape detection, DPI resize, conservative smart curl correction,
-  optional UVDoc, automatic orientation consensus with bundled RapidOCR models
-  and Tesseract OSD fallback, clarity restoration.
+  lighting/gutter whitening slider (25–100%), overhead glare reduction,
+  curved-boundary page/spread mesh rectification (projective + Coons patch,
+  robust curved-fold detection), DPI resize, multi-pass/cubic conservative smart
+  curl correction, guarded edge-preserving UVDoc fallback (auto on strong/sparse
+  curl plus per-page/book neural options), automatic orientation consensus with
+  bundled RapidOCR models and Tesseract OSD fallback, clarity restoration.
 - OCR: bundled RapidOCR (PP-OCRv6) and optional Tesseract 5; layout-aware reading
   order and table/layout OCR via PP-DocLayoutV4; expected-phrase checks with
   scratch before-curl retry; PDF chapter bookmarks; structured Markdown export;
   optional printed-page labels; `book.txt`/`report.json` sidecars; side-by-side
   visual OCR comparison with explicit engine choice.
-- Review dialog: approved/rotate/crop/split/curl/exclude/move/expected phrases,
+- Review dialog: approved/rotate/trim-crop/four-corner camera re-crop/split/
+  curl (including deep neural per-page override)/exclude/move/expected phrases,
   keyboard shortcuts, focus-trapped native dialog, zoom, draggable overlays,
   processed/rectified/camera/before-curl previews, hold-to-compare.
 - GPU acceleration: ONNX Runtime DirectML on Windows (CUDA optional via
@@ -59,6 +62,7 @@ Earlier history, reviews, audits and research are consolidated in
   through a shared execution lock; runtime version fingerprint covers
   `onnxruntime`, `onnxruntime-directml` and `onnxruntime-gpu`; automatic CPU
   fallback diagnostics in System health.
+- Release 1.2.0 geometry/dewarp/manual-crop release: robust curved page/spread boundary reconstruction with projective + Coons mesh rectification, curved fold detection and gradient edge snapping; cubic/multi-pass guarded smart dewarp; edge-preserving guarded UVDoc fallback with per-page neural override; four-corner camera-photo re-crop override with validated persistence, backups and review UI polish. Side-by-side comparison against 1.1.4 on real test books confirmed complete curved page margins, no facing-page strips, full titles/inner text and straighter left-page text; tests now 176 passing.
 - Release 1.1.4 UI/cancellation fixes: reprocess/rebuild/OCR tools moved to top of Step 2 with explicit stage/full-rebuild actions, preview modal background scroll lock, and cancelled preprocessing status/UI refresh fixes.
 - Release 1.1.3 licensing/installer/docs standardization: CC BY-NC-SA 4.0 license/notice files bundled in exe/installer/ZIP, publisher/copyright/license-page/start-menu uninstall shortcut, `TextbookScanner-<version>-windows-x64-setup.exe` naming and historical doc consolidation.
 - Release 1.1.2 audit fixes: serialized UVDoc inference, CUDA runtime fingerprint,
@@ -88,13 +92,14 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 
 ## Verification
 
-- Full source suite with `TEXTBOOK_SCANNER_CORPUS=1`: **160 tests ran, 158 passed,
-  2 opt-in private-fixture tests skipped**; `ruff check src tests desktop.py`
-  and `node --check src/textbook_scanner/static/app.js` pass.
+- Full source suite with `TEXTBOOK_SCANNER_REGRESSION=1` and
+  `TEXTBOOK_SCANNER_CORPUS=1`: **176 tests ran and passed**;
+  `ruff check src tests desktop.py` and
+  `node --check src/textbook_scanner/static/app.js` pass.
 - Local single-file payload built with PyInstaller (`dist\Textbook Scanner.exe`,
-  hash above); package regression passed native window, 2 pages, 2,777/2,876
+  hash above); package regression passed native window, 2 pages, 2,829/2,732
   extracted characters, originals untouched, job `done`.
-- Local installer `TextbookScanner-1.1.4-windows-x64-setup.exe` built with Inno
+- Local installer `TextbookScanner-1.2.0-windows-x64-setup.exe` built with Inno
   Setup 6.7.3 + verified Microsoft WebView2 bootstrapper. Isolated installer
   test passed install, same-folder upgrade, native installed-app startup and
   uninstall with seeded data/photo markers intact, license docs verified and
@@ -157,3 +162,4 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   flagged pages and keep originals.
 - Keep school scans private and respect copyright/school rules; do not share
   entire copyrighted textbooks.
+

@@ -48,6 +48,10 @@ pre-0.2 README and dewarp-research snapshots into one place.
   panel to the top of Step 2 with explicit stage/full-rebuild actions, preview
   dialog background scroll lock, and clean cancellation fixes (status reset
   after cancelled preprocessing and UI refresh after cancellation).
+- **2026-12-14 — 1.2.0:** Curved page/spread boundary detection and projective +
+  Coons mesh rectification; stronger cubic/multi-pass smart dewarp; guarded
+  edge-preserving UVDoc fallback and per-page neural override; four-corner
+  camera-photo re-crop override and review UI polish; 176-test regression suite.
 
 Detailed per-release changes remain in the preserved `docs/RELEASE_*.md` files.
 

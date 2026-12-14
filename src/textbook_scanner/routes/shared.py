@@ -140,5 +140,6 @@ class PageEdit(BaseModel):
     move: Literal["up", "down"] | None = None
     split: float | None = None
     expected_phrases: list[str] | None = None
-    curl: Literal["inherit", "on", "off"] | None = None
+    curl: Literal["inherit", "on", "off", "neural"] | None = None
+    quad: list[list[float]] | None = None
     reset: StrictBool = False
