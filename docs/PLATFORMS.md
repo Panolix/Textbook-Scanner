@@ -77,7 +77,8 @@ This builds an onedir PyInstaller app bundle (`TextbookScannerMac.spec` →
 WebKit window, models, license/notice docs and icon (`TextbookScanner.icns`),
 then packages it with `ditto` into
 `dist/release/TextbookScanner-<version>-macOS-arm64.zip` plus
-`SHA256SUMS-macos-arm64.txt`.
+`SHA256SUMS-macos-arm64.txt`. Published builds are attached to the GitHub
+release by `.github/workflows/release-unix.yml` (`macos-15` runner).
 
 Notes:
 
@@ -221,7 +222,9 @@ collects PySide6/Qt WebEngine through PyInstaller's Qt hooks, stages docs,
 license notices (`licenses/LGPL-3.0.txt`, `qt-linux-notice.txt`), icon and a
 `.desktop` file, and creates
 `dist/release/TextbookScanner-<version>-Linux-x86_64.tar.gz` with
-`SHA256SUMS-linux-x86_64.txt`.
+`SHA256SUMS-linux-x86_64.txt`. Published builds are attached to the GitHub
+release by `.github/workflows/release-unix.yml` (`ubuntu-22.04` runner,
+glibc 2.35 baseline, compatible with the x86_64 glibc 2.34+ requirement).
 
 Extract and run `./textbook-scanner` directly (portable), or install per-user:
 

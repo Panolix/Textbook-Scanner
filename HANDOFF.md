@@ -11,6 +11,12 @@ installer smoke, asset verification, release upload):
 - `TextbookScanner-1.3.0-Windows-x64.zip` — 454,220,720 bytes, SHA-256
   `2a47db3de5843bf9402179bde87d303799d0845537a8a2beb928a3fda471755b`.
 - `SHA256SUMS.txt` — attached to the release with both checksums.
+- `TextbookScanner-1.3.0-macOS-arm64.zip` — 382,572,204 bytes, SHA-256
+  `7438d83615f8bcf9b4dcbe5cb514a2ea0bd6aa0f1241f0d5c512749d6448a4d3`.
+- `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` — 682,537,812 bytes, SHA-256
+  `681a75d3f7edb72d39061cb74706fc6713abd75070f90c6a70490075748aa360`.
+- `SHA256SUMS-macos-arm64.txt` and `SHA256SUMS-linux-x86_64.txt` — attached
+  to the release with their platform checksums.
 - Release URL: <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.0>.
 The workflow refreshes `packaging/release-manifest.json` in CI with the freshly
 built single-file payload hash before building the installer; use the attached
@@ -25,8 +31,8 @@ Windows (201 tests pass including opt-in camera-fixture regression; Windows
 native and browser-mode desktop smokes pass). A `unix` CI matrix
 (`ubuntu-latest`, `macos-15` Apple Silicon with CoreML provider check)
 validates the macOS/Linux source paths; macOS/Linux PyInstaller packages are
-built on their target OS via the platform scripts (not by the Windows release
-workflow).
+built on their target OS by `.github/workflows/release-unix.yml` and uploaded
+to the same GitHub release (verified run `49324386983` for `v1.3.0`).
 
 - `pipeline/page_boundary.py` (post-1.2.0 cropping/warp fixes from real-book
   testing): outer page edges now come from scanning inward from each frame
@@ -107,9 +113,10 @@ workflow).
   curve extrapolation), plus a new-book defaults test in `test_reliability.py`;
   adapted frozen-settings and directory-picker tests to be platform-neutral.
 - Not yet done: no physical Apple Silicon runtime/CoreML benchmark; macOS/Linux
-  PyInstaller packages are not built on this Windows machine (run
-  `scripts/build_macos.sh` / `scripts/build_linux.sh` on those hosts or CI);
-  `release.yml` still publishes Windows assets only.
+  PyInstaller packages are built by CI on their target OS (`release-unix.yml`,
+  run `49324386983` for `v1.3.0`) rather than on this Windows machine; the
+  Windows-only `release.yml` creates the release, and `release-unix.yml` uploads
+  the macOS/Linux archives to it (also on future `v*.*.*` tags).
 
 ## Product constraints
 
@@ -214,7 +221,12 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   including the real CoreMLExecutionProvider registration check)**. Release
   workflow run `49321584008` passed all source-regression, payload-build,
   installer-smoke, asset-verification and publish steps and created release
-  `v1.3.0` with installer, portable ZIP and `SHA256SUMS.txt`.
+  `v1.3.0` with installer, portable ZIP and `SHA256SUMS.txt`. Release workflow
+  `Release macOS and Linux packages` run `49324386983` (dispatched on `v1.3.0`)
+  passed both jobs (`macos-15` Apple Silicon in 2m31s, `ubuntu-22.04` x86_64 in
+  3m18s) and uploaded `TextbookScanner-1.3.0-macOS-arm64.zip`,
+  `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` and their checksum files to the
+  same release.
 - Note: the duplicate tag-push `Scanner regressions` run `49321583737` showed
   a Windows-only flake in `test_running_preprocess_job_can_be_cancelled_cleanly`
   (a background test job outlived its isolated temp DB on a slower runner).
@@ -308,7 +320,9 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   packaged builds target x86_64 (glibc 2.34+); CoreML acceleration is
   unit-tested and CI-checked for provider registration but still needs real
   Apple Silicon performance/accuracy verification. macOS/Linux distributables are
-  unsigned/ad-hoc and not yet published by `release.yml`.
+  unsigned/ad-hoc; they are published to the GitHub release by
+  `release-unix.yml` (CI-built/verified, not manually launched on real macOS/Linux
+  hardware in this Windows session).
 - Complex tables, captions, maps and historical fonts remain difficult; review
   flagged pages and keep originals.
 - Keep school scans private and respect copyright/school rules; do not share

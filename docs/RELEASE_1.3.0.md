@@ -170,11 +170,15 @@ spine detection and warp rectification found during real-book testing.
   icons and Windows hidden imports present.
 - `bash -n` passes for `start.sh` and all new shell scripts; all three
   PyInstaller specs parse; workflow YAML parses with `windows` and `unix` jobs.
-- Windows installer/portable ZIP for 1.3.0 are built and published by the
-  `.github/workflows/release.yml` workflow on tag push (source tests, payload
-  build, manifest refresh, Inno Setup packaging and isolated installer smoke).
-  Authoritative asset checksums are attached to the release as
-  `SHA256SUMS.txt`.
+- Release 1.3.0 assets are built and published by GitHub Actions:
+  - Windows installer/portable ZIP by `.github/workflows/release.yml` on tag
+    push (source tests, payload build, manifest refresh, Inno Setup packaging
+    and isolated installer smoke), published with `SHA256SUMS.txt`.
+  - macOS Apple Silicon `.app` ZIP and Linux x86_64 tarball by
+    `.github/workflows/release-unix.yml` (run `49324386983` on `v1.3.0`), with
+    `SHA256SUMS-macos-arm64.txt` and `SHA256SUMS-linux-x86_64.txt`.
+  All five archives are attached to
+  <https://github.com/Panolix/Textbook-Scanner/releases/tag/v1.3.0>.
 
 ## Notes and limits
 
@@ -190,10 +194,12 @@ spine detection and warp rectification found during real-book testing.
   Silicon in this development session; compare with `TEXTBOOK_SCANNER_FORCE_CPU=1`
   on the target Mac if performance is unexpected. Real UVDoc/layout/RapidOCR
   accuracy gates are unchanged.
-- macOS and Linux distributables are built by the platform scripts on their
-  target OS; the tag-triggered release workflow continues to publish Windows
-  installer/ZIP assets. macOS bundles are ad-hoc signed (not notarized), and
-  Linux builds are unsigned.
+- macOS and Linux distributables are built on their target OS by
+  `.github/workflows/release-unix.yml` (`macos-15` Apple Silicon and
+  `ubuntu-22.04` x86_64) and uploaded to the same GitHub release. macOS bundles
+  are ad-hoc signed (not notarized), and Linux builds are unsigned; the
+  macOS/Linux binaries are build/CI-verified rather than manually launched in
+  this Windows development session.
 - No changes to OCR/PDF quality gates, project data formats, backups or the
   Windows installer behavior. Existing projects keep their saved options; the
   new defaults apply to newly created books.

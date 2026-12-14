@@ -47,18 +47,21 @@ the book setup panel; deletion never removes the original camera folder.
 ### macOS (Apple Silicon) and Linux
 
 Both platforms run the same local-first FastAPI core, neural OCR/layout/dewarp
-pipeline and native dark app window:
+pipeline and native dark app window, and ready-to-run packages are attached to
+the [GitHub release](https://github.com/Panolix/Textbook-Scanner/releases/latest):
 
 - **macOS 15+ on Apple Silicon (M-series):** native WKWebView window via pyobjc
   and ONNX Runtime **CoreML** acceleration (GPU + Neural Engine, automatic CPU
-  fallback). From a source checkout:
-  `bash scripts/setup_macos.sh && ./start.sh`.
-  Build a `.app` ZIP with `bash scripts/build_macos.sh`.
+  fallback). Download `TextbookScanner-<version>-macOS-arm64.zip`, unzip and open
+  `Textbook Scanner.app` (right-click → Open on first launch; ad-hoc signed).
+  From a source checkout: `bash scripts/setup_macos.sh && ./start.sh`; rebuild
+  the package with `bash scripts/build_macos.sh`.
 - **Linux x86_64 (glibc 2.34+):** native Qt WebEngine window via PySide6 (LGPLv3)
-  installed by `bash scripts/setup_linux.sh && ./start.sh`; the packaged build
-  bundles Qt so no browser is needed. Build a tarball with
-  `bash scripts/build_linux.sh`; optional per-user menu/shortcut install with
-  `bash scripts/install_linux.sh`. Browser mode remains available with
+  bundled in the package. Download `TextbookScanner-<version>-Linux-x86_64.tar.gz`,
+  extract and run `./textbook-scanner` inside `TextbookScanner/` (optional
+  `bash scripts/install_linux.sh --source ...` adds a menu entry). From a source
+  checkout: `bash scripts/setup_linux.sh && ./start.sh`; rebuild with
+  `bash scripts/build_linux.sh`. Browser mode remains available with
   `./start.sh --browser`.
 
 System prerequisites, optional Tesseract setup, build/install steps, CoreML
