@@ -92,12 +92,13 @@ environment switches and known platform limits are documented in
   with progress, activity log, flagged filter and page grid; **3. Ready output**
   banner with the finished PDF, **Save PDF…**, **Open PDF**, backup and output
   folder actions.
-- **Built-in Camera Capture (`fuji-tether`):** Optional **Camera** tab supporting
-  Fujifilm USB-C tether, HDMI UVC capture, and Wi-Fi live preview with real-time
-  page-quad & spine overlays, 6 live checks (**Page**, **Focus**, **Light**,
-  **Steady**, **Hands**, **Glare**), **Auto-Capture**, and `JPG Fine` / `RAW (.RAF)` /
-  `RAW + JPG Fine` acquisition of untouched full-frame originals straight into a
-  book's photo folder.
+- **Built-in Camera Capture (`fuji-tether`):** Optional **Camera** tab with a unified
+  **Connection** selector (Fujifilm USB-C tether, Wi-Fi tether, HDMI UVC capture,
+  or Auto), live preview with real-time page-quad & spine overlays, 6 live checks
+  (**Page**, **Focus**, **Light**, **Steady**, **Hands**, **Glare**),
+  **Refocus before every capture** toggle, **Auto-Capture**, and `JPG Fine` /
+  `RAW (.RAF)` / `RAW + JPG Fine` acquisition of untouched full-frame originals
+  straight into a book's photo folder.
 - **Upgraded spread spine detection:** `_fit_gutter_line` integrates
   `fuji-tether`'s content/whitespace-balance (`ink_gap`) and multi-height band
   scoring fallback on flat/bright spreads, cutting full-line spine MAE in half
@@ -363,7 +364,7 @@ recover hidden, blurred or glare-obscured text. Keep school scans private and
 respect copyright and school rules; do not share entire copyrighted textbooks.
 
 Current implementation/test details: [HANDOFF.md](HANDOFF.md).
-Release notes: [docs/RELEASE_1.4.0.md](docs/RELEASE_1.4.0.md) (previous: [1.3.1](docs/RELEASE_1.3.1.md)).
+Release notes: [docs/RELEASE_1.4.1.md](docs/RELEASE_1.4.1.md) (previous: [1.4.0](docs/RELEASE_1.4.0.md)).
 Earlier reviews, audits, research notes and build history are preserved in
 [docs/HISTORY.md](docs/HISTORY.md).
 

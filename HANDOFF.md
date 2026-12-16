@@ -1,6 +1,8 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-16. Current release: **1.4.0** (optional Fujifilm Camera Capture mode via `fuji-tether` + upgraded spread spine detection in `pipeline/page_boundary.py`).
+Updated 2026-12-16. Current release: **1.4.1** (`v1.4.1`, building on `v1.4.0` tag `442736d`):
+- Previous `1.4.0` CI runs: `Release Windows installer` (`49682407011`), `Release macOS and Linux packages` (`49682406939`), `Scanner regressions` (`49682406960`, `49682401313`) — all green.
+- Integrated `fuji-tether` Camera Capture (`/capture`) via bundled pure-Python wheel (`packaging/tether/fuji_tether-0.2.0-py3-none-any.whl` from `e83bdc7`) with unified **Connection** dropdown (Auto / HDMI + USB / USB-C / Wi-Fi local scan / Wi-Fi camera IP), **Refocus before every capture** toggle, explicit **Create new book** / **Add to existing book** flow, faster frame analysis, and `page_boundary.py` weak-valley `ink_gap` fallback.
 
 Earlier **1.3.1** release notes (`v1.3.1` commit `3f424fc`):
 

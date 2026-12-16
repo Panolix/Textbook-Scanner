@@ -4,7 +4,7 @@
 
 ### 1. Optional Fujifilm Camera Capture (`Camera` tab)
 - Added a native **Camera Capture** view (`/capture`) powered by [`fuji-tether`](https://github.com/Panolix/fuji-tether), matching Textbook Scanner's dark theme, Inter typography, and card layout.
-- Supports **USB-C Tether**, **HDMI Capture**, and **Auto** source selection, plus **JPG Fine**, **RAW (.RAF)**, and **RAW + JPG Fine** capture formats.
+- Supports a unified **Connection** selector (**USB-C Tether**, **Wi-Fi Tether**, **HDMI Capture**, and **Auto**), **Refocus before every capture** toggle, and **JPG Fine**, **RAW (.RAF)**, and **RAW + JPG Fine** capture formats.
 - Live preview canvas overlay renders detected page borders and spread spine lines in real time alongside 6 live checks (**Page**, **Focus**, **Light**, **Steady**, **Hands**, **Glare**), **Focus**, **Capture Page**, and **Auto-Capture**.
 - Explicit **Create new book** / **Add to existing book** workflow saves untouched full-frame originals directly into the book's photo folder (`source_dir`), then **Import & Process** launches the canonical full-resolution Textbook Scanner pipeline.
 - Cross-platform: bundled in Windows, macOS (Universal arm64 + x86_64), and Linux (`.deb`, `.AppImage`, `.rpm`, `.tar.gz`) builds, with graceful fallback if `fuji-tether` is omitted.
