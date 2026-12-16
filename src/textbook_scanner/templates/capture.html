@@ -160,8 +160,16 @@
           <span>2-page spread mode</span>
         </label>
         <label class="check">
+          <input type="checkbox" id="chk-enabled" checked>
+          <span>Live analysis</span>
+        </label>
+        <label class="check">
           <input type="checkbox" id="chk-refocus" checked>
-          <span>Refocus before every capture</span>
+          <span>Auto-refocus when soft</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="chk-manual">
+          <span>Manual lens (skip AF pulses)</span>
         </label>
       </div>
 
@@ -192,7 +200,9 @@
   const wifiIpInput = document.getElementById("cap-wifi-ip");
   const formatSel = document.getElementById("cap-format");
   const spreadsChk = document.getElementById("chk-spreads");
+  const enabledChk = document.getElementById("chk-enabled");
   const refocusChk = document.getElementById("chk-refocus");
+  const manualChk = document.getElementById("chk-manual");
   const autoChk = document.getElementById("chk-auto");
   const btnStart = document.getElementById("btn-start");
   const btnStop = document.getElementById("btn-stop");
@@ -209,6 +219,8 @@
 
   let streaming = false;
   let frameTimer = null;
+  let frameSeq = 0;
+  let frameBusy = false;
   let lastAnalysis = null;
 
   function projectId() {
@@ -325,22 +337,31 @@
     }
   }
 
-  function pollFrame() {
-    if (!streaming) return;
-    const url = "/api/capture/frame.jpg?t=" + Date.now();
-    const loader = new Image();
-    loader.onload = () => {
-      if (!streaming) return;
-      img.src = loader.src;
-      img.classList.remove("hidden");
-      placeholder.classList.add("hidden");
-      drawOverlay(lastAnalysis);
-      frameTimer = setTimeout(pollFrame, 40);
-    };
-    loader.onerror = () => {
-      if (streaming) frameTimer = setTimeout(pollFrame, 120);
-    };
-    loader.src = url;
+  async function pollFrame() {
+    if (!streaming || frameBusy) return;
+    frameBusy = true;
+    try {
+      const res = await fetch("/api/capture/frame.jpg?after_seq=" + frameSeq, {cache: "no-store"});
+      if (streaming && res.status === 200) {
+        const seq = Number(res.headers.get("X-Frame-Seq") || "0");
+        if (seq > 0) frameSeq = seq;
+        const blob = await res.blob();
+        if (streaming) {
+          const url = URL.createObjectURL(blob);
+          const old = img.dataset.frameBlobUrl;
+          img.dataset.frameBlobUrl = url;
+          img.src = url;
+          if (old) setTimeout(() => URL.revokeObjectURL(old), 250);
+          img.classList.remove("hidden");
+          placeholder.classList.add("hidden");
+          drawOverlay(lastAnalysis);
+        }
+      }
+    } catch (_) {}
+    finally {
+      frameBusy = false;
+      if (streaming) frameTimer = setTimeout(pollFrame, 15);
+    }
   }
 
   async function pollStatus() {
@@ -360,7 +381,7 @@
       }
       lastAnalysis = data.analysis || null;
       updateChecks(lastAnalysis);
-      if (streaming && !frameTimer) pollFrame();
+      if (streaming && !frameTimer && !frameBusy) pollFrame();
       if (!streaming && frameTimer) {
         clearTimeout(frameTimer);
         frameTimer = null;
@@ -405,12 +426,15 @@
           wifi_ip: wifiIpInput ? wifiIpInput.value.trim() : "",
           capture_format: formatSel.value,
           split_spreads: spreadsChk.checked,
+          enabled: enabledChk.checked,
           auto_refocus: refocusChk.checked,
           auto_capture: autoChk.checked,
+          manual_focus: manualChk.checked,
         }),
       });
       await parseJsonOrThrow(res, "Failed to start preview");
       streaming = true;
+      frameSeq = 0;
       setMsg("Preview active.");
       pollStatus();
       pollFrame();
@@ -423,6 +447,9 @@
     streaming = false;
     if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
     await fetch("/api/capture/stop", {method: "POST"});
+    frameSeq = 0;
+    const oldBlob = img.dataset.frameBlobUrl;
+    if (oldBlob) { URL.revokeObjectURL(oldBlob); delete img.dataset.frameBlobUrl; }
     img.classList.add("hidden");
     placeholder.classList.remove("hidden");
     const ctx = canvas.getContext("2d");
@@ -500,13 +527,21 @@
         project_id: projectId(),
         capture_format: formatSel.value,
         split_spreads: spreadsChk.checked,
+        enabled: enabledChk.checked,
         auto_refocus: refocusChk.checked,
         auto_capture: autoChk.checked,
+        manual_focus: manualChk.checked,
       }),
     });
   }
+  function syncManualFocus() {
+    refocusChk.disabled = manualChk.checked;
+  }
+  manualChk.addEventListener("change", () => { syncManualFocus(); pushConfig(); });
+  syncManualFocus();
   formatSel.addEventListener("change", pushConfig);
   spreadsChk.addEventListener("change", pushConfig);
+  enabledChk.addEventListener("change", pushConfig);
   refocusChk.addEventListener("change", pushConfig);
   autoChk.addEventListener("change", pushConfig);
 

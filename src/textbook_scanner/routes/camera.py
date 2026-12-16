@@ -253,6 +253,8 @@ async def capture_start(request: Request):
     split_spreads = bool(body.get("split_spreads", True))
     auto_refocus = bool(body.get("auto_refocus", True))
     auto_capture = bool(body.get("auto_capture", False))
+    manual_focus = bool(body.get("manual_focus", False))
+    enabled = bool(body.get("enabled", True))
     project_id = body.get("project_id")
     auto_dir = None
     if project_id is not None:
@@ -277,6 +279,8 @@ async def capture_start(request: Request):
             auto_refocus=auto_refocus,
             auto_capture=auto_capture,
             capture_dir=auto_dir,
+            enabled=enabled,
+            manual_focus=manual_focus,
         )
         status = mgr.start_streaming(
             split_spreads=split_spreads,
@@ -313,6 +317,8 @@ async def capture_config(request: Request):
             auto_refocus=body.get("auto_refocus"),
             auto_capture=body.get("auto_capture"),
             capture_dir=auto_dir,
+            enabled=body.get("enabled"),
+            manual_focus=body.get("manual_focus"),
         )
         return JSONResponse(mgr.status())
     except CameraError as exc:
@@ -348,13 +354,15 @@ async def capture_snap(request: Request):
 
 
 @router.get("/api/capture/frame.jpg")
-def capture_frame():
+def capture_frame(after_seq: int = 0):
     if not tether_available():
         raise HTTPException(status_code=503, detail="Tether mode not installed")
     mgr, _ = _get_manager()
     frame, seq = mgr.get_frame()
-    if not frame:
-        return Response(status_code=204)
+    if after_seq > 0 and (not frame or seq == after_seq):
+        frame, seq = mgr.wait_for_frame(after_seq, timeout=0.25)
+    if not frame or (after_seq > 0 and seq == after_seq):
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
     return Response(
         content=frame,
         media_type="image/jpeg",

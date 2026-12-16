@@ -116,6 +116,8 @@ class CaptureUITests(unittest.TestCase):
                         self.assertIn(option, html)
                     self.assertIn("wifi_raw_ip", html)
                     self.assertIn("L 1024×680 Fine JPEG", html)
+                    self.assertIn('id="chk-manual"', html)
+                    self.assertIn('id="chk-enabled"', html)
 
     def test_capture_tab_pins_and_bundles_fuji_tether_models(self):
         import os
@@ -171,7 +173,7 @@ class CaptureUITests(unittest.TestCase):
                 return fmt
 
             def configure_analysis(self, **kwargs):
-                calls.append(("analysis", kwargs.get("split_spreads")))
+                calls.append(("analysis", dict(kwargs)))
 
             def start_streaming(self, **kwargs):
                 calls.append(("start", kwargs))
@@ -196,13 +198,47 @@ class CaptureUITests(unittest.TestCase):
                             "capture_format": "jpg",
                             "split_spreads": True,
                             "auto_capture": False,
+                            "enabled": False,
+                            "manual_focus": True,
                         },
                     )
                     self.assertEqual(res.status_code, 200)
         self.assertEqual(calls[0], "stop")
         self.assertIn(("transport", "wifi_raw_ip", "192.168.2.82"), calls)
+        analysis_calls = [c[1] for c in calls if c[0] == "analysis"]
+        self.assertEqual(analysis_calls[-1].get("manual_focus"), True)
+        self.assertEqual(analysis_calls[-1].get("enabled"), False)
         self.assertEqual(calls[-1][0], "start")
         self.assertLess(calls.index("stop"), calls.index(calls[-1]))
+
+    def test_capture_frame_uses_sequence_waits_and_returns_204_when_idle(self):
+        class FakeManager:
+            def __init__(self):
+                self.wait_calls = []
+                self.reply = (None, 5)
+
+            def get_frame(self):
+                return (b"old", 5)
+
+            def wait_for_frame(self, after_seq, timeout=0.25):
+                self.wait_calls.append((after_seq, timeout))
+                return self.reply
+
+        mgr = FakeManager()
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                _isolate_settings(Path(tmp)),
+                patch.object(camera_routes, "_get_manager", return_value=(mgr, RuntimeError)),
+            ):
+                with TestClient(app) as client:
+                    res = client.get("/api/capture/frame.jpg?after_seq=5")
+                    self.assertEqual(res.status_code, 204)
+                    mgr.reply = (b"\xff\xd8new\xff\xd9", 6)
+                    res = client.get("/api/capture/frame.jpg?after_seq=5")
+                    self.assertEqual(res.status_code, 200)
+                    self.assertEqual(res.headers.get("X-Frame-Seq"), "6")
+                    self.assertEqual(res.content, b"\xff\xd8new\xff\xd9")
+        self.assertEqual([c[0] for c in mgr.wait_calls], [5, 5])
 
     def test_capture_page_graceful_when_tether_not_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +273,8 @@ class CaptureUITests(unittest.TestCase):
                             "capture_format": "jpg",
                             "split_spreads": True,
                             "auto_capture": False,
+                            "enabled": False,
+                            "manual_focus": True,
                         },
                     )
                     self.assertEqual(res.status_code, 200)
