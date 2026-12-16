@@ -52,10 +52,6 @@
       <button type="button" class="btn hidden" id="btn-stop">Stop Preview</button>
       <button type="button" class="btn" id="btn-focus" disabled>Focus</button>
       <button type="button" class="btn btn-primary" id="btn-snap" disabled>Capture Page</button>
-      <label class="pill capture-auto-pill"{% if not project %} title="Select or create a Target Book first"{% endif %}>
-        <input type="checkbox" id="chk-auto"{% if not project %} disabled{% endif %}>
-        <span>Auto-Capture</span>
-      </label>
     </div>
     <p class="hint" id="cap-feedback" role="status" aria-live="polite" style="margin-top:var(--s2);margin-bottom:0;">
       {% if not project %}Create or select a Target Book to enable capture.{% endif %}
@@ -126,15 +122,11 @@
       <div class="field-grid field-grid-2" style="margin-top:var(--s3);">
         <label class="field">
           <span class="field-label">Connection</span>
-          <select id="cap-source" title="Auto prefers fast raw PTP where available, then USB-C / Wi-Fi; HDMI is used first when an HDMI capture device is attached">
-            <option value="auto|auto">Auto (fastest available)</option>
-            <option value="hdmi|usb">HDMI capture + USB</option>
-            <option value="usb_only|usb">USB-C (SDK)</option>
-            <option value="usb_only|usb_raw">USB-C · fast raw PTP (macOS)</option>
-            <option value="usb_only|wifi_raw_local">Wi-Fi · fast raw PTP (local scan)</option>
-            <option value="usb_only|wifi_raw_ip">Wi-Fi · fast raw PTP (camera IP)</option>
-            <option value="usb_only|wifi_local">Wi-Fi (SDK local scan)</option>
-            <option value="usb_only|wifi_ip">Wi-Fi (SDK camera IP)</option>
+          <select id="cap-source" title="Auto prefers fast raw PTP where available; HDMI is used first when an HDMI capture device is attached">
+            <option value="auto|auto">Auto</option>
+            <option value="hdmi|auto">HDMI capture + USB</option>
+            <option value="usb_only|usb_raw">USB</option>
+            <option value="usb_only|wifi_raw">Wi-Fi</option>
           </select>
         </label>
         <label class="field">
@@ -147,29 +139,29 @@
         </label>
       </div>
       <label class="field hidden" id="cap-wifi-ip-field" style="margin-top:var(--s2);">
-        <span class="field-label">Camera Wi-Fi IP</span>
-        <input id="cap-wifi-ip" type="text" placeholder="192.168.1.50" spellcheck="false" autocomplete="off">
+        <span class="field-label">Camera Wi-Fi IP (optional)</span>
+        <input id="cap-wifi-ip" type="text" placeholder="Auto-discover if blank" spellcheck="false" autocomplete="off">
       </label>
-      <p class="hint" style="margin-top:6px;margin-bottom:0;">
-        Fast raw PTP connects without the Fujifilm SDK runtime (raw USB is macOS-only; raw Wi-Fi works on Windows, macOS and Linux). SDK connection modes require a locally installed Fujifilm SDK (Windows) or FUJIFILM TETHER APP / official SDK runtime (macOS); those proprietary files are not bundled. Live preview is fixed at L 1024×680 Fine JPEG; captures stay untouched full-frame originals.
-      </p>
-
-      <div class="capture-toggles">
-        <label class="check">
+      <div class="capture-toggles" role="group" aria-label="Capture options">
+        <label class="capture-toggle" title="Find two-page spread + gutter; off = single page">
           <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %}>
-          <span>2-page spread mode</span>
+          <span>Spread mode</span>
         </label>
-        <label class="check">
+        <label class="capture-toggle" title="Live page, focus, lighting, hand and glare checks">
           <input type="checkbox" id="chk-enabled" checked>
           <span>Live analysis</span>
         </label>
-        <label class="check">
+        <label class="capture-toggle" title="Automatic half-press AF when live focus stays soft">
           <input type="checkbox" id="chk-refocus" checked>
           <span>Auto-refocus</span>
         </label>
-        <label class="check">
+        <label class="capture-toggle" title="Vintage/manual lens: no autofocus pulses; focus with the lens ring">
           <input type="checkbox" id="chk-manual">
-          <span>Manual lens (skip AF pulses)</span>
+          <span>Manual lens</span>
+        </label>
+        <label class="capture-toggle"{% if not project %} title="Select or create a Target Book first"{% endif %}>
+          <input type="checkbox" id="chk-auto"{% if not project %} disabled{% endif %}>
+          <span>Auto-capture</span>
         </label>
       </div>
 
@@ -398,18 +390,27 @@
     return data;
   }
 
-  function parseConnection() {
+  function selectedConnection() {
     const parts = (sourceSel.value || "auto|auto").split("|");
-    return { source: parts[0] || "auto", sdk_transport: parts[1] || "auto" };
+    return { source: parts[0] || "auto", transport: parts[1] || "auto" };
+  }
+
+  function parseConnection() {
+    const conn = selectedConnection();
+    if (conn.transport === "wifi_raw") {
+      const ip = wifiIpInput ? wifiIpInput.value.trim() : "";
+      return {
+        source: conn.source,
+        sdk_transport: ip ? "wifi_raw_ip" : "wifi_raw_local",
+      };
+    }
+    return { source: conn.source, sdk_transport: conn.transport };
   }
 
   sourceSel.addEventListener("change", () => {
-    const conn = parseConnection();
+    const conn = selectedConnection();
     if (wifiIpField) {
-      wifiIpField.classList.toggle(
-        "hidden",
-        !["wifi_ip", "wifi_raw_ip"].includes(conn.sdk_transport),
-      );
+      wifiIpField.classList.toggle("hidden", conn.transport !== "wifi_raw");
     }
   });
 

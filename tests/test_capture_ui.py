@@ -109,15 +109,22 @@ class CaptureUITests(unittest.TestCase):
                     self.assertEqual(res.status_code, 200)
                     html = res.text
                     for option in (
+                        'value="auto|auto"',
+                        'value="hdmi|auto"',
                         'value="usb_only|usb_raw"',
-                        'value="usb_only|wifi_raw_local"',
-                        'value="usb_only|wifi_raw_ip"',
+                        'value="usb_only|wifi_raw"',
                     ):
                         self.assertIn(option, html)
                     self.assertIn("wifi_raw_ip", html)
-                    self.assertIn("L 1024×680 Fine JPEG", html)
+                    self.assertIn('class="capture-toggle"', html)
                     self.assertIn('id="chk-manual"', html)
                     self.assertIn('id="chk-enabled"', html)
+                    self.assertIn('id="chk-auto"', html)
+                    self.assertNotIn("Fast raw PTP connects without", html)
+                    self.assertNotIn("(SDK)", html)
+                    self.assertNotIn("|usb\"", html)
+                    self.assertNotIn("|wifi_local\"", html)
+                    self.assertNotIn("|wifi_ip\"", html)
 
     def test_capture_tab_pins_and_bundles_fuji_tether_models(self):
         import os
