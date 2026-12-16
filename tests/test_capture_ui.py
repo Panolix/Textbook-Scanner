@@ -75,6 +75,32 @@ class CaptureUITests(unittest.TestCase):
                     self.assertIn("Change book", selected.text)
                     self.assertIn('id="chk-spreads" checked', selected.text)
 
+    def test_capture_new_book_split_spreads_parsing(self):
+        from textbook_scanner import db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with _isolate_settings(Path(tmp)):
+                with TestClient(app) as client:
+                    for title, raw in [
+                        ("Single", ""),
+                        ("UpperFalse", "False"),
+                        ("UpperOff", " OFF "),
+                        ("Flat", "0"),
+                        ("Spread", "1"),
+                    ]:
+                        res = client.post(
+                            "/capture/new-book",
+                            data={"title": title, "source_dir": "", "split_spreads": raw},
+                            follow_redirects=False,
+                        )
+                        self.assertEqual(res.status_code, 303)
+                    by_title = {p["title"]: p for p in db.list_projects()}
+                    self.assertEqual(by_title["Single"]["split_spreads"], 0)
+                    self.assertEqual(by_title["UpperFalse"]["split_spreads"], 0)
+                    self.assertEqual(by_title["UpperOff"]["split_spreads"], 0)
+                    self.assertEqual(by_title["Flat"]["split_spreads"], 0)
+                    self.assertEqual(by_title["Spread"]["split_spreads"], 1)
+
     def test_capture_page_graceful_when_tether_not_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             with (

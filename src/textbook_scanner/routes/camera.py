@@ -163,9 +163,10 @@ def capture_new_book(
         source_dir=str(src_path),
         page_size="auto",
     )
+    spreads_raw = (split_spreads or "").strip().lower()
     db.update_project(
         project_id,
-        split_spreads=1 if (split_spreads or "").strip() not in ("", "0", "false", "off") else 0,
+        split_spreads=0 if spreads_raw in ("", "0", "false", "off") else 1,
     )
     return RedirectResponse(url=f"/capture?project={project_id}", status_code=303)
 

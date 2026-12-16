@@ -1,8 +1,8 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-16. Current release: **1.4.2** (`v1.4.2`, building on `v1.4.1` tag `589379c`):
+Updated 2026-12-16. Current release: **1.4.3** (`v1.4.3`, building on `v1.4.2` tag `e2b4cae`):
 - Previous `1.4.0` CI runs: `Release Windows installer` (`49682407011`), `Release macOS and Linux packages` (`49682406939`), `Scanner regressions` (`49682406960`, `49682401313`) — all green.
-- Integrated `fuji-tether` Camera Capture (`/capture`) via bundled pure-Python wheel (`packaging/tether/fuji_tether-0.2.1-py3-none-any.whl`; 0.2.1 adds the Dec 2026 audit fixes: gphoto2 capture polling that honours `timeout`, `wired`/`local` transport aliases kept in settings, palm-model decay wiring, ONNX corner `last_error`) with unified **Connection** dropdown (Auto / HDMI + USB / USB-C / Wi-Fi local scan / Wi-Fi camera IP), **Refocus before every capture** toggle, fixed `/capture/new-book` creation + explicit **Create new book** / **Add to existing book** flow, UI congruence polish, faster frame analysis, and `page_boundary.py` weak-valley `ink_gap` fallback.
+- Integrated `fuji-tether` Camera Capture (`/capture`) via bundled pure-Python wheel (`packaging/tether/fuji_tether-0.2.2-py3-none-any.whl`; 0.2.2 clears stale ONNX corner `last_error`; 0.2.1 added the Dec 2026 audit fixes: gphoto2 capture polling that honours `timeout`, `wired`/`local` transport aliases kept in settings, palm-model decay wiring, ONNX corner `last_error`) with unified **Connection** dropdown (Auto / HDMI + USB / USB-C / Wi-Fi local scan / Wi-Fi camera IP), **Refocus before every capture** toggle, fixed `/capture/new-book` creation + explicit **Create new book** / **Add to existing book** flow, UI congruence polish, faster frame analysis, and `page_boundary.py` weak-valley `ink_gap` fallback.
 
 Earlier **1.3.1** release notes (`v1.3.1` commit `3f424fc`):
 
