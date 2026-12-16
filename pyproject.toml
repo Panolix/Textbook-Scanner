@@ -1,6 +1,6 @@
 [project]
 name = "textbook-scanner"
-version = "1.3.1"
+version = "1.4.0"
 description = "Local-first desktop app (Windows, macOS, Linux) that turns camera photos of textbook pages into searchable, bookmarked PDFs."
 readme = "README.md"
 license = "CC-BY-NC-SA-4.0"
@@ -9,7 +9,9 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "cv2-enumerate-cameras>=1.4.0",
     "fastapi>=0.165.0",
+    "fuji-tether>=0.2.0",
     "img2pdf>=0.6.3",
     "jinja2>=3.1.6",
     "numpy>=2.5.5",
@@ -29,6 +31,11 @@ dependencies = [
 [project.optional-dependencies]
 # Linux native window via Qt WebEngine (pywebview's GTK backend needs system PyGObject).
 linux-native = ["pywebview[pyside6]>=6.2.1; sys_platform == 'linux'"]
+# Optional Fujifilm live tether capture mode (fuji-tether).
+tether = [
+    "fuji-tether>=0.2.0",
+    "cv2-enumerate-cameras>=1.4.0",
+]
 
 [project.scripts]
 textbook-scanner = "textbook_scanner:main"
@@ -53,6 +60,9 @@ dev = [
 override-dependencies = [
     "onnxruntime>=1.32.0; sys_platform != 'win32'",
 ]
+
+[tool.uv.sources]
+fuji-tether = { git = "https://github.com/Panolix/fuji-tether.git" }
 
 [tool.ruff.lint]
 select = ["E", "F"]

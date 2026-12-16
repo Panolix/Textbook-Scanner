@@ -23,8 +23,10 @@
         </span>
       </a>
       <nav aria-label="Main navigation">
+        {% set is_capture = request.url.path.startswith('/capture') %}
         {% set is_settings = request.url.path.startswith('/settings') %}
-        <a href="/" class="{{ 'is-active' if not is_settings else '' }}" {% if not is_settings %}aria-current="page"{% endif %}>Books</a>
+        <a href="/" class="{{ 'is-active' if not is_settings and not is_capture else '' }}" {% if not is_settings and not is_capture %}aria-current="page"{% endif %}>Books</a>
+        <a href="/capture" class="{{ 'is-active' if is_capture else '' }}" {% if is_capture %}aria-current="page"{% endif %}>Camera</a>
         <a href="/settings" class="{{ 'is-active' if is_settings else '' }}" {% if is_settings %}aria-current="page"{% endif %}>Settings</a>
       </nav>
     </div>

@@ -35,6 +35,7 @@ uv venv --python 3.13 --python-preference only-managed .venv-intel
     -r "$ROOT/packaging/macos-intel/requirements.txt"
 )
 uv pip install --python .venv-intel/bin/python --no-deps -e .
+uv pip install --python .venv-intel/bin/python --no-deps "git+https://github.com/Panolix/fuji-tether.git" || true
 
 .venv-intel/bin/python scripts/models.py --download
 

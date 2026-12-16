@@ -1,7 +1,8 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-14. Current release: **1.3.1**, published 2026-12-14 by the
-tag-triggered workflows (`v1.3.1` commit `3f424fc`):
+Updated 2026-12-16. Current release: **1.4.0** (optional Fujifilm Camera Capture mode via `fuji-tether` + upgraded spread spine detection in `pipeline/page_boundary.py`).
+
+Earlier **1.3.1** release notes (`v1.3.1` commit `3f424fc`):
 
 - `Release Windows installer` run `49347489302` — all green (source
   regressions, single-file payload build, CI manifest refresh, Inno Setup 6.7.3

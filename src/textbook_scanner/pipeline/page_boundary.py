@@ -1258,6 +1258,29 @@ def _fit_gutter_line(
         chosen = near_result
     best_score, best = chosen
     slope, x_mid, p20, mean, band = best
+    if p20 < 4.5:
+        try:
+            from fuji_tether.analysis import _spine_detect
+
+            gray_f = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            bx0 = max(0, int(round(float(left_at.min()))))
+            bx1 = min(w, int(round(float(right_at.max()))) + 1)
+            by0 = max(0, int(round(y_top)))
+            by1 = min(h, int(round(y_bottom)) + 1)
+            if bx1 - bx0 > 60 and by1 - by0 > 60:
+                det = _spine_detect(
+                    gray_f, (bx0, by0, bx1 - bx0, by1 - by0), color_bgr=small
+                )
+                f_best = det.get("best")
+                if f_best is not None and f_best.get("cue") == "ink_gap":
+                    lo_y, hi_y = float(y_top), float(y_bottom)
+                    half = max(1.0, (hi_y - lo_y) * 0.5)
+                    f_slope = float(f_best["slope"])
+                    f_x = float(f_best["x"])
+                    fit = (np.array([f_slope * half, f_x], np.float64), lo_y, hi_y, 0.0)
+                    return fit, max(best_score, float(f_best["score"]))
+        except Exception:
+            pass
     if not ((p20 >= 1.5 and mean >= 2.5) or (mean >= 3.0 and band >= 6.0)):
         return None
     lo_y, hi_y = float(y_top), float(y_bottom)

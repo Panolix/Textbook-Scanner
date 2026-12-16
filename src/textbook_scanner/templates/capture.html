@@ -1,0 +1,459 @@
+{% extends "base.html" %}
+{% block title %}Camera Capture · Textbook Scanner{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Camera Capture</h1>
+  </div>
+  {% if project %}
+    <a class="pill" href="/projects/{{ project['id'] }}">Open {{ project['title'] }} →</a>
+  {% endif %}
+</div>
+
+{% if not tether_available %}
+  <section class="card">
+    <div class="card-head">
+      <h2>Tether mode not installed</h2>
+      <span class="badge">Optional</span>
+    </div>
+    <p class="muted">
+      Install the optional <code>fuji-tether</code> package to enable live camera preview, framing/spine/hand checks, and hands-free capture:
+    </p>
+    <pre style="margin:0;padding:12px;border-radius:8px;background:var(--surface-2);overflow:auto;"><code>pip install "textbook-scanner[tether]"</code></pre>
+  </section>
+{% else %}
+<div class="home-layout">
+  <section class="card">
+    <div class="card-head">
+      <h2>Live Preview</h2>
+      <span class="pill" id="cap-fps-pill">Idle</span>
+    </div>
+
+    <div class="capture-stage" id="cap-stage">
+      <img id="cap-img" alt="Live camera preview" class="capture-img hidden">
+      <canvas id="cap-overlay" class="capture-overlay"></canvas>
+      <div id="cap-placeholder" class="capture-placeholder">
+        <p class="muted"><strong>Preview stopped</strong></p>
+      </div>
+    </div>
+
+    <div class="capture-checks" id="cap-checks">
+      <div class="check-row"><span class="check-dot" id="dot-page"></span><span id="txt-page">Page: —</span></div>
+      <div class="check-row"><span class="check-dot" id="dot-focus"></span><span id="txt-focus">Focus: —</span></div>
+      <div class="check-row"><span class="check-dot" id="dot-light"></span><span id="txt-light">Light: —</span></div>
+      <div class="check-row"><span class="check-dot" id="dot-steady"></span><span id="txt-steady">Steady: —</span></div>
+      <div class="check-row"><span class="check-dot" id="dot-hand"></span><span id="txt-hand">Hands: —</span></div>
+      <div class="check-row"><span class="check-dot" id="dot-glare"></span><span id="txt-glare">Glare: —</span></div>
+    </div>
+
+    <div class="capture-actions">
+      <button type="button" class="btn btn-primary" id="btn-start">Start Preview</button>
+      <button type="button" class="btn hidden" id="btn-stop">Stop Preview</button>
+      <button type="button" class="btn" id="btn-focus" disabled>Focus</button>
+      <button type="button" class="btn btn-primary" id="btn-snap" disabled>Capture Page</button>
+      <label class="pill capture-auto-pill">
+        <input type="checkbox" id="chk-auto">
+        <span>Auto-Capture</span>
+      </label>
+    </div>
+    <p class="hint" id="cap-feedback" role="status" aria-live="polite" style="margin-top:var(--s2);margin-bottom:0;"></p>
+  </section>
+
+  <div class="stack">
+    <section class="card">
+      <div class="card-head">
+        <h2>Target Book</h2>
+        {% if project %}
+          <span class="pill" id="cap-count-pill">{{ folder_pages }} pages</span>
+        {% endif %}
+      </div>
+
+      {% if project %}
+        <div class="field">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong id="cap-book-name">{{ project['title'] }}</strong>
+            <a class="btn btn-sm" href="/capture">Change book</a>
+          </div>
+          <input type="hidden" id="cap-project" value="{{ project['id'] }}">
+          {% if source %}
+            <span class="hint {{ 'bad' if not source['ok'] else '' }}" id="cap-source-hint" style="word-break:break-all;">
+              {{ source['path'] if source['ok'] else source['error'] }}
+            </span>
+          {% endif %}
+        </div>
+      {% else %}
+        {% if projects %}
+          <div class="capture-actions" style="margin-top:0;margin-bottom:var(--s3);">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-mode-new">Create new book</button>
+            <button type="button" class="btn btn-sm" id="btn-mode-existing">Add to existing book</button>
+          </div>
+          <div id="existing-book-drawer" class="field hidden" style="margin-bottom:var(--s3);">
+            <label class="field-label" for="cap-project-pick">Select book</label>
+            <select id="cap-project-pick">
+              <option value="">Choose a book…</option>
+              {% for p in projects %}
+                <option value="{{ p['id'] }}">{{ p['title'] }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        {% endif %}
+
+        <div id="new-book-drawer" class="capture-new-drawer">
+          <form method="post" action="/capture/new-book" class="settings-form">
+            <label class="field">
+              <span class="field-label">Book title</span>
+              <input name="title" required>
+            </label>
+            <div class="field">
+              <label class="field-label" for="new-cap-source-dir">Capture folder (optional)</label>
+              <div class="folder-field">
+                <input id="new-cap-source-dir" name="source_dir">
+                <button type="button" class="btn hidden" data-folder-picker="new-cap-source-dir">Choose…</button>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary btn-sm">Create &amp; Select</button>
+            </div>
+          </form>
+        </div>
+      {% endif %}
+
+      <div class="field-grid field-grid-2" style="margin-top:var(--s3);">
+        <label class="field">
+          <span class="field-label">Camera Source</span>
+          <select id="cap-source">
+            <option value="auto">Auto (HDMI → USB)</option>
+            <option value="usb_only">USB-C Tether</option>
+            <option value="hdmi">HDMI Capture</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Capture Format</span>
+          <select id="cap-format">
+            <option value="jpg">JPG Fine</option>
+            <option value="raw">RAW (.RAF)</option>
+            <option value="both">RAW + JPG Fine</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="field" style="margin-top:var(--s3); flex-direction:row; align-items:center; gap:8px;">
+        <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %} style="width:auto;margin:0;">
+        <span>2-page spread mode</span>
+      </label>
+
+      {% if project %}
+        <div style="margin-top:var(--s4);">
+          <button type="button" class="btn btn-primary" id="btn-process-book" style="width:100%;" {% if folder_pages == 0 %}disabled{% endif %}>
+            {% if folder_pages > 0 %}
+              Import &amp; Process {{ folder_pages }} Page{{ 's' if folder_pages != 1 else '' }} →
+            {% else %}
+              Import &amp; Process Book →
+            {% endif %}
+          </button>
+        </div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const projectSel = document.getElementById("cap-project");
+  const projectPick = document.getElementById("cap-project-pick");
+  const btnModeNew = document.getElementById("btn-mode-new");
+  const btnModeExisting = document.getElementById("btn-mode-existing");
+  const existingDrawer = document.getElementById("existing-book-drawer");
+  const sourceSel = document.getElementById("cap-source");
+  const formatSel = document.getElementById("cap-format");
+  const spreadsChk = document.getElementById("chk-spreads");
+  const autoChk = document.getElementById("chk-auto");
+  const btnStart = document.getElementById("btn-start");
+  const btnStop = document.getElementById("btn-stop");
+  const btnFocus = document.getElementById("btn-focus");
+  const btnSnap = document.getElementById("btn-snap");
+  const btnProcess = document.getElementById("btn-process-book");
+  const newDrawer = document.getElementById("new-book-drawer");
+  const img = document.getElementById("cap-img");
+  const canvas = document.getElementById("cap-overlay");
+  const placeholder = document.getElementById("cap-placeholder");
+  const fpsPill = document.getElementById("cap-fps-pill");
+  const countPill = document.getElementById("cap-count-pill");
+  const feedback = document.getElementById("cap-feedback");
+
+  let streaming = false;
+  let frameTimer = null;
+  let lastAnalysis = null;
+
+  function projectId() {
+    return projectSel && projectSel.value ? parseInt(projectSel.value, 10) : null;
+  }
+
+  if (btnModeNew && btnModeExisting && newDrawer && existingDrawer) {
+    btnModeNew.addEventListener("click", () => {
+      newDrawer.classList.remove("hidden");
+      existingDrawer.classList.add("hidden");
+      btnModeNew.classList.add("btn-primary");
+      btnModeExisting.classList.remove("btn-primary");
+    });
+    btnModeExisting.addEventListener("click", () => {
+      existingDrawer.classList.remove("hidden");
+      newDrawer.classList.add("hidden");
+      btnModeExisting.classList.add("btn-primary");
+      btnModeNew.classList.remove("btn-primary");
+    });
+  }
+
+  if (projectPick) {
+    projectPick.addEventListener("change", () => {
+      if (projectPick.value) {
+        window.location.href = "/capture?project=" + encodeURIComponent(projectPick.value);
+      }
+    });
+  }
+
+  function setMsg(text, isErr) {
+    feedback.textContent = text || "";
+    feedback.style.color = isErr ? "var(--bad)" : "var(--muted)";
+  }
+
+  function updatePageCount(n) {
+    countPill.textContent = n + (n === 1 ? " page" : " pages");
+    if (btnProcess) {
+      btnProcess.disabled = n <= 0;
+      btnProcess.textContent = n > 0
+        ? ("Import & Process " + n + " Page" + (n === 1 ? "" : "s") + " →")
+        : "Import & Process Book →";
+    }
+  }
+
+  function drawOverlay(analysis) {
+    const rect = img.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    canvas.width = rect.width;
+    canvas.height = rect.height;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!analysis || !analysis.page) return;
+    const q = analysis.page.quad;
+    if (Array.isArray(q) && q.length === 4) {
+      ctx.strokeStyle = analysis.ready ? "#4ade80" : "#6aa6ff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      q.forEach((pt, idx) => {
+        const x = pt[0] * canvas.width;
+        const y = pt[1] * canvas.height;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    }
+    const sp = analysis.page.spine;
+    if (Array.isArray(sp) && sp.length >= 2) {
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      sp.forEach((pt, idx) => {
+        const x = pt[0] * canvas.width;
+        const y = pt[1] * canvas.height;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  function updateChecks(analysis) {
+    const keys = [
+      ["page", "Page"],
+      ["focus", "Focus"],
+      ["light", "Light"],
+      ["steady", "Steady"],
+      ["hand", "Hands"],
+      ["glare", "Glare"],
+    ];
+    const checks = (analysis && analysis.checks) || {};
+    for (const [k, label] of keys) {
+      const dot = document.getElementById("dot-" + k);
+      const txt = document.getElementById("txt-" + k);
+      const c = checks[k];
+      if (!c) {
+        dot.className = "check-dot";
+        txt.textContent = label + ": —";
+        continue;
+      }
+      dot.className = "check-dot " + (c.state === "ok" ? "ok" : (c.state === "warn" ? "warn" : "bad"));
+      txt.textContent = label + ": " + (c.detail || c.state);
+    }
+  }
+
+  function pollFrame() {
+    if (!streaming) return;
+    const url = "/api/capture/frame.jpg?t=" + Date.now();
+    const loader = new Image();
+    loader.onload = () => {
+      if (!streaming) return;
+      img.src = loader.src;
+      img.classList.remove("hidden");
+      placeholder.classList.add("hidden");
+      drawOverlay(lastAnalysis);
+      frameTimer = setTimeout(pollFrame, 40);
+    };
+    loader.onerror = () => {
+      if (streaming) frameTimer = setTimeout(pollFrame, 120);
+    };
+    loader.src = url;
+  }
+
+  async function pollStatus() {
+    try {
+      const pid = projectId();
+      const res = await fetch("/api/capture/status" + (pid ? "?project_id=" + pid : ""));
+      if (!res.ok) return;
+      const data = await res.json();
+      streaming = Boolean(data.streaming);
+      btnStart.classList.toggle("hidden", streaming);
+      btnStop.classList.toggle("hidden", !streaming);
+      btnFocus.disabled = !streaming;
+      btnSnap.disabled = !streaming || !pid;
+      fpsPill.textContent = streaming ? ((data.fps ? data.fps.toFixed(1) : "0.0") + " fps") : "Idle";
+      if (typeof data.folder_pages === "number") {
+        updatePageCount(data.folder_pages);
+      }
+      lastAnalysis = data.analysis || null;
+      updateChecks(lastAnalysis);
+      if (streaming && !frameTimer) pollFrame();
+      if (!streaming && frameTimer) {
+        clearTimeout(frameTimer);
+        frameTimer = null;
+      }
+    } catch (_) {}
+  }
+
+  async function parseJsonOrThrow(res, fallbackMsg) {
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (_) {}
+    if (!res.ok) throw new Error(data.detail || text || fallbackMsg);
+    return data;
+  }
+
+  btnStart.addEventListener("click", async () => {
+    setMsg("Starting camera preview…");
+    try {
+      const res = await fetch("/api/capture/start", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          project_id: projectId(),
+          source: sourceSel.value,
+          capture_format: formatSel.value,
+          split_spreads: spreadsChk.checked,
+          auto_capture: autoChk.checked,
+        }),
+      });
+      await parseJsonOrThrow(res, "Failed to start preview");
+      streaming = true;
+      setMsg("Preview active.");
+      pollStatus();
+      pollFrame();
+    } catch (err) {
+      setMsg(err.message, true);
+    }
+  });
+
+  btnStop.addEventListener("click", async () => {
+    streaming = false;
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+    await fetch("/api/capture/stop", {method: "POST"});
+    img.classList.add("hidden");
+    placeholder.classList.remove("hidden");
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setMsg("Preview stopped.");
+    pollStatus();
+  });
+
+  btnFocus.addEventListener("click", async () => {
+    setMsg("Focusing…");
+    try {
+      const res = await fetch("/api/capture/focus", {method: "POST"});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Focus failed");
+      setMsg("Focus complete.");
+    } catch (err) {
+      setMsg(err.message, true);
+    }
+  });
+
+  btnSnap.addEventListener("click", async () => {
+    setMsg("Capturing full-frame original…");
+    btnSnap.disabled = true;
+    try {
+      const res = await fetch("/api/capture/snap", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({project_id: projectId()}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Capture failed");
+      setMsg("Saved " + (data.file || "page") + ".");
+      if (typeof data.folder_pages === "number") {
+        updatePageCount(data.folder_pages);
+      }
+    } catch (err) {
+      setMsg(err.message, true);
+    } finally {
+      btnSnap.disabled = !streaming;
+    }
+  });
+
+  if (btnProcess) {
+    btnProcess.addEventListener("click", async () => {
+      const pid = projectId();
+      if (!pid) return;
+      btnProcess.disabled = true;
+      setMsg("Starting Textbook Scanner pipeline…");
+      try {
+        if (streaming) {
+          streaming = false;
+          if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+          await fetch("/api/capture/stop", {method: "POST"});
+        }
+        const res = await fetch("/projects/" + pid + "/jobs/process", {method: "POST"});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Could not start processing");
+        window.location.href = "/projects/" + pid;
+      } catch (err) {
+        setMsg(err.message, true);
+        btnProcess.disabled = false;
+      }
+    });
+  }
+
+  async function pushConfig() {
+    if (!streaming) return;
+    await fetch("/api/capture/config", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        project_id: projectId(),
+        capture_format: formatSel.value,
+        split_spreads: spreadsChk.checked,
+        auto_capture: autoChk.checked,
+      }),
+    });
+  }
+  formatSel.addEventListener("change", pushConfig);
+  spreadsChk.addEventListener("change", pushConfig);
+  autoChk.addEventListener("change", pushConfig);
+
+  setInterval(pollStatus, 400);
+  pollStatus();
+})();
+</script>
+{% endif %}
+{% endblock %}

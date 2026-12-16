@@ -128,4 +128,11 @@ def bundle_inputs(root: Path):
                 extra_path = root / extra_doc
                 if extra_path.is_file():
                     datas.append((str(extra_path), dest))
+    if importlib.util.find_spec("fuji_tether") is not None:
+        hidden += collect_submodules("fuji_tether")
+        if importlib.util.find_spec("cv2_enumerate_cameras") is not None:
+            cam_datas, cam_bins, cam_hidden = collect_all("cv2_enumerate_cameras")
+            datas += cam_datas
+            binaries += cam_bins
+            hidden += cam_hidden
     return datas, binaries, hidden

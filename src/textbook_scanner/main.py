@@ -23,6 +23,7 @@ from .pipeline.ocr import run_ocr
 from .pipeline.prepare import ensure_import
 from .pipeline.preprocess import preprocess_project
 from .provenance import checkpoint, read_json, save_manifest, write_json  # noqa: F401
+from .routes import camera as camera_routes
 from .routes import jobs as job_routes
 from .routes import pages as page_routes
 from .routes import projects as project_routes
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
+            camera_routes.shutdown_camera()
             manager.cancel_all()
 
 
@@ -65,6 +67,7 @@ app.mount("/static", StaticFiles(directory=settings.STATIC_DIR), name="static")
 app.include_router(project_routes.router)
 app.include_router(job_routes.router)
 app.include_router(page_routes.router)
+app.include_router(camera_routes.router)
 
 
 def run_full_pipeline(project_id: int, ctx: JobContext) -> None:
