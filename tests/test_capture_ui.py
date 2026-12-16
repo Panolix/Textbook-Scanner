@@ -56,7 +56,11 @@ class CaptureUITests(unittest.TestCase):
                     # Creating a book with split_spreads=1 preserves spread mode.
                     created = client.post(
                         "/capture/new-book",
-                        data={"title": "Algebra", "source_dir": "", "split_spreads": "1"},
+                        data={
+                            "title": "Algebra",
+                            "source_dir": "",
+                            "split_spreads": "1",
+                        },
                         follow_redirects=False,
                     )
                     self.assertEqual(created.status_code, 303)
@@ -90,7 +94,11 @@ class CaptureUITests(unittest.TestCase):
                     ]:
                         res = client.post(
                             "/capture/new-book",
-                            data={"title": title, "source_dir": "", "split_spreads": raw},
+                            data={
+                                "title": title,
+                                "source_dir": "",
+                                "split_spreads": raw,
+                            },
                             follow_redirects=False,
                         )
                         self.assertEqual(res.status_code, 303)
@@ -122,9 +130,25 @@ class CaptureUITests(unittest.TestCase):
                     self.assertIn('id="chk-auto"', html)
                     self.assertNotIn("Fast raw PTP connects without", html)
                     self.assertNotIn("(SDK)", html)
-                    self.assertNotIn("|usb\"", html)
-                    self.assertNotIn("|wifi_local\"", html)
-                    self.assertNotIn("|wifi_ip\"", html)
+                    self.assertNotIn('|usb"', html)
+                    self.assertNotIn('|wifi_local"', html)
+                    self.assertNotIn('|wifi_ip"', html)
+
+    def test_bundled_fuji_tether_wheel_includes_windows_raw_usb(self):
+        import zipfile
+
+        root = Path(__file__).resolve().parents[1]
+        wheels = sorted((root / "packaging" / "tether").glob("fuji_tether-*.whl"))
+        self.assertEqual(len(wheels), 1)
+        with zipfile.ZipFile(wheels[0]) as zf:
+            names = set(zf.namelist())
+        self.assertIn("fuji_tether/wpd_usb.py", names)
+        self.assertIn("fuji_tether/raw_usb.py", names)
+        self.assertIn("fuji_tether/raw_ptp.py", names)
+        import fuji_tether
+
+        version = tuple(int(part) for part in fuji_tether.__version__.split(".")[:3])
+        self.assertGreaterEqual(version, (0, 3, 3))
 
     def test_capture_tab_pins_and_bundles_fuji_tether_models(self):
         import os
@@ -235,7 +259,9 @@ class CaptureUITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 _isolate_settings(Path(tmp)),
-                patch.object(camera_routes, "_get_manager", return_value=(mgr, RuntimeError)),
+                patch.object(
+                    camera_routes, "_get_manager", return_value=(mgr, RuntimeError)
+                ),
             ):
                 with TestClient(app) as client:
                     res = client.get("/api/capture/frame.jpg?after_seq=5")
@@ -251,7 +277,9 @@ class CaptureUITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 _isolate_settings(Path(tmp)),
-                patch.object(camera_routes, "_import_tether", return_value=(None, RuntimeError)),
+                patch.object(
+                    camera_routes, "_import_tether", return_value=(None, RuntimeError)
+                ),
             ):
                 with TestClient(app) as client:
                     res = client.get("/capture")
@@ -270,7 +298,9 @@ class CaptureUITests(unittest.TestCase):
             with (
                 _isolate_settings(Path(tmp)),
                 patch.object(mgr, "start_streaming", return_value={"streaming": False}),
-                patch.object(camera_routes, "_get_manager", return_value=(mgr, RuntimeError)),
+                patch.object(
+                    camera_routes, "_get_manager", return_value=(mgr, RuntimeError)
+                ),
             ):
                 with TestClient(app) as client:
                     res = client.post(
