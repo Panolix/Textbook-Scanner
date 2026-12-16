@@ -126,12 +126,15 @@
       <div class="field-grid field-grid-2" style="margin-top:var(--s3);">
         <label class="field">
           <span class="field-label">Connection</span>
-          <select id="cap-source" title="Auto tries HDMI + USB first, then USB-C, then Wi-Fi">
-            <option value="auto|auto">Auto (detect)</option>
+          <select id="cap-source" title="Auto prefers fast raw PTP where available, then USB-C / Wi-Fi; HDMI is used first when an HDMI capture device is attached">
+            <option value="auto|auto">Auto (fastest available)</option>
             <option value="hdmi|usb">HDMI capture + USB</option>
-            <option value="usb_only|usb">USB-C cable</option>
-            <option value="usb_only|wifi_local">Wi-Fi (local scan)</option>
-            <option value="usb_only|wifi_ip">Wi-Fi (camera IP)</option>
+            <option value="usb_only|usb">USB-C (SDK)</option>
+            <option value="usb_only|usb_raw">USB-C · fast raw PTP (macOS)</option>
+            <option value="usb_only|wifi_raw_local">Wi-Fi · fast raw PTP (local scan)</option>
+            <option value="usb_only|wifi_raw_ip">Wi-Fi · fast raw PTP (camera IP)</option>
+            <option value="usb_only|wifi_local">Wi-Fi (SDK local scan)</option>
+            <option value="usb_only|wifi_ip">Wi-Fi (SDK camera IP)</option>
           </select>
         </label>
         <label class="field">
@@ -147,6 +150,9 @@
         <span class="field-label">Camera Wi-Fi IP</span>
         <input id="cap-wifi-ip" type="text" placeholder="192.168.1.50" spellcheck="false" autocomplete="off">
       </label>
+      <p class="hint" style="margin-top:6px;margin-bottom:0;">
+        Fast raw PTP connects without the Fujifilm SDK runtime (raw USB is macOS-only; raw Wi-Fi works on Windows, macOS and Linux). Live preview is fixed at L 1024×680 Fine JPEG; captures stay untouched full-frame originals.
+      </p>
 
       <div class="capture-toggles">
         <label class="check">
@@ -377,7 +383,12 @@
 
   sourceSel.addEventListener("change", () => {
     const conn = parseConnection();
-    if (wifiIpField) wifiIpField.classList.toggle("hidden", conn.sdk_transport !== "wifi_ip");
+    if (wifiIpField) {
+      wifiIpField.classList.toggle(
+        "hidden",
+        !["wifi_ip", "wifi_raw_ip"].includes(conn.sdk_transport),
+      );
+    }
   });
 
   btnStart.addEventListener("click", async () => {
@@ -443,7 +454,10 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Capture failed");
-      setMsg("Saved " + (data.file || "page") + ".");
+      const saved = Array.isArray(data.files) && data.files.length
+        ? data.files.join(", ")
+        : (data.file || "page");
+      setMsg("Saved " + saved + ".");
       if (typeof data.folder_pages === "number") {
         updatePageCount(data.folder_pages);
       }

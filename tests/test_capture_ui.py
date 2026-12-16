@@ -101,6 +101,74 @@ class CaptureUITests(unittest.TestCase):
                     self.assertEqual(by_title["Flat"]["split_spreads"], 0)
                     self.assertEqual(by_title["Spread"]["split_spreads"], 1)
 
+    def test_capture_page_lists_fast_raw_transports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _isolate_settings(Path(tmp)):
+                with TestClient(app) as client:
+                    res = client.get("/capture")
+                    self.assertEqual(res.status_code, 200)
+                    html = res.text
+                    for option in (
+                        'value="usb_only|usb_raw"',
+                        'value="usb_only|wifi_raw_local"',
+                        'value="usb_only|wifi_raw_ip"',
+                    ):
+                        self.assertIn(option, html)
+                    self.assertIn("wifi_raw_ip", html)
+                    self.assertIn("L 1024×680 Fine JPEG", html)
+
+    def test_capture_start_stops_active_session_before_restart(self):
+        calls = []
+
+        class FakeManager:
+            def status(self):
+                return {"active": True, "streaming": True}
+
+            def stop_streaming(self):
+                calls.append("stop")
+                return {"streaming": False}
+
+            def configure_sdk_transport(self, *, transport=None, wifi_ip=None):
+                calls.append(("transport", transport, wifi_ip))
+
+            def set_capture_format(self, fmt):
+                calls.append(("format", fmt))
+                return fmt
+
+            def configure_analysis(self, **kwargs):
+                calls.append(("analysis", kwargs.get("split_spreads")))
+
+            def start_streaming(self, **kwargs):
+                calls.append(("start", kwargs))
+                return {"streaming": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                _isolate_settings(Path(tmp)),
+                patch.object(
+                    camera_routes,
+                    "_get_manager",
+                    return_value=(FakeManager(), RuntimeError),
+                ),
+            ):
+                with TestClient(app) as client:
+                    res = client.post(
+                        "/api/capture/start",
+                        json={
+                            "source": "usb_only",
+                            "sdk_transport": "wifi_raw_ip",
+                            "wifi_ip": "192.168.2.82",
+                            "capture_format": "jpg",
+                            "split_spreads": True,
+                            "auto_capture": False,
+                        },
+                    )
+                    self.assertEqual(res.status_code, 200)
+        self.assertEqual(calls[0], "stop")
+        self.assertIn(("transport", "wifi_raw_ip", "192.168.2.82"), calls)
+        self.assertEqual(calls[-1][0], "start")
+        self.assertLess(calls.index("stop"), calls.index(calls[-1]))
+
     def test_capture_page_graceful_when_tether_not_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             with (

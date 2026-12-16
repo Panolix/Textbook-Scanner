@@ -15,7 +15,7 @@ Textbook Scanner turns photos of textbook pages into clean, searchable PDFs offl
 
 - **Book workflow** — setup (title, author, spread splitting, page size, DPI, cleanup options and an optional white-sheet light reference), process and review, then export a searchable PDF with clickable bookmarks, a plain-text sidecar (`book.txt`) and optional structured Markdown.
 - **Review tools** — live progress and activity log, flagged-page filter, approve/rotate/compare shortcuts, draggable margin crop, four-corner re-crop, spread-split overrides and a side-by-side **Compare OCR** view.
-- **Built-in camera capture** — the **Camera** tab uses the bundled `fuji-tether` engine for **Create new book** / **Add to existing book** workflows, connection modes (Auto, HDMI + USB, USB-C, Wi-Fi local scan, Wi-Fi IP), live page-quad and spine overlays, readiness checks (Page, Focus, Light, Steady, Hands, Glare), refocus-before-capture and auto-capture.
+- **Built-in camera capture** — the **Camera** tab uses the bundled `fuji-tether` engine for **Create new book** / **Add to existing book** workflows, connection modes (Auto, HDMI + USB, SDK/raw USB-C, SDK/raw Wi-Fi local scan and camera IP), live page-quad and spine overlays, readiness checks (Page, Focus, Light, Steady, Hands, Glare), refocus-before-capture and auto-capture.
 - **Geometry and cleanup** — curved-boundary cropping, spine/gutter splitting, Coons mesh rectification, curl flattening with guarded neural UVDoc unwarping, illumination leveling, glare reduction and orientation consensus.
 - **Offline OCR** — bundled RapidOCR (PP-OCRv6) with DirectML on Windows, CoreML on Apple Silicon, optional CUDA where `onnxruntime-gpu` is installed, and CPU fallback, plus optional Tesseract 5 (`deu`, `eng`, `deu+eng`).
 - **Safe by default** — original photos are never modified or deleted; cached pages survive restarts; failed pages block PDF replacement; the newest five PDFs stay in `history/pdf/`; ZIP backup/restore is checksum-verified.
@@ -92,7 +92,7 @@ Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEX
 
 ## Documentation
 
-- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.4.6](docs/RELEASE_1.4.6.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
+- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.4.7](docs/RELEASE_1.4.7.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
 - [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License

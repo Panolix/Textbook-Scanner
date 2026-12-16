@@ -1,0 +1,35 @@
+# Release 1.4.7 — Updated `fuji-tether` 0.3.0 (fast raw PTP transports, faster analysis & reliability fixes)
+
+This release bundles `fuji-tether` **0.3.0** (up from 0.2.4) and updates the Camera tab integration.
+
+## Changes
+
+- **Fast raw PTP camera transports (no Fujifilm SDK runtime needed):**
+  - **Raw Wi-Fi** (`wifi_raw_local` / `wifi_raw_ip`) on Windows, macOS and Linux using the camera's WIRELESS TETHER mode; measured ~1.9× faster live view than the SDK Wi-Fi path (Windows X-T5: ~26.6 fps vs ~13.7 fps L/Fine).
+  - **Raw USB PTP** (`usb_raw`) on macOS via ImageCaptureCore in the existing main-thread worker process (~49 fps raw loop; live view stays active through capture).
+  - **Raw-first `Auto`** on macOS: raw USB → SDK USB → raw Wi-Fi → SDK Wi-Fi. On Windows: SDK USB → raw Wi-Fi → SDK Wi-Fi (SDK USB already ~40 fps direct; Windows-native raw USB is planned next).
+  - Camera tab **Connection** dropdown now exposes the fast raw transports explicitly; the Camera Wi-Fi IP field appears for both SDK and raw camera-IP modes.
+  - HDMI capture + USB control and the official SDK paths remain available.
+- **Fixed highest-quality preview baseline:** live preview is always `L` 1024×680 Fine JPEG with the maximum achievable frame rate (45 fps pacing target; slower transports run back-to-back with no artificial sleep). Legacy saved preview presets are ignored/upgraded.
+- **Faster detection and capture metadata:** pipeline-parallel read-only analysis stages overlap corner detection, palm model, interior metrics and focus; macOS defaults to OpenCV DNN CPU (CoreML opt-in), Windows keeps automatic DirectML, Linux CUDA when available. Earlier parity measurements showed ~29% faster clean-frame analysis on Apple Silicon (~67.6 → 48.0 ms) and ~217 ms vs ~285 ms capture metadata sidecar, with **0** decision/check/geometry/auto mismatches on the saved-frame corpus. Models, preprocessing, thresholds, preview quality and full-frame capture files are unchanged.
+- **Reliability and camera-safety fixes:**
+  - Same-filesystem capture publishing now really uses hardlinks instead of always copying 20–50 MB originals.
+  - Raw PTP capture aborts if the pre-capture object-handle baseline cannot be read; SDK capture and live-view loops never delete zero-size/in-progress still objects; gphoto2 captures never treat a changed folder as empty and never delete files outside the volatile tether store.
+  - Camera properties are snapshotted, read back and restored on close (including capture-function/live-view settings); raw live-view restore verifies readback.
+  - Timed-out focus/capture requests are cancelled instead of firing later; stalled previews now restart cleanly from Start/Restart; worker/reconnect/HDMI-grabber/raw-USB shutdown races fixed; raw Wi-Fi bounds handshake lengths and ignores stale-txid containers.
+- **Textbook Scanner integration:** starting capture now stops any active/stalled camera session first before changing transport/config; capture confirmation lists the actual saved filename(s); bundled wheel includes `fuji-tether` LICENSE/NOTICE/THIRD_PARTY_LICENSES notices.
+
+## Verification
+
+- Textbook Scanner regression suite: 225 tests run, 4 skipped locally, ruff clean.
+- Bundled wheel: `fuji_tether-0.3.0-py3-none-any.whl` (contains only `fuji_tether` runtime package + LICENSE/NOTICE/THIRD_PARTY_LICENSES; no research docs, models or SDK files).
+- Installer and platform packages are built by the release workflows on Windows, Linux and macOS.
+
+## Downloads
+
+- **Windows (x64):** `TextbookScanner-1.4.7-windows-x64-setup.exe`, `TextbookScanner-1.4.7-Windows-x64.zip`
+- **macOS (universal):** `TextbookScanner_1.4.7_universal.dmg`
+- **Linux (x64):** `TextbookScanner_1.4.7_amd64.deb`, `TextbookScanner-1.4.7-1.x86_64.rpm`, `TextbookScanner_1.4.7_amd64.AppImage`, `TextbookScanner-1.4.7-Linux-x86_64.tar.gz`
+- **Checksums:** `SHA256SUMS.txt`, `SHA256SUMS-macos-universal.txt`, `SHA256SUMS-linux-x86_64.txt`
+
+> Builds are unsigned. Windows SmartScreen or macOS Gatekeeper may prompt on first launch; verify downloads against the bundled checksum files.

@@ -257,6 +257,10 @@ async def capture_start(request: Request):
             raise HTTPException(status_code=400, detail=src["error"])
         auto_dir = src["path"]
     try:
+        # Stop any active/stalled session before changing transport/config;
+        # manager.start_streaming() is otherwise a no-op on a live owner thread.
+        if mgr.status().get("active"):
+            mgr.stop_streaming()
         if sdk_transport is not None or wifi_ip is not None:
             mgr.configure_sdk_transport(
                 transport=str(sdk_transport).strip().lower() if sdk_transport is not None else None,

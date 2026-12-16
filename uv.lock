@@ -515,8 +515,8 @@ wheels = [
 
 [[package]]
 name = "fuji-tether"
-version = "0.2.4"
-source = { path = "packaging/tether/fuji_tether-0.2.4-py3-none-any.whl" }
+version = "0.3.0"
+source = { path = "packaging/tether/fuji_tether-0.3.0-py3-none-any.whl" }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
     { name = "numpy" },
@@ -524,7 +524,7 @@ dependencies = [
     { name = "pillow" },
 ]
 wheels = [
-    { filename = "fuji_tether-0.2.4-py3-none-any.whl", hash = "sha256:23b482a9b1be80f555d18f59a478690f10a90e6f1c30aefd159869cc31f54084" },
+    { filename = "fuji_tether-0.3.0-py3-none-any.whl", hash = "sha256:cd12eb4752d23e6d916865aba84b6a0501ba2c34a8f9324f001c89ca3af21126" },
 ]
 
 [package.metadata]
@@ -533,15 +533,18 @@ requires-dist = [
     { name = "gphoto2", marker = "sys_platform != 'win32' and extra == 'gphoto2'", specifier = ">=2.5" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.20" },
+    { name = "onnxruntime-directml", marker = "sys_platform == 'win32' and extra == 'onnx-directml'", specifier = ">=1.20" },
     { name = "opencv-python-headless", specifier = ">=4.10" },
     { name = "pillow", specifier = ">=10" },
     { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin' and extra == 'raw-usb'", specifier = ">=10.0" },
+    { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin' and extra == 'raw-usb'", specifier = ">=10.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pywebview", marker = "extra == 'build'", specifier = ">=5.0" },
     { name = "pywebview", marker = "extra == 'desktop'", specifier = ">=5.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
 ]
-provides-extras = ["build", "desktop", "dev", "gphoto2", "onnx"]
+provides-extras = ["build", "desktop", "dev", "gphoto2", "onnx", "onnx-directml", "raw-usb"]
 
 [[package]]
 name = "h11"
@@ -2294,7 +2297,7 @@ wheels = [
 
 [[package]]
 name = "textbook-scanner"
-version = "1.4.6"
+version = "1.4.7"
 source = { editable = "." }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
@@ -2336,8 +2339,8 @@ requires-dist = [
     { name = "cv2-enumerate-cameras", specifier = ">=1.4.0" },
     { name = "cv2-enumerate-cameras", marker = "extra == 'tether'", specifier = ">=1.4.0" },
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.2.4-py3-none-any.whl" },
-    { name = "fuji-tether", marker = "extra == 'tether'", path = "packaging/tether/fuji_tether-0.2.4-py3-none-any.whl" },
+    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.3.0-py3-none-any.whl" },
+    { name = "fuji-tether", marker = "extra == 'tether'", path = "packaging/tether/fuji_tether-0.3.0-py3-none-any.whl" },
     { name = "img2pdf", specifier = ">=0.6.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "numpy", specifier = ">=2.5.5" },
