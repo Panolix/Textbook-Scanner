@@ -192,6 +192,8 @@ async def capture_start(request: Request):
     mgr, CameraError = _get_manager()
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     source = str(body.get("source") or "auto").strip().lower()
+    sdk_transport = body.get("sdk_transport")
+    wifi_ip = body.get("wifi_ip")
     capture_format = str(body.get("capture_format") or "jpg").strip().lower()
     split_spreads = bool(body.get("split_spreads", True))
     auto_capture = bool(body.get("auto_capture", False))
@@ -204,6 +206,11 @@ async def capture_start(request: Request):
             raise HTTPException(status_code=400, detail=src["error"])
         auto_dir = src["path"]
     try:
+        if sdk_transport is not None or wifi_ip is not None:
+            mgr.configure_sdk_transport(
+                transport=str(sdk_transport).strip().lower() if sdk_transport is not None else None,
+                wifi_ip=str(wifi_ip).strip() if wifi_ip is not None else None,
+            )
         mgr.set_capture_format(capture_format)
         mgr.configure_analysis(
             split_spreads=split_spreads,

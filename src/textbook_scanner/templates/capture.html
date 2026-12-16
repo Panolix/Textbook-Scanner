@@ -120,11 +120,13 @@
 
       <div class="field-grid field-grid-2" style="margin-top:var(--s3);">
         <label class="field">
-          <span class="field-label">Camera Source</span>
+          <span class="field-label">Connection</span>
           <select id="cap-source">
-            <option value="auto">Auto (HDMI → USB)</option>
-            <option value="usb_only">USB-C Tether</option>
-            <option value="hdmi">HDMI Capture</option>
+            <option value="auto|auto">Auto (HDMI → USB → Wi-Fi)</option>
+            <option value="hdmi|usb">HDMI capture + USB</option>
+            <option value="usb_only|usb">USB-C cable</option>
+            <option value="usb_only|wifi_local">Wi-Fi (local scan)</option>
+            <option value="usb_only|wifi_ip">Wi-Fi (camera IP)</option>
           </select>
         </label>
         <label class="field">
@@ -136,6 +138,10 @@
           </select>
         </label>
       </div>
+      <label class="field hidden" id="cap-wifi-ip-field" style="margin-top:var(--s2);">
+        <span class="field-label">Camera Wi-Fi IP</span>
+        <input id="cap-wifi-ip" type="text" placeholder="192.168.1.50" spellcheck="false" autocomplete="off">
+      </label>
 
       <label class="field" style="margin-top:var(--s3); flex-direction:row; align-items:center; gap:8px;">
         <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %} style="width:auto;margin:0;">
@@ -165,6 +171,8 @@
   const btnModeExisting = document.getElementById("btn-mode-existing");
   const existingDrawer = document.getElementById("existing-book-drawer");
   const sourceSel = document.getElementById("cap-source");
+  const wifiIpField = document.getElementById("cap-wifi-ip-field");
+  const wifiIpInput = document.getElementById("cap-wifi-ip");
   const formatSel = document.getElementById("cap-format");
   const spreadsChk = document.getElementById("chk-spreads");
   const autoChk = document.getElementById("chk-auto");
@@ -341,15 +349,28 @@
     return data;
   }
 
+  function parseConnection() {
+    const parts = (sourceSel.value || "auto|auto").split("|");
+    return { source: parts[0] || "auto", sdk_transport: parts[1] || "auto" };
+  }
+
+  sourceSel.addEventListener("change", () => {
+    const conn = parseConnection();
+    if (wifiIpField) wifiIpField.classList.toggle("hidden", conn.sdk_transport !== "wifi_ip");
+  });
+
   btnStart.addEventListener("click", async () => {
     setMsg("Starting camera preview…");
     try {
+      const conn = parseConnection();
       const res = await fetch("/api/capture/start", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
           project_id: projectId(),
-          source: sourceSel.value,
+          source: conn.source,
+          sdk_transport: conn.sdk_transport,
+          wifi_ip: wifiIpInput ? wifiIpInput.value.trim() : "",
           capture_format: formatSel.value,
           split_spreads: spreadsChk.checked,
           auto_capture: autoChk.checked,
