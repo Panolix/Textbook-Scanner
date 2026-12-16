@@ -373,7 +373,8 @@
       streaming = Boolean(data.streaming);
       btnStart.classList.toggle("hidden", streaming);
       btnStop.classList.toggle("hidden", !streaming);
-      btnFocus.disabled = !streaming;
+      btnFocus.disabled = !streaming || manualChk.checked;
+      btnFocus.textContent = manualChk.checked ? "Manual focus" : "Focus";
       btnSnap.disabled = !streaming || !pid;
       fpsPill.textContent = streaming ? ((data.fps ? data.fps.toFixed(1) : "0.0") + " fps") : "Idle";
       if (typeof data.folder_pages === "number") {
@@ -535,7 +536,11 @@
     });
   }
   function syncManualFocus() {
-    refocusChk.disabled = manualChk.checked;
+    const manual = manualChk.checked;
+    refocusChk.disabled = manual;
+    btnFocus.disabled = manual || !streaming;
+    btnFocus.textContent = manual ? "Manual focus" : "Focus";
+    if (manual) setMsg("Manual lens: autofocus pulses disabled; focus with the lens ring.");
   }
   manualChk.addEventListener("change", () => { syncManualFocus(); pushConfig(); });
   syncManualFocus();
