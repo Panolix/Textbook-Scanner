@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "cv2-enumerate-cameras>=1.4.0",
     "fastapi>=0.165.0",
-    "fuji-tether>=0.2.3",
+    "fuji-tether>=0.2.4",
     "img2pdf>=0.6.3",
     "jinja2>=3.1.6",
     "numpy>=2.5.5",
@@ -33,7 +33,7 @@ dependencies = [
 linux-native = ["pywebview[pyside6]>=6.2.1; sys_platform == 'linux'"]
 # Optional Fujifilm live tether capture mode (fuji-tether).
 tether = [
-    "fuji-tether>=0.2.3",
+    "fuji-tether>=0.2.4",
     "cv2-enumerate-cameras>=1.4.0",
 ]
 
@@ -62,7 +62,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-fuji-tether = { path = "packaging/tether/fuji_tether-0.2.3-py3-none-any.whl" }
+fuji-tether = { path = "packaging/tether/fuji_tether-0.2.4-py3-none-any.whl" }
 
 [tool.ruff.lint]
 select = ["E", "F"]

@@ -8,6 +8,17 @@ server opens in the system default browser instead.
 
 from __future__ import annotations
 
+import os
+import sys
+
+# macOS frozen helper entry: fuji-tether's SDK worker relaunches a copy of this
+# executable inside its FujiTetherHost.app launcher bundle (PyInstaller apps
+# cannot be started with ``-m``). Must run before the GUI/web stack is imported.
+if os.environ.get("FUJI_TETHER_SDK_WORKER") == "1":
+    from fuji_tether.sdk_worker import main as _sdk_worker_main
+
+    raise SystemExit(_sdk_worker_main())
+
 from datetime import datetime, timezone
 import ctypes
 import logging
