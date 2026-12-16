@@ -196,6 +196,7 @@ async def capture_start(request: Request):
     wifi_ip = body.get("wifi_ip")
     capture_format = str(body.get("capture_format") or "jpg").strip().lower()
     split_spreads = bool(body.get("split_spreads", True))
+    auto_refocus = bool(body.get("auto_refocus", True))
     auto_capture = bool(body.get("auto_capture", False))
     project_id = body.get("project_id")
     auto_dir = None
@@ -214,6 +215,7 @@ async def capture_start(request: Request):
         mgr.set_capture_format(capture_format)
         mgr.configure_analysis(
             split_spreads=split_spreads,
+            auto_refocus=auto_refocus,
             auto_capture=auto_capture,
             capture_dir=auto_dir,
         )
@@ -249,6 +251,7 @@ async def capture_config(request: Request):
                 auto_dir = src["path"]
         mgr.configure_analysis(
             split_spreads=bool(body.get("split_spreads", False)),
+            auto_refocus=body.get("auto_refocus"),
             auto_capture=body.get("auto_capture"),
             capture_dir=auto_dir,
         )

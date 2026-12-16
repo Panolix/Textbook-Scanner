@@ -148,6 +148,11 @@
         <span>2-page spread mode</span>
       </label>
 
+      <label class="field" style="margin-top:var(--s2); flex-direction:row; align-items:center; gap:8px;">
+        <input type="checkbox" id="chk-refocus" checked style="width:auto;margin:0;">
+        <span>Refocus before every capture</span>
+      </label>
+
       {% if project %}
         <div style="margin-top:var(--s4);">
           <button type="button" class="btn btn-primary" id="btn-process-book" style="width:100%;" {% if folder_pages == 0 %}disabled{% endif %}>
@@ -175,6 +180,7 @@
   const wifiIpInput = document.getElementById("cap-wifi-ip");
   const formatSel = document.getElementById("cap-format");
   const spreadsChk = document.getElementById("chk-spreads");
+  const refocusChk = document.getElementById("chk-refocus");
   const autoChk = document.getElementById("chk-auto");
   const btnStart = document.getElementById("btn-start");
   const btnStop = document.getElementById("btn-stop");
@@ -373,6 +379,7 @@
           wifi_ip: wifiIpInput ? wifiIpInput.value.trim() : "",
           capture_format: formatSel.value,
           split_spreads: spreadsChk.checked,
+          auto_refocus: refocusChk.checked,
           auto_capture: autoChk.checked,
         }),
       });
@@ -464,12 +471,14 @@
         project_id: projectId(),
         capture_format: formatSel.value,
         split_spreads: spreadsChk.checked,
+        auto_refocus: refocusChk.checked,
         auto_capture: autoChk.checked,
       }),
     });
   }
   formatSel.addEventListener("change", pushConfig);
   spreadsChk.addEventListener("change", pushConfig);
+  refocusChk.addEventListener("change", pushConfig);
   autoChk.addEventListener("change", pushConfig);
 
   setInterval(pollStatus, 400);

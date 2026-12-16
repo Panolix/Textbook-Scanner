@@ -1143,7 +1143,8 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
   gap: 6px;
 }
 .capture-auto-pill input,
-#chk-spreads {
+#chk-spreads,
+#chk-refocus {
   width: auto;
   height: auto;
   min-height: 0;
