@@ -515,8 +515,8 @@ wheels = [
 
 [[package]]
 name = "fuji-tether"
-version = "0.3.1"
-source = { path = "packaging/tether/fuji_tether-0.3.1-py3-none-any.whl" }
+version = "0.3.2"
+source = { path = "packaging/tether/fuji_tether-0.3.2-py3-none-any.whl" }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
     { name = "numpy" },
@@ -524,7 +524,7 @@ dependencies = [
     { name = "pillow" },
 ]
 wheels = [
-    { filename = "fuji_tether-0.3.1-py3-none-any.whl", hash = "sha256:2e4a14b1486b8db74308adaf9f98e2c252ea0407506224b8f0fd22c4c32aaa15" },
+    { filename = "fuji_tether-0.3.2-py3-none-any.whl", hash = "sha256:24c5915d0b6472c19308294dec6fd2c9304a0e5da9953a2d8a293d5ea61b707f" },
 ]
 
 [package.metadata]
@@ -2339,8 +2339,8 @@ requires-dist = [
     { name = "cv2-enumerate-cameras", specifier = ">=1.4.0" },
     { name = "cv2-enumerate-cameras", marker = "extra == 'tether'", specifier = ">=1.4.0" },
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.3.1-py3-none-any.whl" },
-    { name = "fuji-tether", marker = "extra == 'tether'", path = "packaging/tether/fuji_tether-0.3.1-py3-none-any.whl" },
+    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.3.2-py3-none-any.whl" },
+    { name = "fuji-tether", marker = "extra == 'tether'", path = "packaging/tether/fuji_tether-0.3.2-py3-none-any.whl" },
     { name = "img2pdf", specifier = ">=0.6.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "numpy", specifier = ">=2.5.5" },
