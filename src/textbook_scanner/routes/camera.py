@@ -9,6 +9,7 @@ splitting, OCR, and PDF assembly.
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from pathlib import Path
@@ -29,6 +30,10 @@ _manager: Any = None
 
 def _import_tether():
     try:
+        # Point fuji-tether at the pinned model folder bundled/downloaded by
+        # Textbook Scanner when the user has not configured a custom cache dir.
+        if not os.environ.get("FUJI_TETHER_MODELS_DIR"):
+            os.environ["FUJI_TETHER_MODELS_DIR"] = str(settings.FUJI_TETHER_DIR)
         from fuji_tether import CameraError, CameraManager
 
         return CameraManager, CameraError

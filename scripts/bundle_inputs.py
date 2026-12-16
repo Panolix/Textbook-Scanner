@@ -46,7 +46,8 @@ def bundle_inputs(root: Path):
             raise RuntimeError(
                 f"Refusing to bundle a damaged/unpinned model: {model['name']}"
             )
-        datas.append((str(path), "data/" + model["folder"]))
+        dest = "models" if model["folder"] == "fuji_tether" else "data/" + model["folder"]
+        datas.append((str(path), dest))
     for name in ("configs", "tessconfigs", "pdf.ttf"):
         path = root / "data/tessdata" / name
         if path.exists():

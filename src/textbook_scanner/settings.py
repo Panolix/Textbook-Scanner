@@ -105,6 +105,7 @@ LAYOUT_DIR = (
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "layout").is_dir()
     else MODEL_ROOT / "layout"
 )
+FUJI_TETHER_DIR = MODEL_ROOT / "fuji_tether"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
@@ -149,6 +150,7 @@ def ensure_dirs() -> None:
         RAPIDOCR_DIR,
         UVDOC_DIR,
         LAYOUT_DIR,
+        FUJI_TETHER_DIR,
         LOG_DIR,
     ):
         path.mkdir(parents=True, exist_ok=True)

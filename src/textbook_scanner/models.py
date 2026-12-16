@@ -25,6 +25,7 @@ def model_path(folder: str, name: str) -> Path:
         "rapidocr": settings.RAPIDOCR_DIR,
         "uvdoc": settings.UVDOC_DIR,
         "layout": settings.LAYOUT_DIR,
+        "fuji_tether": settings.FUJI_TETHER_DIR,
         "tessdata": settings.TESSDATA_DIR,
     }
     return roots[folder] / name

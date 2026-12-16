@@ -1,13 +1,71 @@
 {
   "schema_version": 1,
   "files": [
-    {"folder": "rapidocr", "name": "PP-OCRv6_det_small.onnx", "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx"},
-    {"folder": "rapidocr", "name": "PP-OCRv6_rec_medium.onnx", "sha256": "eef444829dbbe18d7fea59a3f6eb75647518d2b3a9568d27c92e42940204894b", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_medium.onnx"},
-    {"folder": "uvdoc", "name": "UVDoc_grid.onnx", "sha256": "044b406398e8accf2b8c896043f22d318221e443bb095c55d184e97f3eb003f7", "url": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/39c8284d324446cfbbba3fd0695c2b3358fefaca/UVDoc_grid.onnx"},
-    {"folder": "uvdoc", "name": "UVDoc_grid.onnx.data", "sha256": "3a58a04944e59578200d7b0ed02ccb3ade934e9d88efa21454fbb8b53fa40f02", "url": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/39c8284d324446cfbbba3fd0695c2b3358fefaca/UVDoc_grid.onnx.data"},
-    {"folder": "layout", "name": "PP-DocLayoutV4.onnx", "sha256": "88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a", "url": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/70eac53301e3c064b848e7c9ec89b30a6f8d65ff/inference.onnx"},
-    {"folder": "tessdata", "name": "deu.traineddata", "sha256": "8407331d6aa0229dc927685c01a7938fc5a641d1a9524f74838cdac599f0d06e", "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/deu.traineddata"},
-    {"folder": "tessdata", "name": "eng.traineddata", "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2", "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata"},
-    {"folder": "tessdata", "name": "osd.traineddata", "sha256": "9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff", "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/osd.traineddata"}
+    {
+      "folder": "rapidocr",
+      "name": "PP-OCRv6_det_small.onnx",
+      "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+      "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx"
+    },
+    {
+      "folder": "rapidocr",
+      "name": "PP-OCRv6_rec_medium.onnx",
+      "sha256": "eef444829dbbe18d7fea59a3f6eb75647518d2b3a9568d27c92e42940204894b",
+      "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_medium.onnx"
+    },
+    {
+      "folder": "uvdoc",
+      "name": "UVDoc_grid.onnx",
+      "sha256": "044b406398e8accf2b8c896043f22d318221e443bb095c55d184e97f3eb003f7",
+      "url": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/39c8284d324446cfbbba3fd0695c2b3358fefaca/UVDoc_grid.onnx"
+    },
+    {
+      "folder": "uvdoc",
+      "name": "UVDoc_grid.onnx.data",
+      "sha256": "3a58a04944e59578200d7b0ed02ccb3ade934e9d88efa21454fbb8b53fa40f02",
+      "url": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/39c8284d324446cfbbba3fd0695c2b3358fefaca/UVDoc_grid.onnx.data"
+    },
+    {
+      "folder": "layout",
+      "name": "PP-DocLayoutV4.onnx",
+      "sha256": "88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a",
+      "url": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/70eac53301e3c064b848e7c9ec89b30a6f8d65ff/inference.onnx"
+    },
+    {
+      "folder": "tessdata",
+      "name": "deu.traineddata",
+      "sha256": "8407331d6aa0229dc927685c01a7938fc5a641d1a9524f74838cdac599f0d06e",
+      "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/deu.traineddata"
+    },
+    {
+      "folder": "tessdata",
+      "name": "eng.traineddata",
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata"
+    },
+    {
+      "folder": "tessdata",
+      "name": "osd.traineddata",
+      "sha256": "9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff",
+      "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/osd.traineddata"
+    },
+    {
+      "folder": "fuji_tether",
+      "name": "palm_detection_mediapipe_2023feb.onnx",
+      "sha256": "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c",
+      "url": "https://huggingface.co/opencv/palm_detection_mediapipe/resolve/main/palm_detection_mediapipe_2023feb.onnx"
+    },
+    {
+      "folder": "fuji_tether",
+      "name": "handpose_estimation_mediapipe_2023feb.onnx",
+      "sha256": "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c",
+      "url": "https://huggingface.co/opencv/handpose_estimation_mediapipe/resolve/main/handpose_estimation_mediapipe_2023feb.onnx"
+    },
+    {
+      "folder": "fuji_tether",
+      "name": "docquadnet256-entropia-v4.onnx",
+      "sha256": "700b533eb6069342c4ab661ac308c5cd38fefcf483443883d8375d3905ef9021",
+      "url": "https://huggingface.co/agusnieto77/docquadnet-256-entropia/resolve/main/docquadnet256-entropia-v4.onnx"
+    }
   ]
 }

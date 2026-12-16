@@ -117,6 +117,41 @@ class CaptureUITests(unittest.TestCase):
                     self.assertIn("wifi_raw_ip", html)
                     self.assertIn("L 1024×680 Fine JPEG", html)
 
+    def test_capture_tab_pins_and_bundles_fuji_tether_models(self):
+        import os
+
+        from textbook_scanner import settings
+        from textbook_scanner.models import manifest, model_path
+
+        entries = [e for e in manifest()["files"] if e["folder"] == "fuji_tether"]
+        self.assertEqual(
+            {e["name"] for e in entries},
+            {
+                "palm_detection_mediapipe_2023feb.onnx",
+                "handpose_estimation_mediapipe_2023feb.onnx",
+                "docquadnet256-entropia-v4.onnx",
+            },
+        )
+        for entry in entries:
+            self.assertEqual(len(entry["sha256"]), 64)
+            self.assertTrue(entry["url"].startswith("https://"))
+            self.assertEqual(
+                model_path("fuji_tether", entry["name"]),
+                settings.FUJI_TETHER_DIR / entry["name"],
+            )
+        bundle_inputs = (
+            Path(__file__).resolve().parents[1] / "scripts/bundle_inputs.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"models" if model["folder"] == "fuji_tether"', bundle_inputs)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FUJI_TETHER_MODELS_DIR", None)
+            cls, _err = camera_routes._import_tether()
+            self.assertIsNotNone(cls)
+            self.assertEqual(
+                os.environ.get("FUJI_TETHER_MODELS_DIR"),
+                str(settings.FUJI_TETHER_DIR),
+            )
+
     def test_capture_start_stops_active_session_before_restart(self):
         calls = []
 

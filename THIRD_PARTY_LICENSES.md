@@ -31,6 +31,15 @@ licenses and notices.
 - License: Apache License 2.0 — <https://www.apache.org/licenses/LICENSE-2.0>
 - Pinned by SHA-256 in `src/textbook_scanner/models.json`.
 
+### fuji-tether Camera-tab live-vision models (optional live framing aids)
+- Models (bundled in packaged release builds, pinned by SHA-256 in `src/textbook_scanner/models.json`):
+  - `palm_detection_mediapipe_2023feb.onnx` (BlazePalm palm detector, ~3.9 MB)
+  - `handpose_estimation_mediapipe_2023feb.onnx` (MediaPipe 21-landmark HandPose, ~4.1 MB)
+  - `docquadnet256-entropia-v4.onnx` (DocQuadNet-256 EntropIA v4 page-corner fallback, ~13.3 MB)
+- Sources: OpenCV Zoo MediaPipe models (`https://huggingface.co/opencv/palm_detection_mediapipe`, `https://huggingface.co/opencv/handpose_estimation_mediapipe`) and DocQuadNet-256 EntropIA (`https://huggingface.co/agusnieto77/docquadnet-256-entropia`, original MakeACopy `https://github.com/egdels/makeacopy`).
+- License: Apache License 2.0 — <https://www.apache.org/licenses/LICENSE-2.0>
+- Used only for live Camera-tab guidance/gating; absent models fall back to the heuristic hand guard and classical page segmentation.
+
 ### UVDoc / grid ONNX export
 - Upstream project: UVDoc — <https://github.com/tanguymagne/UVDoc>
 - Upstream license: MIT License — <https://github.com/tanguymagne/UVDoc/blob/main/LICENSE>
@@ -54,7 +63,7 @@ licenses and notices.
 | Component | License | Source |
 | --- | --- | --- |
 | Python | PSF License | <https://www.python.org/> |
-| `fuji-tether` (bundled Camera-tab engine wheel, 0.3.0) | CC-BY-NC-SA-4.0 (same author); optional ONNX models Apache-2.0 if bundled | See bundled wheel `licenses/` (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md) |
+| `fuji-tether` (bundled Camera-tab engine wheel, 0.3.1) | CC-BY-NC-SA-4.0 (same author); pinned Apache-2.0 live-vision models bundled in apps | See bundled wheel `licenses/` (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md) |
 | OpenCV (`opencv-python-headless`) | Apache-2.0 | <https://opencv.org/> |
 | OCRmyPDF | MPL-2.0 | <https://github.com/ocrmypdf/OCRmyPDF> |
 | ONNX Runtime (`onnxruntime-directml` / `onnxruntime`) | MIT | <https://github.com/microsoft/onnxruntime> |
