@@ -24,11 +24,9 @@ import ctypes
 import logging
 from logging.handlers import RotatingFileHandler
 import multiprocessing
-import os
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 import traceback
