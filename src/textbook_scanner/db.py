@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -307,27 +308,33 @@ def create_project(
     slug = f"{slug_base}-{uuid.uuid4().hex[:6]}"
     root = settings.PROJECTS_DIR / slug
     root.mkdir(parents=True, exist_ok=False)
-    for sub in ("source", "source/raw", "work", "thumbs", "out", "logs"):
-        (root / sub).mkdir(parents=True, exist_ok=True)
-    with connect() as conn:
-        cur = conn.execute(
-            """INSERT INTO projects
-               (slug, title, author, language, source_dir, root_dir, status,
-                page_size, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)""",
-            (
-                slug,
-                title.strip(),
-                author.strip(),
-                language,
-                source_dir.strip(),
-                str(root),
-                page_size,
-                now(),
-                now(),
-            ),
-        )
-        return int(cur.lastrowid)
+    try:
+        for sub in ("source", "source/raw", "work", "thumbs", "out", "logs"):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+        with connect() as conn:
+            cur = conn.execute(
+                """INSERT INTO projects
+                   (slug, title, author, language, source_dir, root_dir, status,
+                    page_size, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)""",
+                (
+                    slug,
+                    title.strip(),
+                    author.strip(),
+                    language,
+                    source_dir.strip(),
+                    str(root),
+                    page_size,
+                    now(),
+                    now(),
+                ),
+            )
+            return int(cur.lastrowid)
+    except BaseException:
+        # root was created with exist_ok=False by this call; never leave an
+        # unregistered empty book folder behind when the insert fails.
+        shutil.rmtree(root, ignore_errors=True)
+        raise
 
 
 def list_projects() -> list[sqlite3.Row]:
@@ -587,10 +594,22 @@ def latest_job(project_id: int) -> sqlite3.Row | None:
 def fail_running_jobs() -> None:
     """On startup, do not pretend a job survived a process restart."""
     with connect() as conn:
+        interrupted = [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT DISTINCT project_id FROM jobs WHERE status IN ('queued', 'running')"
+            )
+        ]
         conn.execute(
             "UPDATE jobs SET status = 'error', message = 'Interrupted by app restart' "
             "WHERE status IN ('queued', 'running')"
         )
+        for project_id in interrupted:
+            conn.execute(
+                "UPDATE projects SET status = 'needs_preprocess' "
+                "WHERE id = ? AND status = 'preprocessing'",
+                (project_id,),
+            )
 
 
 def has_active_job(project_id: int) -> bool:

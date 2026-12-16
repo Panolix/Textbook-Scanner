@@ -53,12 +53,16 @@ def _rotate_log_if_oversized() -> None:
 
 
 def _ensure_streams() -> None:
-    """pythonw has no stdout/stderr; uvicorn's logging would crash on them."""
+    """pythonw has no stdout/stderr; give it a sink that never locks desktop.log.
+
+    The rotating log handler is the only owner of desktop.log. Holding a second
+    append stream here (the old behaviour) made Windows log rollover fail with
+    PermissionError because the file could not be renamed while still open.
+    """
     global _STREAM
-    settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _rotate_log_if_oversized()
     if sys.stdout is None or sys.stderr is None:
-        _STREAM = LOG_PATH.open("a", encoding="utf-8", buffering=1)
+        if _STREAM is None or _STREAM.closed:
+            _STREAM = open(os.devnull, "w", encoding="utf-8")
         if sys.stdout is None:
             sys.stdout = _STREAM
         if sys.stderr is None:
@@ -163,7 +167,13 @@ def _confirm_close() -> bool:
                 check=False,
             )
             if result.returncode == 0:
-                return result.stdout.strip() == "Close"
+                # osascript prints AppleScript records as "button returned:Close".
+                output = (result.stdout or "").strip()
+                return output == "Close" or output.endswith("button returned:Close")
+            stderr = result.stderr or ""
+            # Pressing the Cancel button raises AppleScript error -128.
+            if "(-128)" in stderr or "User canceled" in stderr:
+                return False
             return True
         except Exception:
             return True
@@ -223,6 +233,23 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _configured_port() -> int:
+    raw = os.environ.get("TEXTBOOK_SCANNER_PORT", "").strip()
+    if not raw:
+        return _free_port()
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"TEXTBOOK_SCANNER_PORT must be a number between 1 and 65535 (got {raw!r})"
+        ) from exc
+    if not 1 <= port <= 65535:
+        raise ValueError(
+            f"TEXTBOOK_SCANNER_PORT must be between 1 and 65535 (got {port})"
+        )
+    return port
 
 
 def _wait_for_server(
@@ -329,38 +356,48 @@ def main() -> None:
         _ensure_streams()
         settings.ensure_dirs()
         _configure_logging()
-    except (OSError, RuntimeError) as exc:
+        port = _configured_port()
+    except (OSError, RuntimeError, ValueError) as exc:
         _message_box(
             f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
         )
         return
     from textbook_scanner.main import app
 
-    configured_port = os.environ.get("TEXTBOOK_SCANNER_PORT")
-    port = int(configured_port) if configured_port else _free_port()
     url = f"http://127.0.0.1:{port}"
     _log(f"starting local server on {url}")
 
     server_done = threading.Event()
     server_errors: list[BaseException] = []
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            access_log=False,
+            log_config=None,
+        )
+    )
 
     def serve() -> None:
         try:
-            uvicorn.run(
-                app,
-                host="127.0.0.1",
-                port=port,
-                log_level="warning",
-                access_log=False,
-                log_config=None,
-            )
+            server.run()
         except BaseException as exc:  # noqa: BLE001
             server_errors.append(exc)
             _log("server crashed:\n" + traceback.format_exc())
         finally:
             server_done.set()
 
-    threading.Thread(target=serve, name="textbook-server", daemon=True).start()
+    server_thread = threading.Thread(target=serve, name="textbook-server", daemon=True)
+
+    def stop_server(timeout: float = 10.0) -> None:
+        """Ask uvicorn to exit so FastAPI lifespan cleanup runs, then wait briefly."""
+        server.should_exit = True
+        if server_thread.is_alive() and threading.current_thread() is not server_thread:
+            server_thread.join(timeout)
+
+    server_thread.start()
     autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
     use_browser = _browser_mode_requested()
     window = None
@@ -376,6 +413,7 @@ def main() -> None:
                 return False
             manager.cancel_all()
             manager.wait_idle(timeout=5.0)
+        stop_server()
         return True
 
     def boot_ui() -> None:
@@ -389,6 +427,7 @@ def main() -> None:
                 "Textbook Scanner could not start its local service.\n\n"
                 f"{exc}\n\nDetails: {LOG_PATH}"
             )
+            stop_server()
             try:
                 window.destroy()
             except Exception:
@@ -423,7 +462,10 @@ def main() -> None:
             )
             api._window = window
             window.events.closing += closing
-            webview.start(func=boot_ui, icon=_app_icon_path())
+            try:
+                webview.start(func=boot_ui, icon=_app_icon_path())
+            finally:
+                stop_server()
             return
         except Exception as exc:  # noqa: BLE001
             if sys.platform == "win32" and not use_browser:
@@ -451,11 +493,16 @@ def main() -> None:
             f"{exc}\n\nDetails: {LOG_PATH}"
         )
         raise
+    finally:
+        stop_server()
 
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     if len(sys.argv) > 1 and sys.argv[1] == "--ocr-worker":
+        if len(sys.argv) < 3:
+            print("Usage: desktop.py --ocr-worker <request.json>", file=sys.stderr)
+            raise SystemExit(2)
         from textbook_scanner.ocr_worker import main as ocr_worker
 
         raise SystemExit(ocr_worker(sys.argv[2]))

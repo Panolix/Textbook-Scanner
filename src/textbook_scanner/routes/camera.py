@@ -117,6 +117,25 @@ def _count_pages(source_dir: str) -> int:
         return 0
 
 
+async def _read_json_object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+    return body
+
+
+def _project_id_value(value: Any) -> int:
+    if isinstance(value, bool):
+        raise HTTPException(status_code=400, detail="Invalid project id")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid project id") from None
+
+
 @router.get("/capture", response_class=HTMLResponse)
 def capture_page(request: Request, project: int | None = None):
     projects = db.list_projects()
@@ -147,7 +166,29 @@ def capture_new_book(
     raw_src = (source_dir or "").strip()
     if raw_src:
         src_path = Path(raw_src).expanduser()
-        src_path.mkdir(parents=True, exist_ok=True)
+        if not src_path.is_absolute():
+            raise HTTPException(
+                status_code=400,
+                detail="Camera photo folder must be a full folder path",
+            )
+        try:
+            resolved = src_path.resolve()
+            projects_root = settings.PROJECTS_DIR.resolve()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid camera photo folder: {exc}"
+            ) from exc
+        if resolved == projects_root or resolved.is_relative_to(projects_root):
+            raise HTTPException(
+                status_code=400,
+                detail="Camera photo folder must be outside the projects folder",
+            )
+        try:
+            src_path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Could not create camera photo folder: {exc}"
+            ) from exc
     else:
         capture_root = settings.DATA_DIR / "captures"
         capture_root.mkdir(parents=True, exist_ok=True)
@@ -195,7 +236,11 @@ def capture_status(project_id: int | None = None):
 @router.post("/api/capture/start")
 async def capture_start(request: Request):
     mgr, CameraError = _get_manager()
-    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    body = (
+        await _read_json_object(request)
+        if request.headers.get("content-type", "").startswith("application/json")
+        else {}
+    )
     source = str(body.get("source") or "auto").strip().lower()
     sdk_transport = body.get("sdk_transport")
     wifi_ip = body.get("wifi_ip")
@@ -206,7 +251,7 @@ async def capture_start(request: Request):
     project_id = body.get("project_id")
     auto_dir = None
     if project_id is not None:
-        proj = _project(int(project_id))
+        proj = _project(_project_id_value(project_id))
         src = _source_check(proj)
         if not src["ok"]:
             raise HTTPException(status_code=400, detail=src["error"])
@@ -244,13 +289,13 @@ def capture_stop():
 @router.post("/api/capture/config")
 async def capture_config(request: Request):
     mgr, CameraError = _get_manager()
-    body = await request.json()
+    body = await _read_json_object(request)
     try:
         if "capture_format" in body:
             mgr.set_capture_format(str(body["capture_format"]))
         auto_dir = None
         if body.get("project_id") is not None:
-            proj = _project(int(body["project_id"]))
+            proj = _project(_project_id_value(body["project_id"]))
             src = _source_check(proj)
             if src["ok"]:
                 auto_dir = src["path"]
@@ -277,11 +322,11 @@ def capture_focus():
 @router.post("/api/capture/snap")
 async def capture_snap(request: Request):
     mgr, CameraError = _get_manager()
-    body = await request.json()
+    body = await _read_json_object(request)
     project_id = body.get("project_id")
     if project_id is None:
         raise HTTPException(status_code=400, detail="Select a book first.")
-    proj = _project(int(project_id))
+    proj = _project(_project_id_value(project_id))
     src = _source_check(proj)
     if not src["ok"]:
         raise HTTPException(status_code=400, detail=src["error"])

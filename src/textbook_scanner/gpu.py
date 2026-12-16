@@ -66,6 +66,14 @@ def _cuda_runtime_usable() -> bool:
     """Confirm CUDAExecutionProvider actually has CUDA/cuDNN DLLs loadable."""
     if "CUDAExecutionProvider" not in available_onnx_providers():
         return False
+    if sys.platform != "win32":
+        # WinDLL is Windows-only; on Linux/macOS a present CUDAExecutionProvider
+        # is enough here (session creation still falls back to CPU on failure).
+        try:
+            _preload_cuda_dlls()
+        except Exception:
+            pass
+        return True
     try:
         _preload_cuda_dlls()
         import ctypes
@@ -76,8 +84,6 @@ def _cuda_runtime_usable() -> bool:
                 return True
             except OSError:
                 continue
-        if sys.platform != "win32":
-            return True
     except Exception:
         return False
     return False

@@ -26,8 +26,8 @@
   let cropOverlay = null, splitOverlay = null, quadOverlay = null, compareSavedSource = null;
   let quadCorners = [], quadAvailable = false;
   let viewToken = 0, filter = 'all', changing = false, busy = false, settingsDirty = false;
-  let activeJob = null, pollTimer = null, retries = 0;
-  const warnings = /low_|error|failed|mismatch|review|unavailable|pending/;
+  let activeJob = null, pollTimer = null, retries = 0, pendingReload = false;
+  const warnings = /low_|error|failed|mismatch|review|unavailable|pending|blur/;
 
   function setSettingsDirty(dirty) {
     settingsDirty = dirty;
@@ -392,6 +392,7 @@
     spinner?.classList.add('hidden');
     image = null;
     currentData = null;
+    if (pendingReload) { window.location.reload(); return; }
     const target = returnFocus?.isConnected && !returnFocus.closest('.hidden') ? returnFocus :
       document.querySelector(`[data-page-filter="${filter}"]`);
     target?.focus();
@@ -526,7 +527,10 @@
       timing(data);
       if (['done', 'error', 'cancelled'].includes(data.status)) {
         setBusy(false);
-        if (['done', 'cancelled'].includes(data.status)) window.setTimeout(() => window.location.reload(), 400);
+        if (['done', 'cancelled'].includes(data.status)) window.setTimeout(() => {
+          if (modal?.open) { pendingReload = true; return; }
+          window.location.reload();
+        }, 400);
         return;
       }
       pollTimer = window.setTimeout(pollJob, 1000);

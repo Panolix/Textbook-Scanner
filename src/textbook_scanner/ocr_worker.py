@@ -29,4 +29,7 @@ def main(request_file: str) -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python -m textbook_scanner.ocr_worker <request.json>", file=sys.stderr)
+        raise SystemExit(2)
     raise SystemExit(main(sys.argv[1]))

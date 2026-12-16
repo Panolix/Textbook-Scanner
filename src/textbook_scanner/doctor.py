@@ -43,6 +43,7 @@ def doctor_status() -> list[dict[str, object]]:
         add("OCRmyPDF", bool(version), version or "Not importable")
     except Exception as exc:  # noqa: BLE001
         add("OCRmyPDF", False, str(exc))
+    accel = None
     try:
         importlib.import_module("rapidocr")
         accel = gpu.acceleration_summary()
@@ -55,7 +56,8 @@ def doctor_status() -> list[dict[str, object]]:
         )
     except Exception:
         add("RapidOCR", False, "Not installed")
-    accel = gpu.acceleration_summary()
+    if accel is None:
+        accel = gpu.acceleration_summary()
     add("Accelerator", True, str(accel["detail"]))
     try:
         import img2pdf

@@ -23,6 +23,7 @@ def phrase_check(text: str, phrases: list[str]) -> dict:
     # A printed wrap can stand for a real hyphen or an unbroken word. Mark it
     # without changing the text layer or losing the match's position in the page.
     normalized = normalize(_WRAPPED_HYPHEN.sub("\x00", text.replace("\x00", " ")))
+    phrases = [phrase for phrase in phrases if normalize(phrase)]
     matches = []
     for phrase in phrases:
         pattern = re.escape(normalize(phrase))

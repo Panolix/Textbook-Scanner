@@ -183,6 +183,9 @@ class JobManager:
             except Exception as exc:  # noqa: BLE001 - show the user the real error
                 ctx.log(f"ERROR: {exc}")
                 ctx.log(traceback.format_exc())
+                current = db.get_project(project_id)
+                if current is not None and current["status"] == "preprocessing":
+                    db.update_project(project_id, status="needs_preprocess")
                 db.update_job(
                     job_id,
                     status="error",

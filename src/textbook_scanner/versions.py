@@ -62,6 +62,7 @@ def runtime_versions() -> dict:
     return result
 
 
+@lru_cache(maxsize=1)
 def model_identity() -> str:
     import hashlib
 

@@ -4,6 +4,7 @@ import json
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
@@ -35,6 +36,8 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
     project = project_for_job(project_id, ctx)
     pages = output_pages(project)
     if not selected:
+        if not pages:
+            raise ValueError("No included pages to compare")
         if len(pages) >= 6:
             picks = [
                 pages[max(1, len(pages) // 10)]["page_no"],
@@ -111,10 +114,22 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
                     if expected
                     else None,
                 }
-                shutil.copy2(candidate, root / "out" / f"compare-{engine}.pdf")
-                (root / "out" / f"compare-{engine}.txt").write_text(
-                    "\n\f\n".join(texts), encoding="utf-8"
+                pdf_dest = root / "out" / f"compare-{engine}.pdf"
+                txt_dest = root / "out" / f"compare-{engine}.txt"
+                pdf_temp = pdf_dest.with_name(
+                    f".{pdf_dest.name}-{uuid.uuid4().hex}.tmp"
                 )
+                txt_temp = txt_dest.with_name(
+                    f".{txt_dest.name}-{uuid.uuid4().hex}.tmp"
+                )
+                try:
+                    shutil.copy2(candidate, pdf_temp)
+                    txt_temp.write_text("\n\f\n".join(texts), encoding="utf-8")
+                    pdf_temp.replace(pdf_dest)
+                    txt_temp.replace(txt_dest)
+                finally:
+                    pdf_temp.unlink(missing_ok=True)
+                    txt_temp.unlink(missing_ok=True)
             except JobCancelled:
                 raise
             except Exception as exc:

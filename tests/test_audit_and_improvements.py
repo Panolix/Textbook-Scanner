@@ -110,7 +110,7 @@ class AuditHardeningTests(unittest.TestCase):
                 import_images(
                     pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None)
                 )
-                resp = client.get(f"/projects/{pid}/backup")
+                resp = client.post(f"/projects/{pid}/backup")
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(list((book / "backups").glob("*.zip")), [])
 
@@ -135,7 +135,7 @@ class AuditHardeningTests(unittest.TestCase):
                 import_images(
                     pid, SimpleNamespace(log=lambda *_: None, progress=lambda *_: None)
                 )
-                exported = client.get(f"/projects/{pid}/backup")
+                exported = client.post(f"/projects/{pid}/backup")
                 self.assertEqual(exported.status_code, 200)
 
                 out = io.BytesIO()

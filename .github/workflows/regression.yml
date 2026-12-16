@@ -55,6 +55,8 @@ jobs:
       - run: uv sync --locked
       - name: Static lint check (ruff)
         run: uv tool run ruff check src tests desktop.py
+      - name: Dependency vulnerability scan (pip-audit)
+        run: uv tool run pip-audit --path "$(uv run --locked python -c 'import site; print(site.getsitepackages()[0])')"
       - name: Install optional Classic OCR (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu fonts-dejavu-core

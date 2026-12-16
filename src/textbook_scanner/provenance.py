@@ -294,7 +294,10 @@ def save_manifest(project_id: int) -> Path:
     # This lock covers the DB snapshot, hashing, cache update and manifest
     # write. It prevents a late job-thread save from overwriting a newer edit.
     with _manifest_lock:
-        project = dict(db.get_project(project_id))
+        project_row = db.get_project(project_id)
+        if project_row is None:
+            raise ValueError("Project not found")
+        project = dict(project_row)
         root = Path(project.pop("root_dir")).resolve()
         project.pop("id")
         project.pop("slug")
@@ -350,6 +353,7 @@ def save_manifest(project_id: int) -> Path:
         cache = _load_manifest_cache(root)
         hashes = {}
         next_cache = {}
+        unhashed = []
         for name in sorted(files):
             path = root / name
             if not path.is_file():
@@ -386,7 +390,15 @@ def save_manifest(project_id: int) -> Path:
                 digest = None
             if digest is not None:
                 hashes[name] = digest
+            else:
+                unhashed.append(name)
 
+        if unhashed:
+            # Never publish a manifest that silently omits a project file.
+            raise ValueError(
+                "Project file(s) could not be hashed because they kept changing: "
+                + ", ".join(sorted(unhashed))
+            )
         _save_manifest_cache(root, next_cache)
         path = root / "project.json"
         write_json(

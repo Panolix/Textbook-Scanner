@@ -52,14 +52,24 @@ app.add_middleware(
 
 @app.middleware("http")
 async def same_origin_edits(request: Request, call_next):
-    origin = request.headers.get("origin")
-    if request.method in ("POST", "PUT", "PATCH", "DELETE") and origin:
-        parsed = urlsplit(origin)
-        if (parsed.scheme, parsed.netloc) != (request.url.scheme, request.url.netloc):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Defense in depth when a browser omits Origin on a cross-site request.
+        # Only state-changing methods are checked so normal top-level GET
+        # navigation to the app still works.
+        fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+        if fetch_site == "cross-site":
             return JSONResponse(
                 {"detail": "Cross-origin changes to the local scanner are not allowed"},
                 status_code=403,
             )
+        origin = request.headers.get("origin")
+        if origin:
+            parsed = urlsplit(origin)
+            if (parsed.scheme, parsed.netloc) != (request.url.scheme, request.url.netloc):
+                return JSONResponse(
+                    {"detail": "Cross-origin changes to the local scanner are not allowed"},
+                    status_code=403,
+                )
     return await call_next(request)
 
 
@@ -73,6 +83,8 @@ app.include_router(camera_routes.router)
 def run_full_pipeline(project_id: int, ctx: JobContext) -> None:
     """Preprocess, assemble and OCR in one job, with one progress bar."""
     project = db.get_project(project_id)
+    if project is None:
+        raise RuntimeError("Project not found")
     ensure_import(project_id, ctx)
     stages = (
         ("Preprocess", 15, 55, preprocess_project),

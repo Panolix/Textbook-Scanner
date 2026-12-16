@@ -86,6 +86,8 @@ def normalize_quad_fraction(value: object) -> list[list[float]]:
         points.append([x, y])
     scaled = np.asarray(points, np.float32) * 1000.0
     ordered = order_points(scaled)
+    if len(np.unique(ordered, axis=0)) != 4:
+        raise ValueError("Page corners must be four distinct corners")
     contour = ordered.reshape(-1, 1, 2)
     if abs(float(cv2.contourArea(contour))) < 20000.0:
         raise ValueError("Page corners must enclose at least 2% of the camera frame")

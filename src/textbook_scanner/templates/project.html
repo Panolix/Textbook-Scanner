@@ -78,9 +78,11 @@
               <strong>{{ raw_filename }}</strong><span>images only, before OCR</span>
             </a>
           {% endif %}
-          <a class="output-link" href="/projects/{{ project['id'] }}/backup">
-            <strong>Export backup</strong><span>ZIP with originals &amp; settings</span>
-          </a>
+          <form class="output-link-form" method="post" action="/projects/{{ project['id'] }}/backup">
+            <button class="output-link output-link-button" type="submit">
+              <strong>Export backup</strong><span>ZIP with originals &amp; settings</span>
+            </button>
+          </form>
           <a class="output-link" href="/settings">
             <strong>Output settings</strong><span>default save folder &amp; system health</span>
           </a>
@@ -365,7 +367,9 @@
               <button class="btn" type="button" data-job-kind="pdf" data-project-id="{{ project['id'] }}">Rebuild PDF only</button>
               <button class="btn" type="button" data-job-kind="ocr" data-project-id="{{ project['id'] }}">Run OCR only</button>
               {% if not pdf_exists %}
-                <a class="btn" href="/projects/{{ project['id'] }}/backup">Export backup</a>
+                <form class="inline-form" method="post" action="/projects/{{ project['id'] }}/backup">
+                  <button class="btn" type="submit">Export backup</button>
+                </form>
                 <button class="btn hidden" type="button" data-open-folder="{{ out_dir }}">Open work folder</button>
               {% endif %}
             </div>

@@ -262,7 +262,7 @@ def restore_project(stream) -> int:
             ):
                 raise ValueError("Backup title is invalid")
             if project["page_size"] == "custom" and not all(
-                isinstance(project.get(key), (int, float))
+                type(project.get(key)) in (int, float)
                 and 100 <= project[key] <= 500
                 for key in ("page_width_mm", "page_height_mm")
             ):
@@ -300,9 +300,10 @@ def restore_project(stream) -> int:
                 if page.get("crop_override"):
                     crop = json.loads(page["crop_override"])
                     if (
-                        len(crop) != 4
+                        not isinstance(crop, list)
+                        or len(crop) != 4
                         or not all(
-                            isinstance(value, (int, float)) and math.isfinite(value)
+                            type(value) in (int, float) and math.isfinite(value)
                             for value in crop
                         )
                         or not 0 <= crop[0] < crop[2] <= 1
@@ -342,7 +343,7 @@ def restore_project(stream) -> int:
                             "Backup camera geometry exceeds the safe image budget"
                         )
                     if "aspect" in data and (
-                        not isinstance(data["aspect"], (int, float))
+                        type(data["aspect"]) not in (int, float)
                         or not math.isfinite(data["aspect"])
                         or not 0 < data["aspect"] <= 6
                     ):
@@ -372,9 +373,10 @@ def restore_project(stream) -> int:
                     if "quad" in data:
                         quad = data["quad"]
                         if len(quad) != 4 or any(
-                            len(point) != 2
+                            not isinstance(point, (list, tuple))
+                            or len(point) != 2
                             or not all(
-                                isinstance(value, (int, float)) and math.isfinite(value)
+                                type(value) in (int, float) and math.isfinite(value)
                                 for value in point
                             )
                             or not -0.1 * width <= point[0] <= 1.1 * width
@@ -397,7 +399,7 @@ def restore_project(stream) -> int:
             ).items():
                 if (
                     not re.fullmatch(r"[0-9a-f]{64}", key)
-                    or not isinstance(fraction, (int, float))
+                    or type(fraction) not in (int, float)
                     or not 0.05 <= fraction <= 0.95
                 ):
                     raise ValueError("Backup split overrides are invalid")

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 def _is_writable_dir(path: Path) -> bool:
@@ -141,7 +142,15 @@ else:
 
 
 def ensure_dirs() -> None:
-    for path in (DATA_DIR, PROJECTS_DIR, TESSDATA_DIR, RAPIDOCR_DIR, LOG_DIR):
+    for path in (
+        DATA_DIR,
+        PROJECTS_DIR,
+        TESSDATA_DIR,
+        RAPIDOCR_DIR,
+        UVDOC_DIR,
+        LAYOUT_DIR,
+        LOG_DIR,
+    ):
         path.mkdir(parents=True, exist_ok=True)
 
 
@@ -211,14 +220,14 @@ def tesseract_version() -> str | None:
         return None
 
 
-def tesseract_languages() -> list[str]:
-    tesseract = find_tesseract()
-    if not tesseract:
-        return []
+@lru_cache(maxsize=8)
+def _tesseract_languages_cached(
+    tesseract: str, tessdata_dir: str, tessdata_stamp: int
+) -> tuple[str, ...]:
     env = tesseract_env()
     try:
         out = subprocess.run(
-            [str(tesseract), "--list-langs"],
+            [tesseract, "--list-langs"],
             capture_output=True,
             text=True,
             timeout=15,
@@ -227,13 +236,26 @@ def tesseract_languages() -> list[str]:
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
         text = (out.stdout or "") + (out.stderr or "")
-        return [
+        return tuple(
             line.strip()
             for line in text.splitlines()
             if line.strip() and "List of available" not in line
-        ]
+        )
     except Exception:
+        return ()
+
+
+def tesseract_languages() -> list[str]:
+    tesseract = find_tesseract()
+    if not tesseract:
         return []
+    try:
+        stamp = TESSDATA_DIR.stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    return list(
+        _tesseract_languages_cached(str(tesseract), str(TESSDATA_DIR), stamp)
+    )
 
 
 def tesseract_env() -> dict[str, str]:
@@ -252,6 +274,11 @@ def ensure_tessdata() -> None:
     (needed e.g. for Tesseract's hocr output) from discovered system tessdata
     directories into the app-local TESSDATA_DIR without overwriting pinned files.
     """
+    if BUNDLED_DATA_DIR is not None and TESSDATA_DIR == BUNDLED_DATA_DIR / "tessdata":
+        # Frozen one-file/one-folder builds bundle a complete tessdata folder
+        # inside _MEIPASS; copying into it is either lost on exit or fails on
+        # read-only bundles (signed macOS .app), so treat it as self-contained.
+        return
     TESSDATA_DIR.mkdir(parents=True, exist_ok=True)
     source_dirs = tesseract_system_tessdata_dirs()
     for name in ("deu.traineddata", "eng.traineddata", "osd.traineddata", "pdf.ttf"):

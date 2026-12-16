@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import db
+from .. import db, settings
 from ..jobs import ProjectBusy, manager
 from ..pipeline.compare import compare_ocr
 from ..provenance import read_json
@@ -20,6 +20,20 @@ router = APIRouter()
 def _jobs_registry() -> dict:
     main_mod = sys.modules["textbook_scanner.main"]
     return main_mod.JOBS
+
+
+def _safe_job_log(job) -> Path | None:
+    """Return the job's log path only when it resolves inside PROJECTS_DIR."""
+    if not job["log_path"]:
+        return None
+    try:
+        path = Path(job["log_path"]).resolve()
+        projects_root = settings.PROJECTS_DIR.resolve()
+    except OSError:
+        return None
+    if not path.is_relative_to(projects_root) or not path.is_file():
+        return None
+    return path
 
 
 @router.post("/projects/{project_id}/jobs/{kind}")
@@ -50,8 +64,8 @@ def job_status(job_id: str):
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     log_tail = ""
-    log_path = Path(job["log_path"]) if job["log_path"] else None
-    if log_path and log_path.exists():
+    log_path = _safe_job_log(job)
+    if log_path is not None:
         try:
             with log_path.open("rb") as stream:
                 stream.seek(max(0, log_path.stat().st_size - 65536))
@@ -141,9 +155,7 @@ def job_log(project_id: int, job_id: str):
     job = db.get_job(job_id)
     if job is None or job["project_id"] != project_id:
         raise HTTPException(status_code=404, detail="Log not found")
-    if not job["log_path"]:
-        raise HTTPException(status_code=404, detail="Log not found")
-    path = Path(job["log_path"])
-    if not path.is_file():
+    path = _safe_job_log(job)
+    if path is None:
         raise HTTPException(status_code=404, detail="Log not found")
     return FileResponse(path, media_type="text/plain")

@@ -231,7 +231,7 @@ class AuditFixTests(unittest.TestCase):
     def test_export_refuses_missing_source_and_leaves_no_zip(self):
         import_images(self.pid, self.ctx)
         Path(db.list_pages(self.pid)[0]["source_path"]).unlink()
-        response = self.client.get(
+        response = self.client.post(
             f"/projects/{self.pid}/backup", follow_redirects=False
         )
         self.assertEqual(response.status_code, 303)
@@ -241,7 +241,7 @@ class AuditFixTests(unittest.TestCase):
     def test_export_refuses_missing_original(self):
         import_images(self.pid, self.ctx)
         Path(db.list_pages(self.pid)[0]["original_path"]).unlink()
-        response = self.client.get(
+        response = self.client.post(
             f"/projects/{self.pid}/backup", follow_redirects=False
         )
         self.assertEqual(response.status_code, 303)
@@ -304,7 +304,7 @@ class AuditFixTests(unittest.TestCase):
         )
         db.update_project(self.pid, original_catalog=json.dumps(catalog))
         extra.unlink()
-        response = self.client.get(
+        response = self.client.post(
             f"/projects/{self.pid}/backup", follow_redirects=False
         )
         self.assertEqual(response.status_code, 303)
@@ -326,7 +326,7 @@ class AuditFixTests(unittest.TestCase):
             }
         )
         db.update_project(self.pid, original_catalog=json.dumps(catalog))
-        exported = self.client.get(f"/projects/{self.pid}/backup")
+        exported = self.client.post(f"/projects/{self.pid}/backup")
         self.assertEqual(exported.status_code, 200)
 
         output = io.BytesIO()

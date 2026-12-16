@@ -166,8 +166,10 @@ def create_project_route(
 @router.post("/projects/restore")
 def restore_book(backup: UploadFile = File(...)):
     try:
-        with manager._lock:
-            pid = restore_project(backup.file)
+        # Restoring only inserts a new project with a fresh slug; it shares no
+        # mutable state with in-flight edits, so do not hold the job manager
+        # lock during multi-GB extraction.
+        pid = restore_project(backup.file)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
@@ -175,7 +177,7 @@ def restore_book(backup: UploadFile = File(...)):
     return redirect_project(pid, "Backup verified and restored as a new book")
 
 
-@router.get("/projects/{project_id}/backup")
+@router.post("/projects/{project_id}/backup")
 @guarded_edit
 def backup_book(project_id: int):
     if db.get_project(project_id) is None:

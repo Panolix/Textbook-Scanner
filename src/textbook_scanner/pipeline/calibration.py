@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import uuid
 from pathlib import Path
 
 import cv2
@@ -41,7 +42,7 @@ def store_reference(root: Path, contents: bytes) -> Path:
     directory = root / "calibration"
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / "white-sheet.jpg"
-    temporary = directory / "white-sheet.tmp"
+    temporary = directory / f".white-sheet-{uuid.uuid4().hex}.tmp"
     try:
         image.save(temporary, "JPEG", quality=95, subsampling=0)
         temporary.replace(destination)

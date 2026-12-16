@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from PIL import Image
 from pypdf import PdfReader
 
 from .. import db
@@ -381,10 +382,15 @@ def page_image(project_id: int, page_no: int, kind: str):
                 rotation = geometry["rotation"]
         path = root / "thumbs" / f"camera_{page['original_hash']}_{rotation}.jpg"
         if not path.is_file():
-            image = load_rgb(original)
-            if rotation:
-                image = image.rotate(-rotation, expand=True)
-            image.thumbnail((1800, 1800))
+            try:
+                image = load_rgb(original)
+                if rotation:
+                    image = image.rotate(-rotation, expand=True)
+                image.thumbnail((1800, 1800))
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                raise HTTPException(
+                    status_code=404, detail="Camera image could not be decoded"
+                ) from exc
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
             try:

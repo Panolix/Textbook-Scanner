@@ -9,6 +9,7 @@ directional OCR scoring when neural models are not present.
 from __future__ import annotations
 
 import csv
+import logging
 import re
 import subprocess
 import sys
@@ -26,6 +27,14 @@ from ..models import bundled_rapidocr_rec_type
 _RAPID_ORIENT_LOCK = gpu.execution_lock()
 _RAPID_ORIENT_KEY: tuple | None = None
 _RAPID_ORIENT_ENGINE = None
+_LOGGER = logging.getLogger(__name__)
+_WARNED: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _WARNED:
+        _WARNED.add(message)
+        _LOGGER.warning("%s", message)
 
 
 def _rotate(image: np.ndarray, angle: int) -> np.ndarray:
@@ -71,7 +80,11 @@ def _get_rapid_orient_engine():
                 _RAPID_ORIENT_ENGINE = rapidocr.RapidOCR(params=params)
                 _RAPID_ORIENT_KEY = key
             return _RAPID_ORIENT_ENGINE
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - fall back to Tesseract orientation
+        _warn_once(
+            "RapidOCR orientation engine unavailable "
+            f"({type(exc).__name__}: {exc}); using Tesseract orientation fallback"
+        )
         return None
 
 
@@ -148,7 +161,11 @@ def _rapid_detect_rotation(image: np.ndarray) -> tuple[int, str] | None:
             if best_score < zero_score * 1.25 + 1.0:
                 return 0, "checked"
         return best_angle, "checked"
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - fall back to Tesseract orientation
+        _warn_once(
+            "RapidOCR orientation detection failed "
+            f"({type(exc).__name__}: {exc}); using Tesseract orientation fallback"
+        )
         return None
 
 

@@ -96,20 +96,27 @@ def import_images(project_id: int, ctx: JobContext) -> None:
     if project is None:
         raise RuntimeError("Project not found")
     book = Path(project["root_dir"]).resolve()
-    source = Path(project["source_dir"]).resolve()
+    raw_source = (project["source_dir"] or "").strip()
+    source = Path(raw_source).resolve() if raw_source else Path(project["source_dir"])
     if source == book or book in source.parents:
         raise RuntimeError(
             "Choose the camera folder, not a folder inside this book project"
         )
     available = (
-        bool(project["source_dir"].strip())
+        bool(raw_source)
         and source.is_dir()
         and not getattr(ctx, "use_archived", False)
     )
     verified_originals = {}
     if available:
         required = (
-            sum(p.stat().st_size for p in source.iterdir() if p.is_file()) * 3
+            sum(
+                p.stat().st_size
+                for p in source.iterdir()
+                if p.is_file()
+                and p.suffix.lower() in settings.IMAGE_EXTS | settings.RAW_EXTS
+            )
+            * 3
             + 128 * 1024**2
         )
         if shutil.disk_usage(book).free < required:

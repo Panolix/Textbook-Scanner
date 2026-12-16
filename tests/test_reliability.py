@@ -206,7 +206,7 @@ class ReliabilityTests(unittest.TestCase):
         import_images(self.pid, self.ctx)
         preprocess_project(self.pid, self.ctx)
         build_pdf(self.pid, self.ctx)
-        exported = self.client.get(f"/projects/{self.pid}/backup")
+        exported = self.client.post(f"/projects/{self.pid}/backup")
         self.assertEqual(exported.status_code, 200)
         with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
             self.assertIn("project.json", archive.namelist())
@@ -391,7 +391,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_restore_rejects_unsafe_metadata_before_creating_a_book(self):
         import_images(self.pid, self.ctx)
-        exported = self.client.get(f"/projects/{self.pid}/backup")
+        exported = self.client.post(f"/projects/{self.pid}/backup")
         output = io.BytesIO()
         with (
             zipfile.ZipFile(io.BytesIO(exported.content)) as source,

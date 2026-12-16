@@ -57,6 +57,22 @@ def _is_referenced(directory: Path, references: set[Path]) -> bool:
     return any(directory == path or directory in path.parents for path in references)
 
 
+def _newest_mtime(directory: Path) -> float | None:
+    """Newest mtime in a directory tree; directory mtime alone ignores nested edits."""
+    try:
+        newest = directory.stat().st_mtime
+    except OSError:
+        return None
+    for path in directory.rglob("*"):
+        try:
+            stamp = path.lstat().st_mtime
+        except OSError:
+            continue
+        if stamp > newest:
+            newest = stamp
+    return newest
+
+
 def cleanup_intermediates(
     project_id: int, grace_seconds: float = 3600, ctx=None
 ) -> list[Path]:
@@ -75,6 +91,10 @@ def cleanup_intermediates(
         except OSError:
             return False
 
+    def old_enough_dir(directory: Path) -> bool:
+        newest = _newest_mtime(directory)
+        return newest is not None and now - newest >= grace_seconds
+
     def report(path: Path) -> None:
         if ctx is not None:
             ctx.log(f"Removed unused intermediate: {path.relative_to(root).as_posix()}")
@@ -84,7 +104,7 @@ def cleanup_intermediates(
         for directory in sorted(generations.iterdir()):
             if not directory.is_dir() or directory.is_symlink():
                 continue
-            if _is_referenced(directory, references) or not old_enough(directory):
+            if _is_referenced(directory, references) or not old_enough_dir(directory):
                 continue
             try:
                 shutil.rmtree(directory)

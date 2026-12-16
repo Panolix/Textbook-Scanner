@@ -101,7 +101,8 @@ Windows one-file executable and Inno Setup installer steps are documented in [do
 
 - [docs/PLATFORMS.md](docs/PLATFORMS.md) — Platform support, CoreML switches, and limits
 - [docs/INSTALLER.md](docs/INSTALLER.md) — Windows installer build & verification
-- [docs/RELEASE_1.4.3.md](docs/RELEASE_1.4.3.md) — Current release notes
+- [docs/RELEASE_1.4.4.md](docs/RELEASE_1.4.4.md) — Current release notes
+- [docs/FUTURE_AUDIT.md](docs/FUTURE_AUDIT.md) — Deferred audit items and investigations
 - [HANDOFF.md](HANDOFF.md) — Current implementation status and release notes ([docs/HISTORY.md](docs/HISTORY.md) for older logs)
 - [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) — Bundled models, fonts, and library notices
 
