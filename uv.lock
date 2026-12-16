@@ -516,13 +516,32 @@ wheels = [
 [[package]]
 name = "fuji-tether"
 version = "0.2.0"
-source = { git = "https://github.com/Panolix/fuji-tether.git#5a2516ca7d514d12a8fbbcca937d8551bb913032" }
+source = { path = "packaging/tether/fuji_tether-0.2.0-py3-none-any.whl" }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
 ]
+wheels = [
+    { filename = "fuji_tether-0.2.0-py3-none-any.whl", hash = "sha256:96ab8edbb1e2e9ebf27aad7083b891001a7ba9b5040cce54dce04c3d86b685c7" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cv2-enumerate-cameras", specifier = ">=1.4.0" },
+    { name = "gphoto2", marker = "sys_platform != 'win32' and extra == 'gphoto2'", specifier = ">=2.5" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.20" },
+    { name = "opencv-python-headless", specifier = ">=4.10" },
+    { name = "pillow", specifier = ">=10" },
+    { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pywebview", marker = "extra == 'build'", specifier = ">=5.0" },
+    { name = "pywebview", marker = "extra == 'desktop'", specifier = ">=5.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
+]
+provides-extras = ["build", "desktop", "dev", "gphoto2", "onnx"]
 
 [[package]]
 name = "h11"
@@ -2317,8 +2336,8 @@ requires-dist = [
     { name = "cv2-enumerate-cameras", specifier = ">=1.4.0" },
     { name = "cv2-enumerate-cameras", marker = "extra == 'tether'", specifier = ">=1.4.0" },
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "fuji-tether", git = "https://github.com/Panolix/fuji-tether.git" },
-    { name = "fuji-tether", marker = "extra == 'tether'", git = "https://github.com/Panolix/fuji-tether.git" },
+    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.2.0-py3-none-any.whl" },
+    { name = "fuji-tether", marker = "extra == 'tether'", path = "packaging/tether/fuji_tether-0.2.0-py3-none-any.whl" },
     { name = "img2pdf", specifier = ">=0.6.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "numpy", specifier = ">=2.5.5" },

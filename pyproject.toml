@@ -62,7 +62,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-fuji-tether = { git = "https://github.com/Panolix/fuji-tether.git" }
+fuji-tether = { path = "packaging/tether/fuji_tether-0.2.0-py3-none-any.whl" }
 
 [tool.ruff.lint]
 select = ["E", "F"]
