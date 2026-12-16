@@ -34,6 +34,7 @@
       <canvas id="cap-overlay" class="capture-overlay"></canvas>
       <div id="cap-placeholder" class="capture-placeholder">
         <p class="muted"><strong>Preview stopped</strong></p>
+        <p class="hint" style="margin-top:4px;">Connect a Fujifilm camera via USB-C, Wi-Fi, or HDMI and click Start Preview.</p>
       </div>
     </div>
 
@@ -51,12 +52,14 @@
       <button type="button" class="btn hidden" id="btn-stop">Stop Preview</button>
       <button type="button" class="btn" id="btn-focus" disabled>Focus</button>
       <button type="button" class="btn btn-primary" id="btn-snap" disabled>Capture Page</button>
-      <label class="pill capture-auto-pill">
-        <input type="checkbox" id="chk-auto">
+      <label class="pill capture-auto-pill"{% if not project %} title="Select or create a Target Book first"{% endif %}>
+        <input type="checkbox" id="chk-auto"{% if not project %} disabled{% endif %}>
         <span>Auto-Capture</span>
       </label>
     </div>
-    <p class="hint" id="cap-feedback" role="status" aria-live="polite" style="margin-top:var(--s2);margin-bottom:0;"></p>
+    <p class="hint" id="cap-feedback" role="status" aria-live="polite" style="margin-top:var(--s2);margin-bottom:0;">
+      {% if not project %}Create or select a Target Book to enable capture.{% endif %}
+    </p>
   </section>
 
   <div class="stack">
@@ -82,11 +85,12 @@
           {% endif %}
         </div>
       {% else %}
+        <div class="capture-actions" style="margin-top:0;margin-bottom:var(--s3);">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-mode-new">Create new book</button>
+          <button type="button" class="btn btn-sm" id="btn-mode-existing"
+            {% if not projects %}disabled title="Your library has no books yet. Create one first."{% endif %}>Add to existing book</button>
+        </div>
         {% if projects %}
-          <div class="capture-actions" style="margin-top:0;margin-bottom:var(--s3);">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-mode-new">Create new book</button>
-            <button type="button" class="btn btn-sm" id="btn-mode-existing">Add to existing book</button>
-          </div>
           <div id="existing-book-drawer" class="field hidden" style="margin-bottom:var(--s3);">
             <label class="field-label" for="cap-project-pick">Select book</label>
             <select id="cap-project-pick">
@@ -100,15 +104,16 @@
 
         <div id="new-book-drawer" class="capture-new-drawer">
           <form method="post" action="/capture/new-book" class="settings-form">
+            <input type="hidden" name="split_spreads" id="new-book-spreads" value="1">
             <label class="field">
               <span class="field-label">Book title</span>
-              <input name="title" required>
+              <input name="title" placeholder="e.g. Linear Algebra" required>
             </label>
             <div class="field">
               <label class="field-label" for="new-cap-source-dir">Capture folder (optional)</label>
               <div class="folder-field">
-                <input id="new-cap-source-dir" name="source_dir">
-                <button type="button" class="btn hidden" data-folder-picker="new-cap-source-dir">Choose…</button>
+                <input id="new-cap-source-dir" name="source_dir" placeholder="Auto-created if left blank">
+                <button type="button" class="btn hidden" data-folder-picker="new-cap-source-dir">Choose folder…</button>
               </div>
             </div>
             <div class="form-actions">
@@ -121,8 +126,8 @@
       <div class="field-grid field-grid-2" style="margin-top:var(--s3);">
         <label class="field">
           <span class="field-label">Connection</span>
-          <select id="cap-source">
-            <option value="auto|auto">Auto (HDMI → USB → Wi-Fi)</option>
+          <select id="cap-source" title="Auto tries HDMI + USB first, then USB-C, then Wi-Fi">
+            <option value="auto|auto">Auto (detect)</option>
             <option value="hdmi|usb">HDMI capture + USB</option>
             <option value="usb_only|usb">USB-C cable</option>
             <option value="usb_only|wifi_local">Wi-Fi (local scan)</option>
@@ -143,15 +148,16 @@
         <input id="cap-wifi-ip" type="text" placeholder="192.168.1.50" spellcheck="false" autocomplete="off">
       </label>
 
-      <label class="field" style="margin-top:var(--s3); flex-direction:row; align-items:center; gap:8px;">
-        <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %} style="width:auto;margin:0;">
-        <span>2-page spread mode</span>
-      </label>
-
-      <label class="field" style="margin-top:var(--s2); flex-direction:row; align-items:center; gap:8px;">
-        <input type="checkbox" id="chk-refocus" checked style="width:auto;margin:0;">
-        <span>Refocus before every capture</span>
-      </label>
+      <div class="capture-toggles">
+        <label class="check">
+          <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %}>
+          <span>2-page spread mode</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="chk-refocus" checked>
+          <span>Refocus before every capture</span>
+        </label>
+      </div>
 
       {% if project %}
         <div style="margin-top:var(--s4);">
@@ -231,8 +237,17 @@
     feedback.style.color = isErr ? "var(--bad)" : "var(--muted)";
   }
 
+  const newBookSpreads = document.getElementById("new-book-spreads");
+  if (newBookSpreads && spreadsChk) {
+    const syncNewBookSpreads = () => {
+      newBookSpreads.value = spreadsChk.checked ? "1" : "";
+    };
+    spreadsChk.addEventListener("change", syncNewBookSpreads);
+    syncNewBookSpreads();
+  }
+
   function updatePageCount(n) {
-    countPill.textContent = n + (n === 1 ? " page" : " pages");
+    if (countPill) countPill.textContent = n + (n === 1 ? " page" : " pages");
     if (btnProcess) {
       btnProcess.disabled = n <= 0;
       btnProcess.textContent = n > 0
@@ -435,7 +450,7 @@
     } catch (err) {
       setMsg(err.message, true);
     } finally {
-      btnSnap.disabled = !streaming;
+      btnSnap.disabled = !streaming || !projectId();
     }
   });
 

@@ -24,7 +24,7 @@
     </p>
   </div>
   <span id="head-status-badge" class="badge badge-{{ head_state }}">
-    {{ 'Ready' if head_state == 'done' else ('Needs review' if head_state == 'preprocessed_with_errors' else head_state|replace('_', ' ')) }}
+    {{ 'Ready' if head_state == 'done' else ('Needs review' if head_state == 'preprocessed_with_errors' else head_state|replace('_', ' ')|capitalize) }}
   </span>
 </div>
 
@@ -104,7 +104,7 @@
     <div class="card-head">
       <div>
         <h2>Book layout &amp; camera photos</h2>
-        <p class="card-sub">All options for this book live here. Clicking Process saves your changes and runs automatically.</p>
+        <p class="card-sub">All options for this book live here. Starting a run saves your changes automatically.</p>
       </div>
     </div>
 
@@ -116,14 +116,14 @@
         </label>
         <label class="field">
           <span class="field-label">Author / publisher</span>
-          <input name="author" value="{{ project['author'] }}" placeholder="Optional (e.g. Cornelsen)">
+          <input name="author" value="{{ project['author'] }}" placeholder="Optional">
         </label>
       </div>
 
       <div class="field">
         <label class="field-label" for="book-source-dir">Camera photo folder</label>
         <div class="folder-field">
-          <input id="book-source-dir" name="source_dir" value="{{ project['source_dir'] }}" placeholder="Folder path or Choose folder…">
+          <input id="book-source-dir" name="source_dir" value="{{ project['source_dir'] }}" placeholder="Enter folder path…">
           <button type="button" class="btn hidden" data-folder-picker="book-source-dir">Choose folder…</button>
         </div>
         <span class="hint">Your original photos stay untouched; previous finished PDFs remain safe until replaced.</span>

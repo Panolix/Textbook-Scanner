@@ -45,7 +45,7 @@
               </div>
             </a>
             <div class="project-row-side">
-              <span class="badge badge-{{ project['status'] }}">{{ 'Ready' if project['status'] == 'done' else ('Needs review' if project['status'] == 'preprocessed_with_errors' else project['status']|replace('_', ' ')) }}</span>
+              <span class="badge badge-{{ project['status'] }}">{{ 'Ready' if project['status'] == 'done' else ('Needs review' if project['status'] == 'preprocessed_with_errors' else project['status']|replace('_', ' ')|capitalize) }}</span>
               <span class="muted small">{{ project['updated_at'][:10] }}</span>
               <form method="post" action="/projects/{{ project['id'] }}/delete" data-confirm-delete="{{ project['title'] }}">
                 <button class="btn btn-sm btn-danger" type="submit" aria-label="Delete {{ project['title'] }}">Delete</button>
@@ -56,7 +56,7 @@
       </div>
     {% else %}
       <div class="empty-state">
-        <p>No books yet — add your first one on the right.</p>
+        <p>No books yet — create your first book using New book.</p>
         <p class="muted small">Pick your camera photo folder to configure and process a book.</p>
       </div>
     {% endif %}
@@ -74,7 +74,7 @@
         <div class="field">
           <label class="field-label" for="new-source-dir">Camera photo folder</label>
           <div class="folder-field">
-            <input id="new-source-dir" name="source_dir" placeholder="Folder path or Choose folder…">
+            <input id="new-source-dir" name="source_dir" placeholder="Enter folder path…">
             <button type="button" class="btn hidden" data-folder-picker="new-source-dir">Choose folder…</button>
           </div>
           <span class="hint">Your original photos are never modified or deleted.</span>
@@ -82,11 +82,11 @@
         <div class="field-grid field-grid-2">
           <label class="field">
             <span class="field-label">Book title (PDF name)</span>
-            <input id="new-title" name="title" placeholder="Auto-filled or custom title">
+            <input id="new-title" name="title" placeholder="From folder or custom">
           </label>
           <label class="field">
             <span class="field-label">Author / publisher</span>
-            <input name="author" placeholder="Optional (e.g. Cornelsen)">
+            <input name="author" placeholder="Optional">
           </label>
         </div>
         <div class="form-actions">
