@@ -8,7 +8,7 @@ read-only application DB snapshot were preserved before replacement.
 Distribution includes a per-user Windows installer, a portable ZIP, and
 `SHA256SUMS.txt`. Installation supports a custom writable folder, detects/sets
 up WebView2 only when absent, and retains book/state directories on uninstall.
-See [INSTALLER.md](INSTALLER.md) for prerequisites, data migration and verification.
+See [INSTALLER.md](../INSTALLER.md) for prerequisites, data migration and verification.
 
 The scanner remains a local, native Windows book-to-PDF tool. Image folders may
 be anywhere on the machine. The location of the validation photos has no role

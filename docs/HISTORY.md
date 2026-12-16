@@ -3,9 +3,9 @@
 > **Historical / superseded record.** Everything below documents earlier
 > development snapshots, reviews, audits and research notes. It is **not**
 > current state or current documentation. For current operation see
-> [`../README.md`](../README.md), [`../HANDOFF.md`](../HANDOFF.md),
-> [`INSTALLER.md`](INSTALLER.md), and the versioned release notes in
-> `docs/RELEASE_*.md`.
+> [`../README.md`](../README.md), [`HANDOFF.md`](HANDOFF.md),
+> [`INSTALLER.md`](INSTALLER.md), the current release notes in
+> `docs/RELEASE_<version>.md`, and older notes in `docs/releases-archive/`.
 
 This file consolidates the superseded standalone review, audit, handoff-plan,
 pre-0.2 README and dewarp-research snapshots into one place.
@@ -74,7 +74,7 @@ Detailed per-release changes remain in the preserved `docs/RELEASE_*.md` files.
 - Historical test snapshots grew from 19 to 54 to 79 to 95+ tests while adding
   calibration, single-page geometry, smart curl checks, panel review/backup,
   job cancellation, restore validation and synthetic OCR corpus tests. Current
-  test state is in `HANDOFF.md`.
+  test state is in [`HANDOFF.md`](HANDOFF.md).
 - Early packaged builds verified separate white-sheet calibration, MPO/phone
   JPEG primary-frame handling, flexible reference white balance, single-page
   195×260 mm and A4 output, two-page spread fixture output, and native window
@@ -194,4 +194,4 @@ single-page real-capture validation, flat-book gutter behavior and potential
 new boundary models. These questions were resolved or superseded by later
 releases (bounded PDF history/backup retention, explicit review/exclusion
 semantics, image-quality gates, source re-import rules and current packaging).
-See `HANDOFF.md` for current open scope limits only.
+See [`HANDOFF.md`](HANDOFF.md) for current open scope limits only.

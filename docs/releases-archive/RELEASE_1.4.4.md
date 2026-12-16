@@ -3,7 +3,7 @@
 This release fixes the confirmed bug/error findings from the December 2026
 full-codebase audit while leaving the validated image/OCR pipeline algorithms
 unchanged. Deferred/risky items and their investigation are documented in
-[`docs/FUTURE_AUDIT.md`](FUTURE_AUDIT.md).
+[`docs/FUTURE_AUDIT.md`](../FUTURE_AUDIT.md).
 
 ## Highlights
 
@@ -101,4 +101,4 @@ unchanged. Deferred/risky items and their investigation are documented in
 - Deferred items (UVDoc memory, RapidOCR `small` tier/manifest, SQLite/log
   throttling, backup pruning, global GPU fallback, script reorganisation, etc.)
   with measurements and recommendations are recorded in
-  [`docs/FUTURE_AUDIT.md`](FUTURE_AUDIT.md).
+  [`docs/FUTURE_AUDIT.md`](../FUTURE_AUDIT.md).

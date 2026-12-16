@@ -3,7 +3,7 @@
 This document tracks findings from the December 2026 audit that were **not**
 changed in release 1.4.4, together with the investigation results, risk
 assessment, and reasoning. Fixed items are listed in
-[`docs/RELEASE_1.4.4.md`](RELEASE_1.4.4.md).
+[`docs/RELEASE_1.4.4.md`](releases-archive/RELEASE_1.4.4.md).
 
 Guiding rule for the deferred items: the image/OCR pipeline has been validated
 on real textbook photos, so algorithmic or numerical rewrites are only made

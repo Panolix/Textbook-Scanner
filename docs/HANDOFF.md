@@ -2,8 +2,8 @@
 
 Updated 2026-12-16. Current release: **1.4.6** (`v1.4.6`, building on `v1.4.5`):
 - Release 1.4.6 bundles `fuji-tether` 0.2.4 (from 0.2.2): macOS USB-C/Wi-Fi XSDK tethering with an out-of-process SDK worker (including frozen-app support via `FUJI_TETHER_SDK_WORKER` in `desktop.py`), `XSDK_Init(LIB_HANDLE)` NULL-argument fix for Python 3.14 builds, Auto connection default (`source:auto`, `sdk_transport:auto`), max-quality live-preview defaults (L · Fine · 30 fps target for USB-C/Wi-Fi), ~9–10 Hz analysis cadence, keep-awake/USB detection hardening. Verified on X-T5 USB-C (~13 fps, 2.6 s JPG / 3.4 s RAW) and frozen `Textbook Scanner.app` worker (2.4 s open, 12.7 fps, 2.0 s JPG); full suite 223 tests OK (5 skipped). See `docs/RELEASE_1.4.6.md`.
-- Release 1.4.5 refreshed the app icon (`assets/TextbookScanner.{png,icns,ico}`) with the new page-scan artwork; `TextbookScanner.icns` is rebuilt with all 10 macOS sizes (16–1024 px); see `docs/RELEASE_1.4.5.md`.
-- Release 1.4.4 fixes the confirmed December 2026 audit findings without changing pipeline algorithms: Linux CUDA detection, graceful uvicorn Server shutdown/lifespan cleanup, Windows log rotation lock, macOS close dialog parsing/Cancel handling, POST backup export + same-origin `Sec-Fetch-Site` guard, restore lock release, camera/job-log/page-image request hardening, job/provenance/restore integrity fixes, cached Tesseract language discovery, blur attention flag, modal-safe job reload, and Unix `pip-audit` CI. Real-photo regression on 3 newest SD-card textbook spreads (6 pages) produced **0 output differences** vs pre-fix `HEAD` (only PDF timestamps differ). Full details in `docs/RELEASE_1.4.4.md`; deferred/risky items and measurements are in `docs/FUTURE_AUDIT.md`.
+- Release 1.4.5 refreshed the app icon (`assets/TextbookScanner.{png,icns,ico}`) with the new page-scan artwork; `TextbookScanner.icns` is rebuilt with all 10 macOS sizes (16–1024 px); see `docs/releases-archive/RELEASE_1.4.5.md`.
+- Release 1.4.4 fixes the confirmed December 2026 audit findings without changing pipeline algorithms: Linux CUDA detection, graceful uvicorn Server shutdown/lifespan cleanup, Windows log rotation lock, macOS close dialog parsing/Cancel handling, POST backup export + same-origin `Sec-Fetch-Site` guard, restore lock release, camera/job-log/page-image request hardening, job/provenance/restore integrity fixes, cached Tesseract language discovery, blur attention flag, modal-safe job reload, and Unix `pip-audit` CI. Real-photo regression on 3 newest SD-card textbook spreads (6 pages) produced **0 output differences** vs pre-fix `HEAD` (only PDF timestamps differ). Full details in `docs/releases-archive/RELEASE_1.4.4.md`; deferred/risky items and measurements are in `docs/FUTURE_AUDIT.md`.
 - Previous `1.4.0` CI runs: `Release Windows installer` (`49682407011`), `Release macOS and Linux packages` (`49682406939`), `Scanner regressions` (`49682406960`, `49682401313`) — all green.
 - Integrated `fuji-tether` Camera Capture (`/capture`) via bundled pure-Python wheel (`packaging/tether/fuji_tether-0.2.4-py3-none-any.whl`; 0.2.4 adds frozen-app macOS SDK worker support (`FUJI_TETHER_SDK_WORKER` early entry in `desktop.py`, host bundle built from the frozen executable; also fixes the `XSDK_Init(LIB_HANDLE)` NULL argument so Python 3.14 / frozen builds no longer crash) — verified with a rebuilt `Textbook Scanner.app` worker: USB-C open, ~12.7 fps L/Fine preview, 2.0 s JPEG capture on the X-T5; 0.2.3 added the macOS XSDK runtime bridge (host launcher bundle, USB + Wi-Fi `wifi_local`/`wifi_ip` transports, Wi-Fi/USB capture verified), a main-thread SDK worker process for macOS USB-C (FTLPTP blocks off the main thread), hardened camera keep-awake (PC-priority fallback + readback, `caffeinate -d -i`), Auto connection default (`source:auto`, `sdk_transport:auto`), max-quality live-preview defaults (L · Fine · 30 fps target for USB-C/Wi-Fi), ~9–10 Hz analysis cadence, and USB detection retries/`icdd` release; 0.2.2 cleared stale ONNX corner `last_error`; 0.2.1 added the Dec 2026 audit fixes: gphoto2 capture polling that honours `timeout`, `wired`/`local` transport aliases kept in settings, palm-model decay wiring, ONNX corner `last_error`) with unified **Connection** dropdown (Auto / HDMI + USB / USB-C / Wi-Fi local scan / Wi-Fi camera IP), **Refocus before every capture** toggle, fixed `/capture/new-book` creation + explicit **Create new book** / **Add to existing book** flow, UI congruence polish, faster frame analysis, and `page_boundary.py` weak-valley `ink_gap` fallback.
 
@@ -40,7 +40,7 @@ The Windows workflow refreshes `packaging/release-manifest.json` in CI with the
 freshly built single-file payload hash before building the installer; use the
 attached `SHA256SUMS*.txt` files as the authoritative asset checksums.
 Earlier history, reviews, audits and research are consolidated in
-`docs/HISTORY.md`; versioned release notes remain in `docs/RELEASE_*.md`.
+`docs/HISTORY.md`; the current release notes live in `docs/RELEASE_<version>.md` and older notes in `docs/releases-archive/`.
 
 ## Release 1.3.1 (boundary/full-bleed fixes, approval, progress & auto-export)
 
@@ -77,7 +77,7 @@ Earlier history, reviews, audits and research are consolidated in
   Verified with 207 tests (`TEXTBOOK_SCANNER_REGRESSION=1
   TEXTBOOK_SCANNER_CORPUS=1`), `ruff check`, `node --check app.js`, and a
   20-page end-to-end source run over the problem photos. Release notes:
-  `docs/RELEASE_1.3.1.md`; the `v1.3.1` tag triggers the Windows installer
+  `docs/releases-archive/RELEASE_1.3.1.md`; the `v1.3.1` tag triggers the Windows installer
   workflow and the macOS/Linux package workflow.
 
 ## Release 1.3.0 (macOS/Linux native + Apple Silicon CoreML + boundary/warp fixes)

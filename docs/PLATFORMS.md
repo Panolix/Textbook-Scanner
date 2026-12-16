@@ -297,7 +297,7 @@ Local checks (any OS):
 uv run --locked ruff check src tests desktop.py
 node --check src/textbook_scanner/static/app.js
 uv run --locked python -m unittest discover -s tests -q
-# with corpus/regression flags as documented in HANDOFF.md
+# with corpus/regression flags as documented in docs/HANDOFF.md
 ```
 
 CI (`.github/workflows/regression.yml`):
