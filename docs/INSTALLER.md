@@ -1,53 +1,28 @@
 # Windows, macOS and Linux installers and release assets
 
-Release **v1.3.0** provides:
+Each tagged release publishes installers and packages for Windows, macOS and Linux
+(see [Releases](https://github.com/Panolix/Textbook-Scanner/releases)). Asset names
+follow the version being released:
 
-- **Windows:** `TextbookScanner-1.3.0-windows-x64-setup.exe` (per-user Inno
-  Setup installer) and `TextbookScanner-1.3.0-Windows-x64.zip` (portable app and
-  documentation, kept as a Textbook Scanner-specific extra).
-- **macOS 15+ (universal Intel + Apple Silicon):**
-  `TextbookScanner_1.3.0_universal.dmg` — drag `Textbook Scanner.app` to
-  Applications; one bundle with native arm64 (CoreML) and x86_64 (CPU) payloads.
-- **Linux x86_64:** `TextbookScanner_1.3.0_amd64.deb`,
-  `TextbookScanner_1.3.0_amd64.AppImage`,
-  `TextbookScanner-1.3.0-1.x86_64.rpm`, and portable
-  `TextbookScanner-1.3.0-Linux-x86_64.tar.gz`.
-- **Checksums:** `SHA256SUMS.txt` (all downloads),
-  `SHA256SUMS-macos-universal.txt`, `SHA256SUMS-linux-x86_64.txt`.
+- **Windows:** `TextbookScanner-<version>-windows-x64-setup.exe` (per-user Inno Setup
+  installer) and `TextbookScanner-<version>-Windows-x64.zip` (portable app and
+  documentation), built by `.github/workflows/release.yml`.
+- **macOS 15+ (universal Intel + Apple Silicon):** `TextbookScanner_<version>_universal.dmg`
+  — drag `Textbook Scanner.app` to Applications; one bundle with native arm64 (CoreML)
+  and x86_64 (CPU) payloads, built by `.github/workflows/release-unix.yml`.
+- **Linux x86_64:** `TextbookScanner_<version>_amd64.deb`,
+  `TextbookScanner_<version>_amd64.AppImage`,
+  `TextbookScanner-<version>-1.x86_64.rpm`, and portable
+  `TextbookScanner-<version>-Linux-x86_64.tar.gz`, built by the same workflow.
+- **Checksums:** per-platform checksum files are attached to each release:
+  `SHA256SUMS.txt` for the Windows assets, `SHA256SUMS-macos-universal.txt` for the
+  macOS DMG, and `SHA256SUMS-linux-x86_64.txt` for the Linux packages.
 
-Windows assets were built and published by the tag-triggered
-`.github/workflows/release.yml` workflow (run `49321584008`: payload build,
-manifest refresh, Inno Setup packaging, isolated installer smoke, asset
-verification and release upload):
-
-- `TextbookScanner-1.3.0-windows-x64-setup.exe` — 433,196,099 bytes,
-  SHA-256 `ba70f3894350f7cdf7b95bee1200173720ac0c5e488852dc2b36f44fc281f442`.
-- `TextbookScanner-1.3.0-Windows-x64.zip` — 454,220,720 bytes,
-  SHA-256 `2a47db3de5843bf9402179bde87d303799d0845537a8a2beb928a3fda471755b`.
-
-macOS and Linux assets were built and published by
-`.github/workflows/release-unix.yml` run `49330844380` on `v1.3.0`
-(`macos-15-intel` Intel payload, `macos-15` arm64 payload, `macos-15` universal
-DMG merge, `ubuntu-22.04` Linux packages):
-
-- `TextbookScanner_1.3.0_universal.dmg` — 834,103,698 bytes,
-  SHA-256 `7adb7c005084713c3660d6f4e9117809d503a5bbc3593e34ba5c5e04c7768b35`.
-- `TextbookScanner_1.3.0_amd64.AppImage` — 639,461,880 bytes,
-  SHA-256 `e4b05ef82f21fbe35044ca4eb84fb3f7244e40fd74620a7e645d441261fd6f98`.
-- `TextbookScanner_1.3.0_amd64.deb` — 589,766,410 bytes,
-  SHA-256 `9b3f4f4836ebacba776439b30be152600527af63d3f100a6f8283cd6cdfc64c9`.
-- `TextbookScanner-1.3.0-1.x86_64.rpm` — 680,592,736 bytes,
-  SHA-256 `6915b9599f8d430fa6cc5751e0ac1dfb00a6954f7dbfecf62c8bd66b9309e883`.
-- `TextbookScanner-1.3.0-Linux-x86_64.tar.gz` — 682,531,997 bytes,
-  SHA-256 `affbc6fc457888b7437a4fd2348e9ba95f03d2a64687da6dbdb103ac73123e67`.
-
-The published release `SHA256SUMS.txt` lists all seven downloads and is
-authoritative. The `packaging/release-manifest.json` hash is refreshed by the
-Windows workflow for its own payload. The 1.2.0 assets were built locally with
-the same scripts and verified with the packaged app regression and an isolated
-installer install/upgrade/native-startup/uninstall smoke. No user book photos,
-models copied from a user project, or application database are added by the
-installer/packaging steps.
+The Windows workflow refreshes the `packaging/release-manifest.json` payload hash,
+runs the packaged app and installer install/upgrade/native-startup/uninstall smoke,
+and uploads the setup executable, portable ZIP and Windows checksums. No user book
+photos, private models or application databases are added by the installer or
+packaging steps.
 
 The installer displays the CC BY-NC-SA 4.0 license page and installs `LICENSE`,
 `NOTICE`, `COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`,

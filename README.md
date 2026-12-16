@@ -17,7 +17,7 @@ Textbook Scanner turns photos of textbook pages into clean, searchable PDFs offl
 - **Review tools** — live progress and activity log, flagged-page filter, approve/rotate/compare shortcuts, draggable margin crop, four-corner re-crop, spread-split overrides and a side-by-side **Compare OCR** view.
 - **Built-in camera capture** — the **Camera** tab uses the bundled `fuji-tether` engine for **Create new book** / **Add to existing book** workflows, connection modes (Auto, HDMI + USB, USB-C, Wi-Fi local scan, Wi-Fi IP), live page-quad and spine overlays, readiness checks (Page, Focus, Light, Steady, Hands, Glare), refocus-before-capture and auto-capture.
 - **Geometry and cleanup** — curved-boundary cropping, spine/gutter splitting, Coons mesh rectification, curl flattening with guarded neural UVDoc unwarping, illumination leveling, glare reduction and orientation consensus.
-- **Offline OCR** — bundled RapidOCR (PP-OCRv6) with DirectML on Windows, CoreML on Apple Silicon, CUDA on Linux and CPU fallback, plus optional Tesseract 5 (`deu`, `eng`, `deu+eng`).
+- **Offline OCR** — bundled RapidOCR (PP-OCRv6) with DirectML on Windows, CoreML on Apple Silicon, optional CUDA where `onnxruntime-gpu` is installed, and CPU fallback, plus optional Tesseract 5 (`deu`, `eng`, `deu+eng`).
 - **Safe by default** — original photos are never modified or deleted; cached pages survive restarts; failed pages block PDF replacement; the newest five PDFs stay in `history/pdf/`; ZIP backup/restore is checksum-verified.
 
 ## Installation
@@ -45,14 +45,14 @@ xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"
 - **Debian / Ubuntu:** `sudo apt install ./TextbookScanner_<version>_amd64.deb`
 - **Fedora / RHEL / openSUSE:** `sudo dnf install ./TextbookScanner-<version>-1.x86_64.rpm`
 - **AppImage:** `chmod +x TextbookScanner_<version>_amd64.AppImage && ./TextbookScanner_<version>_amd64.AppImage`
-- **Portable tarball:** extract `TextbookScanner-<version>-Linux-x86_64.tar.gz` and run `./textbook-scanner`.
+- **Portable tarball:** extract `TextbookScanner-<version>-Linux-x86_64.tar.gz`, enter the `TextbookScanner` folder and run `./textbook-scanner`.
 
 App data (`projects/` and `data/`) lives next to the binary in portable builds, or in the OS user-data directory (`%LOCALAPPDATA%\Textbook Scanner`, `~/Library/Application Support/Textbook Scanner`, `$XDG_DATA_HOME/textbook-scanner`) for installed/macOS bundles. See [docs/PLATFORMS.md](docs/PLATFORMS.md) for platform details.
 
 ## Quick start
 
 1. **Add photos** — create a book from **Books** with a camera photo folder, or capture directly into a new or existing book from the **Camera** tab.
-2. **Configure** — check **1. Setup & options** (spread splitting, page proportions, 300 DPI, auto-rotate, curved-edge crop, curl correction, 75% lighting leveling) and optionally add a blank white-sheet reference photo.
+2. **Configure** — check **1. Setup & options** (spread splitting, page proportions, 300 DPI, auto-rotate, Auto-crop to paper edges, curl correction, 75% lighting leveling) and optionally add a blank white-sheet reference photo.
 3. **Process and review** — click **Start processing**. For flagged pages, drag corners, adjust splits, rotate, exclude or add expected OCR phrases, then **Reprocess changes** (cached pages are reused).
 4. **Export** — open or **Save PDF…** from **3. Ready output**, or set a **Finished PDF output folder** in **Settings** for automatic non-overwriting exports.
 
