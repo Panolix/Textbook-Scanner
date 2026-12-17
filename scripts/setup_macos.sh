@@ -11,7 +11,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 if [[ "$(uname -m)" != "arm64" ]]; then
-  echo "Note: pinned ONNX Runtime 1.32 macOS wheels target Apple Silicon (arm64); this Mac is $(uname -m)." >&2
+  echo "macOS support requires Apple Silicon (arm64); Intel Macs are no longer supported (current: $(uname -m))." >&2
+  exit 1
 fi
 
 if ! command -v uv >/dev/null 2>&1; then

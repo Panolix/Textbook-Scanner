@@ -1,7 +1,7 @@
 [project]
 name = "textbook-scanner"
-version = "1.5.1"
-description = "Local-first desktop app (Windows, macOS, Linux) that turns camera photos of textbook pages into searchable, bookmarked PDFs."
+version = "1.6.0"
+description = "Local-first desktop app (Windows, macOS Apple Silicon, Linux) that turns camera photos of textbook pages into searchable, bookmarked PDFs."
 readme = "README.md"
 license = "CC-BY-NC-SA-4.0"
 authors = [
@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "cv2-enumerate-cameras>=1.4.0",
     "fastapi>=0.165.0",
-    "fuji-tether>=0.3.6",
+    "fuji-tether>=0.3.7",
     "img2pdf>=0.6.3",
     "jinja2>=3.1.6",
     "numpy>=2.5.5",
@@ -57,7 +57,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-fuji-tether = { path = "packaging/tether/fuji_tether-0.3.6-py3-none-any.whl" }
+fuji-tether = { path = "packaging/tether/fuji_tether-0.3.7-py3-none-any.whl" }
 
 [tool.ruff.lint]
 select = ["E", "F"]

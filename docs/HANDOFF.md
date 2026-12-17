@@ -1,6 +1,7 @@
 # Textbook Scanner — current handoff
 
-Updated 2026-12-17. Current release: **1.5.1** (`v1.5.1`, building on `v1.5.0`):
+Updated 2026-12-17. Current release: **1.6.0** (`v1.6.0`, building on `v1.5.1`):
+- Release 1.6.0 drops Intel macOS support and targets **macOS 15+ Apple Silicon (arm64) only**: the Intel build script/requirements, `macos-15-intel` CI job and universal wrapper DMG are removed; macOS now ships a single arm64 app in `TextbookScanner_1.6.0_arm64.dmg` + `SHA256SUMS-macos-arm64.txt`. Bundles `fuji-tether` 0.3.7 (macOS arch/Apple Silicon capability reporting, doctor warning on Intel macOS, wheel-sync cleanup); Windows/Linux builds and detection/capture behavior are unchanged. Textbook Scanner 1.5.1 was the last Intel-compatible release. See `docs/RELEASE_1.6.0.md`.
 - Release 1.5.1 bundles `fuji-tether` 0.3.6, fixing raw Wi-Fi live view (Wi-Fi frames now use a 1 s read timeout instead of the 50 ms USB poll budget, transient frame-poll timeouts no longer mark the PTP session broken, recovery aborts promptly on Stop, and activity logs/dashboard label Wi-Fi sessions as Wi-Fi instead of USB-C); detection, analysis, preview baseline (L/Fine/45 fps target) and full-res capture are unchanged. See `docs/RELEASE_1.5.1.md`.
 - Release 1.5.0 bundles `fuji-tether` 0.3.5 and applies the follow-up deep-audit fixes across both repositories: desktop browser-fallback cleanup, pre-bound uvicorn socket (no port race), lifespan job wait before lock release, safe settings manifest ordering and status preservation, guarded camera routes, reliable re-import of new source photos while preserving archived rebuilds, EXIF-normalized single-page imports, aligned `tone_source` manual overrides, doclayout checksum verification, per-model GPU fallback, OCR small-tier/matching export numbering, Tesseract/cache/DB/job/backup/models hardening, start-script alignment and pyproject cleanup; fuji-tether 0.3.5 adds CPU/ONNX load fixes, X-T5-only gating (incl. X-T50), WPD/SDK/macOS host-bundle hardening, raw-USB callback isolation, camera restore flags, windowed stderr safety, lazy doctor checksum diagnostics, runtime-assert removal, and clickable `TetherLab.app` (macOS) / `TetherLab.exe` (Windows) root builds. See `docs/RELEASE_1.5.0.md`.
 - Release 1.4.9 bundles `fuji-tether` 0.3.4 and fixes installed-app System health model integrity (bundled `_MEIPASS/models` resolution for the three fuji-tether live-vision models), replaces the old open-book in-app favicon/brand/splash glyph with the current single-page scan-beam icon, and includes Camera/import audit fixes: captured pages mark the book `needs_import` so new photos are re-imported; Spread mode persists to the book's import setting and Start defaults from it; page counting uses unique decodable image stems (RAW sidecars don't add pages; `DSCF*.JPG` works) and RAW-only capture is removed from the Camera format dropdown; start/config/snap offload blocking manager work; Tesseract `configs`/`tessconfigs`/`pdf.ttf` are tracked under `packaging/tessdata` so all release builds include them; plus fuji-tether 0.3.4 audit hardening (non-Windows WPD import shim, pending-original restore across broken close, WPD transfer cleanup/COM owner cleanup, transport precedence, CLI doctor/wifi default Auto order + env Wi-Fi IP, AutoBackend capture no double-shutter retry, re-import/capture cleanup/timeout fixes). See `docs/RELEASE_1.4.9.md`.
@@ -356,12 +357,11 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 - Asset naming: `TextbookScanner-<version>-windows-x64-setup.exe` +
   `TextbookScanner-<version>-Windows-x64.zip` (portable extra) +
   `SHA256SUMS.txt`; release title `Textbook Scanner v<version>`.
-- macOS: `bash scripts/setup_macos.sh` → `bash scripts/build_macos.sh` (arm64
-  ZIP payload) → `bash scripts/build_macos_intel.sh` on Intel macOS (x86_64 ZIP
-  payload, Python 3.13, `packaging/macos-intel/requirements.txt` installed with
-  `--no-deps` from outside the repo) → `bash scripts/make_macos_universal_dmg.sh`
-  → `dist/release/TextbookScanner_<version>_universal.dmg` +
-  `SHA256SUMS-macos-universal.txt`.
+- macOS (Apple Silicon / arm64 only): `bash scripts/setup_macos.sh` →
+  `bash scripts/build_macos.sh` (arm64 ZIP payload) →
+  `bash scripts/make_macos_dmg.sh` → `dist/release/TextbookScanner_<version>_arm64.dmg`
+  + `SHA256SUMS-macos-arm64.txt`. Intel Macs are not supported (1.5.1 was the
+  last Intel-compatible release).
 - Linux: `bash scripts/setup_linux.sh` → `bash scripts/build_linux.sh` →
   `dist/release/TextbookScanner_<version>_amd64.deb`,
   `TextbookScanner_<version>_amd64.AppImage`,
@@ -379,10 +379,10 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
   ONNX Runtime DirectML 1.24.4 (Windows; `onnxruntime` 1.32.0 for non-Windows
   lock); Pillow 13.0.0; pywebview 6.2.1; PyInstaller 6.22.3; native Windows
   Tesseract 5.5.3 (optional). Python 3.15 lacks the required ONNX Runtime
-  Windows wheel. Intel macOS payload uses Python 3.13 with `onnxruntime`
-  1.23.2, `pikepdf` 10.13.0.post1 and `cryptography` 48.0.1
-  (`packaging/macos-intel/requirements.txt`), since newer releases have no
-  macOS x86_64 wheels. CoreML is selected only on arm64 macOS; Intel uses CPU.
+  Windows wheel. macOS builds require Apple Silicon (arm64) with the locked
+  Python 3.14 environment; CoreML is selected on macOS where the official
+  `onnxruntime` wheel exposes it. Intel macOS support was dropped in 1.6.0
+  (1.5.1 was the last Intel-compatible release).
 - Release `SHA256SUMS.txt` lists all seven published downloads; per-platform
   checksum files are attached alongside it. The 1.3.0 checksum manifest is
   verified against the uploaded assets and the release body lists all hashes.
@@ -394,7 +394,8 @@ assets/license docs; `scripts/test_installer.py` / `packaged_regression.py`.
 - No GPU model rewrite or automatic assumption that downscaled detection or more
   workers improve quality; preprocessing remains deliberately bounded/serial.
 - Cross-platform limits: macOS needs 15+ Apple Silicon (pinned ONNX Runtime 1.32
-  wheel is arm64 + macOS 14; OpenCV 5.1/pikepdf wheels need macOS 15); Linux
+  wheel is arm64 + macOS 14; OpenCV 5.1/pikepdf wheels need macOS 15; Intel Macs
+  are not supported since 1.6.0); Linux
   packaged builds target x86_64 (glibc 2.34+); CoreML acceleration is
   unit-tested and CI-checked for provider registration but still needs real
   Apple Silicon performance/accuracy verification. macOS/Linux distributables are

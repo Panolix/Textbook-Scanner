@@ -1,4 +1,4 @@
-# Platform support: Windows, macOS (Intel + Apple Silicon) and Linux
+# Platform support: Windows, macOS (Apple Silicon) and Linux
 
 Textbook Scanner keeps one local-first Python core (FastAPI + SQLite + OpenCV +
 OCRmyPDF/RapidOCR + ONNX Runtime) and opens it in a **native desktop window on
@@ -7,8 +7,7 @@ every supported OS**:
 | Platform | Native window | Inference acceleration | Packaged output |
 | --- | --- | --- | --- |
 | Windows 10/11 x64 | WebView2 via pywebview/WinForms (already required by the installer) | DirectML by default; CUDA optional (`scripts/setup_gpu_studio.ps1`) | Single-file `Textbook Scanner.exe`, installer, portable ZIP |
-| macOS 15+ on Apple Silicon (M1 or newer) | WKWebView via pywebview/PyObjC | **CoreML** execution provider (GPU, Neural Engine, CPU; automatic CPU fallback) | `dist/release/TextbookScanner_<version>_universal.dmg` (universal launcher; arm64 payload with CoreML) |
-| macOS 15+ on Intel (x86_64) | WKWebView via pywebview/PyObjC | CPU (ONNX Runtime CPU EP) | Same universal DMG (x86_64 payload, Python 3.13 + Intel-compatible pinned wheels) |
+| macOS 15+ on Apple Silicon (M1 or newer) | WKWebView via pywebview/PyObjC | **CoreML** execution provider (GPU, Neural Engine, CPU; automatic CPU fallback) | `dist/release/TextbookScanner_<version>_arm64.dmg` (single arm64 app bundle with CoreML) |
 | Linux x86_64 (glibc 2.34+) | Qt WebEngine via pywebview + PySide6 (bundled in the packaged build) | CPU (ONNX Runtime CPU EP) | `TextbookScanner_<version>_amd64.deb`, `TextbookScanner_<version>_amd64.AppImage`, `TextbookScanner-<version>-1.x86_64.rpm`, portable `TextbookScanner-<version>-Linux-x86_64.tar.gz` |
 
 The desktop launcher (`desktop.py`) still falls back to the default browser if
@@ -34,19 +33,15 @@ tests); `TEXTBOOK_SCANNER_MODELS` shares an existing verified model folder.
 The CoreML compile cache lives under `<data dir>/ml-cache/coreml` (override:
 `TEXTBOOK_SCANNER_COREML_CACHE_DIR`).
 
-## macOS (Intel + Apple Silicon)
+## macOS (Apple Silicon)
 
 Requirements:
 
-- A Mac with **macOS 15 or newer**, either Apple Silicon (M1 or newer) or
-  Intel (x86_64). The universal DMG contains both native payloads.
-- Apple Silicon payload: locked environment on Python 3.14 (`onnxruntime` 1.32
-  with CoreML, `opencv-python-headless` 5.1, `pikepdf` 10.18).
-- Intel payload: Python 3.13 with the pinned Intel-compatible set in
-  `packaging/macos-intel/requirements.txt` (`onnxruntime` 1.23.2 on the CPU
-  provider, `pikepdf` 10.13.0.post1, `cryptography` 48.0.1; newer releases of
-  those three packages no longer publish macOS x86_64 wheels). Intel builds run
-  inference on CPU; CoreML is enabled only on Apple Silicon.
+- A Mac with **macOS 15 or newer** and **Apple Silicon (M1 or newer)**.
+  Intel Macs are not supported (Textbook Scanner 1.5.1 was the last
+  Intel-compatible release; macOS builds require `arm64`).
+- Locked environment on Python 3.14 (`onnxruntime` 1.32 with CoreML,
+  `opencv-python-headless` 5.1, `pikepdf` 10.18).
 - `uv` (installed automatically by `scripts/setup_macos.sh` if missing).
 
 ### Run from source
@@ -71,31 +66,23 @@ brew install tesseract
 Neural OCR (RapidOCR) is bundled and works without Tesseract. The pinned German
 and English tessdata are downloaded by `scripts/models.py`.
 
-### Build the universal DMG
+### Build the Apple Silicon DMG
 
 ```bash
 # On Apple Silicon macOS:
 bash scripts/build_macos.sh
-# On Intel macOS:
-bash scripts/build_macos_intel.sh
-# On either Mac, after both payload ZIPs exist:
-bash scripts/make_macos_universal_dmg.sh
+bash scripts/make_macos_dmg.sh
 ```
 
 `build_macos.sh` builds the Apple Silicon onedir PyInstaller app bundle
 (`TextbookScannerMac.spec` → `dist/Textbook Scanner.app`) into
 `dist/release/TextbookScanner-<version>-macOS-arm64.zip`.
-`build_macos_intel.sh` creates a Python 3.13 virtualenv, installs the fully
-pinned Intel requirements with `--no-deps` and builds the x86_64 variant into
-`dist/release/TextbookScanner-<version>-macOS-x86_64.zip`.
-`make_macos_universal_dmg.sh` combines both into one outer
-`Textbook Scanner.app` whose launcher selects `Resources/arm64` or
-`Resources/x86_64` via `uname -m`, builds `TextbookScanner.icns`/Info.plist, and
-packages it with `hdiutil` into drag-to-Applications
-`dist/release/TextbookScanner_<version>_universal.dmg` plus
-`SHA256SUMS-macos-universal.txt`. Published builds are attached to the GitHub
-release by `.github/workflows/release-unix.yml` (`macos-15` arm64 payload,
-`macos-15-intel` x86_64 payload, `macos-15` universal merge job).
+`make_macos_dmg.sh` wraps that single arm64 app bundle in a drag-to-Applications
+`dist/release/TextbookScanner_<version>_arm64.dmg` plus
+`SHA256SUMS-macos-arm64.txt` (no nested payloads or launcher indirection).
+Published builds are attached to the GitHub release by
+`.github/workflows/release-unix.yml` (`macos-15` arm64 payload job and
+`macos-15` Apple Silicon DMG job).
 
 Notes:
 
@@ -104,19 +91,17 @@ Notes:
   launch, right-click **Textbook Scanner.app** → **Open**, or clear the
   quarantine flag:
   `xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"`.
-- Builds must run on macOS (Apple Silicon runner `macos-15` and Intel runner
-  `macos-15-intel` in CI); cross-builds from Windows/Linux are not supported by
-  PyInstaller.
-- Both payloads store data in the same
-  `~/Library/Application Support/Textbook Scanner` folder, so projects are
-  shared if the app is run under either architecture.
+- Builds must run on macOS Apple Silicon (runner `macos-15` in CI); the build
+  scripts fail on non-arm64 hosts, and cross-builds from Windows/Linux are not
+  supported by PyInstaller.
+- The app stores data in `~/Library/Application Support/Textbook Scanner`.
 
 ### CoreML acceleration
 
 `gpu.py` selects execution providers in this order:
 **CUDA → DirectML → CoreML → CPU**. CoreML is selected on Apple Silicon
-(`arm64`) macOS where the official `onnxruntime` wheel exposes
-`CoreMLExecutionProvider`; Intel Macs use CPU. On Apple Silicon it is used for:
+macOS where the official `onnxruntime` wheel exposes
+`CoreMLExecutionProvider`. On Apple Silicon it is used for:
 
 - UVDoc dewarp (`pipeline/dewarp.py`) and PP-DocLayoutV4 (`pipeline/doclayout.py`)
   through `gpu.create_inference_session()`.
@@ -317,10 +302,8 @@ platform icon (`.ico`, `.icns`, `.png`).
 
 ## Known limits
 
-- macOS builds require macOS 15 or newer (both Apple Silicon and Intel
-  payloads); macOS < 15 is not supported by the pinned wheels.
-- Intel Macs use CPU inference (no CoreML) because the Intel-compatible
-  `onnxruntime` 1.23.2 build is pinned for wheel availability.
+- macOS requires macOS 15 or newer on Apple Silicon (arm64); Intel Macs are not
+  supported (1.5.1 was the last Intel-compatible release).
 - Linux packaged builds target x86_64; on Linux arm64 the PySide6 WebEngine
   wheel requires glibc 2.39+ (Ubuntu 24.04+), otherwise the browser fallback is
   used. PyInstaller Linux wheels are x86_64.
@@ -330,6 +313,6 @@ platform icon (`.ico`, `.icns`, `.png`).
 - CoreML speedups are model- and chip-dependent; unsupported ops stay on CPU.
   Benchmark on target hardware; the OCR quality gates and page review behavior
   are unchanged across platforms.
-- The macOS universal DMG and Linux `.deb`/`.AppImage`/`.rpm` packages are
+- The macOS arm64 DMG and Linux `.deb`/`.AppImage`/`.rpm` packages are
   built and published by GitHub Actions on macOS and Ubuntu runners; the app was
   not manually launched on macOS/Linux in the Windows development session.

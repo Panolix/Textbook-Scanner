@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import platform
 import subprocess
 import sys
 import threading
@@ -94,15 +93,9 @@ def _cuda_runtime_usable() -> bool:
 
 
 def _coreml_available() -> bool:
-    """CoreML acceleration is enabled on Apple Silicon (arm64) Macs.
-
-    Intel Macs use the CPU execution provider: the pinned Intel-compatible
-    ONNX Runtime build is older and CoreML there only provides modest gains,
-    so the universal app keeps Intel on the proven CPU path.
-    """
+    """CoreML acceleration is enabled on macOS (Apple Silicon only)."""
     return (
         sys.platform == "darwin"
-        and platform.machine() in ("arm64", "aarch64")
         and "CoreMLExecutionProvider" in available_onnx_providers()
     )
 

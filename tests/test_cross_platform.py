@@ -42,7 +42,6 @@ class CoreMLProviderTests(unittest.TestCase):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
-            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
         ):
@@ -74,22 +73,10 @@ class CoreMLProviderTests(unittest.TestCase):
             self.assertEqual(gpu.onnx_providers(), ["CPUExecutionProvider"])
             self.assertEqual(gpu.onnx_provider_args(), ["CPUExecutionProvider"])
 
-    def test_coreml_is_ignored_on_intel_macos(self):
-        available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
-        with (
-            patch.object(gpu.sys, "platform", "darwin"),
-            patch.object(gpu.platform, "machine", return_value="x86_64"),
-            patch.object(gpu, "available_onnx_providers", return_value=available),
-            patch.object(gpu, "_cuda_runtime_usable", return_value=False),
-        ):
-            self.assertEqual(gpu.onnx_providers(), ["CPUExecutionProvider"])
-            self.assertEqual(gpu.onnx_provider_args(), ["CPUExecutionProvider"])
-
     def test_force_cpu_disables_coreml(self):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
-            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.dict(os.environ, {"TEXTBOOK_SCANNER_FORCE_CPU": "1"}),
@@ -119,7 +106,6 @@ class CoreMLProviderTests(unittest.TestCase):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
-            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.object(gpu, "apple_gpu_name", return_value="Apple M3 Pro"),
@@ -145,7 +131,6 @@ class CoreMLProviderTests(unittest.TestCase):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
-            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.object(gpu, "apple_gpu_name", return_value="Apple M2"),
@@ -182,7 +167,6 @@ class CoreMLProviderTests(unittest.TestCase):
         result = Mock(returncode=0, stdout="Apple M4 Pro\n")
         with (
             patch.object(gpu.sys, "platform", "darwin"),
-            patch.object(gpu.platform, "machine", lambda: "arm64"),
             patch.object(gpu.subprocess, "run", return_value=result) as run,
         ):
             self.assertEqual(gpu.apple_gpu_name(), "Apple M4 Pro")
@@ -390,6 +374,7 @@ class PackagingCrossPlatformTests(unittest.TestCase):
             "scripts/setup_macos.sh",
             "scripts/setup_linux.sh",
             "scripts/build_macos.sh",
+            "scripts/make_macos_dmg.sh",
             "scripts/build_linux.sh",
             "scripts/install_linux.sh",
             "start.sh",
@@ -429,6 +414,35 @@ class PackagingCrossPlatformTests(unittest.TestCase):
         )
         self.assertIn("ubuntu-latest", workflow)
         self.assertIn("macos-15", workflow)
+
+    def test_macos_packaging_is_arm64_only(self):
+        self.assertFalse((ROOT / "scripts" / "build_macos_intel.sh").exists())
+        self.assertFalse((ROOT / "packaging" / "macos-intel").exists())
+        self.assertFalse((ROOT / "scripts" / "make_macos_universal_dmg.sh").exists())
+        self.assertTrue((ROOT / "scripts" / "make_macos_dmg.sh").is_file())
+        build = (ROOT / "scripts" / "build_macos.sh").read_text(encoding="utf-8")
+        self.assertIn('if [[ "$ARCH" != "arm64" ]]; then', build)
+        self.assertIn("-macOS-arm64.zip", build)
+        self.assertNotIn("Warning: official macOS builds", build)
+        setup = (ROOT / "scripts" / "setup_macos.sh").read_text(encoding="utf-8")
+        self.assertIn('if [[ "$(uname -m)" != "arm64" ]]; then', setup)
+        self.assertIn("exit 1", setup)
+        spec = (ROOT / "TextbookScannerMac.spec").read_text(encoding="utf-8")
+        self.assertIn('target_arch="arm64"', spec)
+        workflow = (ROOT / ".github" / "workflows" / "release-unix.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("macos-15-intel", workflow)
+        self.assertNotIn("macos-intel", workflow)
+        self.assertNotIn("x86_64.zip", workflow)
+        self.assertNotIn("universal.dmg", workflow)
+        self.assertIn("make_macos_dmg.sh", workflow)
+        self.assertIn("TextbookScanner_${VERSION}_arm64.dmg", workflow)
+        self.assertIn("SHA256SUMS-macos-arm64.txt", workflow)
+        gpu_source = (ROOT / "src" / "textbook_scanner" / "gpu.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("platform.machine", gpu_source)
 
 
 if __name__ == "__main__":

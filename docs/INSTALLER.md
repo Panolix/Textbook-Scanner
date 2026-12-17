@@ -7,15 +7,16 @@ follow the version being released:
 - **Windows:** `TextbookScanner-<version>-windows-x64-setup.exe` (per-user Inno Setup
   installer) and `TextbookScanner-<version>-Windows-x64.zip` (portable app and
   documentation), built by `.github/workflows/release.yml`.
-- **macOS 15+ (universal Intel + Apple Silicon):** `TextbookScanner_<version>_universal.dmg`
-  — drag `Textbook Scanner.app` to Applications; one bundle with native arm64 (CoreML)
-  and x86_64 (CPU) payloads, built by `.github/workflows/release-unix.yml`.
+- **macOS 15+ (Apple Silicon / arm64):** `TextbookScanner_<version>_arm64.dmg`
+  — drag `Textbook Scanner.app` to Applications; a single native arm64 (CoreML)
+  app bundle, built by `.github/workflows/release-unix.yml`. Intel Macs are not
+  supported (1.5.1 was the last Intel-compatible release).
 - **Linux x86_64:** `TextbookScanner_<version>_amd64.deb`,
   `TextbookScanner_<version>_amd64.AppImage`,
   `TextbookScanner-<version>-1.x86_64.rpm`, and portable
   `TextbookScanner-<version>-Linux-x86_64.tar.gz`, built by the same workflow.
 - **Checksums:** per-platform checksum files are attached to each release:
-  `SHA256SUMS.txt` for the Windows assets, `SHA256SUMS-macos-universal.txt` for the
+  `SHA256SUMS.txt` for the Windows assets, `SHA256SUMS-macos-arm64.txt` for the
   macOS DMG, and `SHA256SUMS-linux-x86_64.txt` for the Linux packages.
 
 The Windows workflow refreshes the `packaging/release-manifest.json` payload hash,

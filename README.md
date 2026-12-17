@@ -32,9 +32,9 @@ Prebuilt packages are on [GitHub Releases](https://github.com/Panolix/Textbook-S
 *Note:* installers are unsigned, so Windows
 SmartScreen may show an "Unknown publisher" prompt. Verify the SHA-256 checksum first. See [docs/INSTALLER.md](docs/INSTALLER.md).
 
-### macOS 15+ (universal)
+### macOS 15+ (Apple Silicon)
 
-Download `TextbookScanner_<version>_universal.dmg`, open it and drag **Textbook Scanner.app** to **Applications**. The app launches the native Apple Silicon (CoreML) or Intel payload automatically in a native WKWebView window. Builds are ad-hoc signed: right-click → **Open** on first launch, or run:
+Download `TextbookScanner_<version>_arm64.dmg`, open it and drag **Textbook Scanner.app** to **Applications**. The app runs natively on Apple Silicon (CoreML) in a native WKWebView window. Intel Macs are not supported (1.5.1 was the last Intel-compatible release). Builds are ad-hoc signed: right-click → **Open** on first launch, or run:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"
@@ -58,7 +58,7 @@ App data (`projects/` and `data/`) lives next to the binary in portable builds, 
 
 ## Build from source
 
-Requires Python 3.12+ (release builds target Python 3.14; Intel macOS builds target 3.13) and `uv`.
+Requires Python 3.12+ (release builds target Python 3.14; macOS builds require Apple Silicon/arm64) and `uv`.
 
 ```bash
 # Windows
@@ -77,8 +77,7 @@ Tests, linting and platform packages:
 uv run --locked python -m unittest discover -s tests -v
 uv tool run ruff check src tests desktop.py
 bash scripts/build_macos.sh                 # macOS arm64 .app + ZIP
-bash scripts/build_macos_intel.sh           # macOS x86_64 .app + ZIP
-bash scripts/make_macos_universal_dmg.sh    # Universal macOS DMG
+bash scripts/make_macos_dmg.sh              # Apple Silicon macOS DMG
 bash scripts/build_linux.sh                 # Linux .deb / .AppImage / .rpm / .tar.gz
 ```
 
@@ -92,7 +91,7 @@ Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEX
 
 ## Documentation
 
-- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.5.1](docs/RELEASE_1.5.1.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
+- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.6.0](docs/RELEASE_1.6.0.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
 - [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License
