@@ -101,7 +101,9 @@ def _log(message: str) -> None:
     settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
     _rotate_log_if_oversized()
     with LOG_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {message.rstrip()}\n")
+        fh.write(
+            f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {message.rstrip()}\n"
+        )
 
 
 _CLOSE_PROMPT = (
@@ -300,9 +302,10 @@ _SPLASH_HTML = """<!doctype html>
 <body>
   <div class="wrap">
     <div class="mark">
-      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11v17H4.5A2.5 2.5 0 0 0 2 22V5.5z"/>
-        <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13v17h6.5a2.5 2.5 0 0 1 2.5 2V5.5z"/>
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.5 3h7L19 8.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V4.5A1.5 1.5 0 0 1 6.5 3z" fill="currentColor" fill-opacity=".16"/>
+        <path d="M13.5 3v5.5H19"/>
+        <path class="scan-beam" d="M2.5 13h19" stroke="#7dd3fc" stroke-width="1.8"/>
       </svg>
     </div>
     <h1>Textbook Scanner</h1>

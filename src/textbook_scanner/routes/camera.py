@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from .. import db, settings
 from .shared import templates
@@ -111,13 +112,17 @@ def _source_check(project) -> dict:
 
 
 def _count_pages(source_dir: str) -> int:
+    """Count importable page stems (JPG/PNG/etc.; RAW sidecars do not add pages)."""
     try:
         p = Path(source_dir)
         if not p.is_dir():
             return 0
-        return sum(
-            1 for f in p.iterdir() if f.is_file() and _CAPTURE_IMAGE_RE.match(f.name)
-        )
+        stems = {
+            f.stem.lower()
+            for f in p.iterdir()
+            if f.is_file() and f.suffix.lower() in settings.IMAGE_EXTS
+        }
+        return len(stems)
     except OSError:
         return 0
 
@@ -128,7 +133,9 @@ async def _read_json_object(request: Request) -> dict:
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON body") from None
     if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+        raise HTTPException(
+            status_code=400, detail="Request body must be a JSON object"
+        )
     return body
 
 
@@ -250,12 +257,12 @@ async def capture_start(request: Request):
     sdk_transport = body.get("sdk_transport")
     wifi_ip = body.get("wifi_ip")
     capture_format = str(body.get("capture_format") or "jpg").strip().lower()
-    split_spreads = bool(body.get("split_spreads", True))
     auto_refocus = bool(body.get("auto_refocus", True))
     auto_capture = bool(body.get("auto_capture", False))
     manual_focus = bool(body.get("manual_focus", False))
     enabled = bool(body.get("enabled", True))
     project_id = body.get("project_id")
+    proj = None
     auto_dir = None
     if project_id is not None:
         proj = _project(_project_id_value(project_id))
@@ -263,14 +270,28 @@ async def capture_start(request: Request):
         if not src["ok"]:
             raise HTTPException(status_code=400, detail=src["error"])
         auto_dir = src["path"]
-    try:
+    split_value = body.get("split_spreads")
+    if proj is not None:
+        if split_value is None:
+            split_spreads = bool(proj["split_spreads"])
+        else:
+            split_spreads = bool(split_value)
+            db.update_project(int(proj["id"]), split_spreads=1 if split_spreads else 0)
+    else:
+        split_spreads = True if split_value is None else bool(split_value)
+
+    def _start() -> dict:
         # Stop any active/stalled session before changing transport/config;
         # manager.start_streaming() is otherwise a no-op on a live owner thread.
         if mgr.status().get("active"):
             mgr.stop_streaming()
         if sdk_transport is not None or wifi_ip is not None:
             mgr.configure_sdk_transport(
-                transport=str(sdk_transport).strip().lower() if sdk_transport is not None else None,
+                transport=(
+                    str(sdk_transport).strip().lower()
+                    if sdk_transport is not None
+                    else None
+                ),
                 wifi_ip=str(wifi_ip).strip() if wifi_ip is not None else None,
             )
         mgr.set_capture_format(capture_format)
@@ -282,11 +303,13 @@ async def capture_start(request: Request):
             enabled=enabled,
             manual_focus=manual_focus,
         )
-        status = mgr.start_streaming(
+        return mgr.start_streaming(
             split_spreads=split_spreads,
             liveview_source=source,
         )
-        return JSONResponse(status)
+
+    try:
+        return JSONResponse(await run_in_threadpool(_start))
     except CameraError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -303,24 +326,34 @@ def capture_stop():
 async def capture_config(request: Request):
     mgr, CameraError = _get_manager()
     body = await _read_json_object(request)
-    try:
+    auto_dir = None
+    proj = None
+    if body.get("project_id") is not None:
+        proj = _project(_project_id_value(body["project_id"]))
+        src = _source_check(proj)
+        if not src["ok"]:
+            raise HTTPException(status_code=400, detail=src["error"])
+        auto_dir = src["path"]
+    split_raw = body.get("split_spreads")
+    split_spreads = None if split_raw is None else bool(split_raw)
+    if proj is not None and split_spreads is not None:
+        db.update_project(int(proj["id"]), split_spreads=1 if split_spreads else 0)
+
+    def _apply() -> dict:
         if "capture_format" in body:
             mgr.set_capture_format(str(body["capture_format"]))
-        auto_dir = None
-        if body.get("project_id") is not None:
-            proj = _project(_project_id_value(body["project_id"]))
-            src = _source_check(proj)
-            if src["ok"]:
-                auto_dir = src["path"]
         mgr.configure_analysis(
-            split_spreads=bool(body.get("split_spreads", False)),
+            split_spreads=split_spreads,
             auto_refocus=body.get("auto_refocus"),
             auto_capture=body.get("auto_capture"),
             capture_dir=auto_dir,
             enabled=body.get("enabled"),
             manual_focus=body.get("manual_focus"),
         )
-        return JSONResponse(mgr.status())
+        return mgr.status()
+
+    try:
+        return JSONResponse(await run_in_threadpool(_apply))
     except CameraError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -346,11 +379,13 @@ async def capture_snap(request: Request):
     if not src["ok"]:
         raise HTTPException(status_code=400, detail=src["error"])
     try:
-        result = mgr.capture_to(src["path"])
-        result["folder_pages"] = _count_pages(src["path"])
-        return JSONResponse(result)
+        result = await run_in_threadpool(mgr.capture_to, src["path"])
     except CameraError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Subsequent "Import & Process" must pick up newly captured photos.
+    db.update_project(int(proj["id"]), status="needs_import")
+    result["folder_pages"] = _count_pages(src["path"])
+    return JSONResponse(result)
 
 
 @router.get("/api/capture/frame.jpg")

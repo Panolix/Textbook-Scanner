@@ -9,6 +9,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+
 def _is_writable_dir(path: Path) -> bool:
     probe_dir = path / "data" if (path / "data").is_dir() else path
     try:
@@ -77,11 +78,25 @@ _SOURCE_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 def _default_model_root() -> Path:
     if (DATA_DIR / "uvdoc" / "UVDoc_grid.onnx").is_file():
         return DATA_DIR
-    if not getattr(sys, "frozen", False) and (
-        _SOURCE_DATA_DIR / "uvdoc" / "UVDoc_grid.onnx"
-    ).is_file():
+    if (
+        not getattr(sys, "frozen", False)
+        and (_SOURCE_DATA_DIR / "uvdoc" / "UVDoc_grid.onnx").is_file()
+    ):
         return _SOURCE_DATA_DIR
     return DATA_DIR
+
+
+def _bundled_fuji_tether_dir(meipass: Path | None, model_root: Path) -> Path:
+    """Resolve the pinned fuji-tether model folder.
+
+    Frozen builds embed the three fuji-tether models under ``_MEIPASS/models``
+    (see ``scripts/bundle_inputs.py`` and fuji-tether's own ``_MEIPASS/models``
+    resolver); source checkouts and downloads keep them under
+    ``MODEL_ROOT/fuji_tether``.
+    """
+    if meipass is not None and (meipass / "models").is_dir():
+        return meipass / "models"
+    return model_root / "fuji_tether"
 
 
 MODEL_ROOT = Path(os.environ.get("TEXTBOOK_SCANNER_MODELS") or _default_model_root())
@@ -105,7 +120,7 @@ LAYOUT_DIR = (
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "layout").is_dir()
     else MODEL_ROOT / "layout"
 )
-FUJI_TETHER_DIR = MODEL_ROOT / "fuji_tether"
+FUJI_TETHER_DIR = _bundled_fuji_tether_dir(_MEIPASS, MODEL_ROOT)
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
@@ -255,9 +270,7 @@ def tesseract_languages() -> list[str]:
         stamp = TESSDATA_DIR.stat().st_mtime_ns
     except OSError:
         stamp = 0
-    return list(
-        _tesseract_languages_cached(str(tesseract), str(TESSDATA_DIR), stamp)
-    )
+    return list(_tesseract_languages_cached(str(tesseract), str(TESSDATA_DIR), stamp))
 
 
 def tesseract_env() -> dict[str, str]:

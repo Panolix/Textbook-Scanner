@@ -1050,6 +1050,9 @@ class ImprovementTests(unittest.TestCase):
         self.assertEqual(font.read_bytes()[:4], b"wOF2")
         favicon = repo_root / "src/textbook_scanner/static/favicon.svg"
         self.assertTrue(favicon.is_file())
+        self.assertIn("scan-beam", favicon.read_text(encoding="utf-8"))
+        self.assertIn("url(#beam)", favicon.read_text(encoding="utf-8"))
+        self.assertNotIn("M2 5.5", favicon.read_text(encoding="utf-8"))
         ico = repo_root / "assets/TextbookScanner.ico"
         self.assertTrue(ico.is_file())
         with Image.open(ico) as icon_img:
@@ -1065,6 +1068,10 @@ class ImprovementTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("/static/favicon.svg", base_html)
+        self.assertIn("scan-beam", base_html)
+        self.assertNotIn("M2 5.5", base_html)
+        self.assertIn("scan-beam", desktop._SPLASH_HTML)
+        self.assertNotIn("M2 5.5", desktop._SPLASH_HTML)
 
     def test_fast_orientation_sampling_and_outlier_detection(self):
         with tempfile.TemporaryDirectory() as tmp:

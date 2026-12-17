@@ -63,7 +63,7 @@ licenses and notices.
 | Component | License | Source |
 | --- | --- | --- |
 | Python | PSF License | <https://www.python.org/> |
-| `fuji-tether` (bundled Camera-tab engine wheel, 0.3.3) | CC-BY-NC-SA-4.0 (same author); pinned Apache-2.0 live-vision models bundled in apps | See bundled wheel `licenses/` (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md) |
+| `fuji-tether` (bundled Camera-tab engine wheel, 0.3.4) | CC-BY-NC-SA-4.0 (same author); pinned Apache-2.0 live-vision models bundled in apps | See bundled wheel `licenses/` (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md) |
 | OpenCV (`opencv-python-headless`) | Apache-2.0 | <https://opencv.org/> |
 | OCRmyPDF | MPL-2.0 | <https://github.com/ocrmypdf/OCRmyPDF> |
 | ONNX Runtime (`onnxruntime-directml` / `onnxruntime`) | MIT | <https://github.com/microsoft/onnxruntime> |

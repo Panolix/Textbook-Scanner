@@ -46,14 +46,22 @@ def bundle_inputs(root: Path):
             raise RuntimeError(
                 f"Refusing to bundle a damaged/unpinned model: {model['name']}"
             )
-        dest = "models" if model["folder"] == "fuji_tether" else "data/" + model["folder"]
+        dest = (
+            "models" if model["folder"] == "fuji_tether" else "data/" + model["folder"]
+        )
         datas.append((str(path), dest))
     for name in ("configs", "tessconfigs", "pdf.ttf"):
         path = root / "data/tessdata" / name
-        if path.exists():
-            datas.append(
-                (str(path), "data/tessdata" + ("/" + name if path.is_dir() else ""))
-            )
+        if not path.exists():
+            # Release CI checkouts only download the traineddata files into
+            # data/tessdata; the shared Tesseract configs/pdf.ttf are tracked
+            # under packaging/tessdata so every frozen build has them.
+            path = root / "packaging/tessdata" / name
+        if not path.exists():
+            raise RuntimeError(f"Missing pinned Tesseract asset: {name}")
+        datas.append(
+            (str(path), "data/tessdata" + ("/" + name if path.is_dir() else ""))
+        )
     metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     release = {
         "version": metadata["project"]["version"],

@@ -133,6 +133,103 @@ class CaptureUITests(unittest.TestCase):
                     self.assertNotIn('|usb"', html)
                     self.assertNotIn('|wifi_local"', html)
                     self.assertNotIn('|wifi_ip"', html)
+                    self.assertNotIn('<option value="raw">', html)
+                    self.assertIn('<option value="both">', html)
+
+    def test_capture_page_count_uses_decodable_stems_not_raw_sidecars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cam = Path(tmp)
+            (cam / "page_0001.JPG").write_bytes(b"jpg")
+            (cam / "page_0001.RAF").write_bytes(b"raf")
+            (cam / "DSCF0002.jpg").write_bytes(b"jpg")
+            (cam / "notes.txt").write_text("ignore", encoding="utf-8")
+            self.assertEqual(camera_routes._count_pages(str(cam)), 2)
+            raw_only = cam / "raw_only"
+            raw_only.mkdir()
+            (raw_only / "DSCF0003.RAF").write_bytes(b"raf")
+            self.assertEqual(camera_routes._count_pages(str(raw_only)), 0)
+
+    def test_bundled_tesseract_configs_are_tracked_for_release_builds(self):
+        root = Path(__file__).resolve().parents[1]
+        for rel in (
+            "packaging/tessdata/configs/hocr",
+            "packaging/tessdata/tessconfigs/batch",
+            "packaging/tessdata/pdf.ttf",
+        ):
+            self.assertTrue((root / rel).is_file(), rel)
+        source = (root / "scripts/bundle_inputs.py").read_text(encoding="utf-8")
+        self.assertIn('root / "packaging/tessdata" / name', source)
+        self.assertIn("Missing pinned Tesseract asset", source)
+
+    def test_capture_config_persists_split_mode_and_snap_marks_needs_import(self):
+        from textbook_scanner import db
+
+        calls = []
+
+        class FakeManager:
+            def status(self):
+                return {"active": False, "streaming": False}
+
+            def configure_analysis(self, **kwargs):
+                calls.append(("analysis", dict(kwargs)))
+
+            def set_capture_format(self, fmt):
+                calls.append(("format", fmt))
+                return fmt
+
+            def start_streaming(self, **kwargs):
+                calls.append(("start", dict(kwargs)))
+                return {"streaming": True}
+
+            def capture_to(self, path):
+                calls.append(("capture", path))
+                return {"files": ["page_0001.JPG"], "elapsed": 1.0}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cam = root / "cam"
+            cam.mkdir()
+            (cam / "page_0001.JPG").write_bytes(b"\xff\xd8\xff\xd9")
+            (cam / "page_0001.RAF").write_bytes(b"raw")
+            with (
+                _isolate_settings(root),
+                patch.object(
+                    camera_routes, "_get_manager", return_value=(FakeManager(), RuntimeError)
+                ),
+            ):
+                db.init_db()
+                pid = db.create_project("Capture book", "", str(cam), page_size="auto")
+                db.update_project(pid, split_spreads=1)
+                with TestClient(app) as client:
+                    res = client.post(
+                        "/api/capture/config",
+                        json={
+                            "project_id": pid,
+                            "capture_format": "jpg",
+                            "split_spreads": False,
+                        },
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    self.assertEqual(db.get_project(pid)["split_spreads"], 0)
+                    analysis_calls = [c[1] for c in calls if c[0] == "analysis"]
+                    self.assertFalse(analysis_calls[-1]["split_spreads"])
+                    # Omitting split_spreads on Start uses the project's saved mode.
+                    calls.clear()
+                    res = client.post(
+                        "/api/capture/start",
+                        json={"project_id": pid, "source": "usb_only"},
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    analysis_calls = [c[1] for c in calls if c[0] == "analysis"]
+                    start_calls = [c[1] for c in calls if c[0] == "start"]
+                    self.assertFalse(analysis_calls[-1]["split_spreads"])
+                    self.assertFalse(start_calls[-1]["split_spreads"])
+                    # A successful capture marks the book for re-import.
+                    db.update_project(pid, status="done")
+                    res = client.post("/api/capture/snap", json={"project_id": pid})
+                    self.assertEqual(res.status_code, 200)
+                    self.assertEqual(res.json()["folder_pages"], 1)
+                    self.assertEqual(db.get_project(pid)["status"], "needs_import")
 
     def test_bundled_fuji_tether_wheel_includes_windows_raw_usb(self):
         import zipfile
@@ -148,7 +245,27 @@ class CaptureUITests(unittest.TestCase):
         import fuji_tether
 
         version = tuple(int(part) for part in fuji_tether.__version__.split(".")[:3])
-        self.assertGreaterEqual(version, (0, 3, 3))
+        self.assertGreaterEqual(version, (0, 3, 4))
+
+    def test_frozen_bundled_fuji_tether_models_resolve_from_meipass(self):
+        from textbook_scanner import settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meipass = root / "_MEI"
+            (meipass / "models").mkdir(parents=True)
+            self.assertEqual(
+                settings._bundled_fuji_tether_dir(meipass, root / "data"),
+                meipass / "models",
+            )
+            self.assertEqual(
+                settings._bundled_fuji_tether_dir(root / "no_mei", root / "data"),
+                root / "data" / "fuji_tether",
+            )
+            self.assertEqual(
+                settings._bundled_fuji_tether_dir(None, root / "data"),
+                root / "data" / "fuji_tether",
+            )
 
     def test_capture_tab_pins_and_bundles_fuji_tether_models(self):
         import os
@@ -315,6 +432,13 @@ class CaptureUITests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(res.status_code, 200)
+                    self.assertTrue(mgr._split_spreads)
+                    # Partial config updates must not reset the active split mode.
+                    partial = client.post(
+                        "/api/capture/config", json={"capture_format": "jpg"}
+                    )
+                    self.assertEqual(partial.status_code, 200)
+                    self.assertTrue(mgr._split_spreads)
                     cfg = client.post(
                         "/api/capture/config",
                         json={
@@ -324,6 +448,7 @@ class CaptureUITests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(cfg.status_code, 200)
+                    self.assertFalse(mgr._split_spreads)
 
 
 if __name__ == "__main__":

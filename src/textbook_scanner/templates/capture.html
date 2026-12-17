@@ -133,7 +133,6 @@
           <span class="field-label">Capture Format</span>
           <select id="cap-format">
             <option value="jpg">JPG Fine</option>
-            <option value="raw">RAW (.RAF)</option>
             <option value="both">RAW + JPG Fine</option>
           </select>
         </label>
@@ -143,7 +142,7 @@
         <input id="cap-wifi-ip" type="text" placeholder="Auto-discover if blank" spellcheck="false" autocomplete="off">
       </label>
       <div class="capture-toggles" role="group" aria-label="Capture options">
-        <label class="capture-toggle" title="Find two-page spread + gutter; off = single page">
+        <label class="capture-toggle" title="Auto-split two-page spreads into left/right pages; centered single pages or covers stay single. Off = treat every photo as one single page.">
           <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %}>
           <span>Spread mode</span>
         </label>

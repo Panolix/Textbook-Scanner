@@ -27,6 +27,8 @@ UVDoc ONNX export: https://huggingface.co/fredcallagan/uvdoc-grid-onnx
 PP-DocLayoutV4 (Apache-2.0): https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx
 Tesseract language data (Apache-2.0): https://github.com/tesseract-ocr/tessdata_best
 English fast language data: https://github.com/tesseract-ocr/tessdata_fast
+fuji-tether Camera-tab engine (CC BY-NC-SA 4.0, same author): bundled wheel `packaging/tether/fuji_tether-0.3.4-py3-none-any.whl`
+cv2-enumerate-cameras (MIT): https://github.com/opencv/cv2-enumerate-cameras
 
 The installer includes Microsoft's signed WebView2 Evergreen bootstrapper.
 The Runtime is distributed and serviced by Microsoft under its own terms:
