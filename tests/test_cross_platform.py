@@ -123,17 +123,23 @@ class CoreMLProviderTests(unittest.TestCase):
             patch.object(gpu, "available_onnx_providers", return_value=available),
             patch.object(gpu, "_cuda_runtime_usable", return_value=False),
             patch.object(gpu, "apple_gpu_name", return_value="Apple M3 Pro"),
+            patch.object(gpu, "_MODEL_CPU_FALLBACK", {}),
             patch("onnxruntime.InferenceSession", side_effect=fake_session),
         ):
             session = gpu.create_inference_session("model.onnx")
             self.assertEqual(session["providers"], ["CPUExecutionProvider"])
             self.assertEqual(calls[0][0][0], "CoreMLExecutionProvider")
             self.assertEqual(calls[1], ["CPUExecutionProvider"])
-            self.assertEqual(gpu.onnx_providers(), ["CPUExecutionProvider"])
+            # Per-model fallback keeps GPU acceleration for other models.
+            self.assertEqual(
+                gpu.onnx_providers(),
+                ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+            )
             summary = gpu.acceleration_summary()
-            self.assertFalse(summary["gpu_active"])
-            self.assertIn("CPU fallback", str(summary["detail"]))
+            self.assertTrue(summary["gpu_active"])
+            self.assertIn("CPU fallback for", str(summary["detail"]))
             self.assertIn("CoreMLExecutionProvider", str(summary["detail"]))
+            self.assertIn("model.onnx", summary["cpu_fallbacks"])
 
     def test_rapidocr_coreml_parameters_and_summary(self):
         available = ("CoreMLExecutionProvider", "CPUExecutionProvider")

@@ -52,6 +52,16 @@ def natural_key(path: Path) -> list[object]:
     ]
 
 
+def _jpeg_has_non_upright_exif(path: Path) -> bool:
+    """True when a JPEG carries an EXIF orientation tag that needs transposing."""
+    try:
+        with Image.open(path) as img:
+            orientation = img.getexif().get(0x0112, 1)
+        return int(orientation) not in (0, 1)
+    except Exception:  # noqa: BLE001 - conservatively avoid raw copy
+        return True
+
+
 def load_rgb(path: Path) -> Image.Image:
     with Image.open(path) as img:
         if img.width * img.height > 80_000_000:
@@ -248,7 +258,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         )
     except BaseException:
         # This directory was created by this invocation and is not the active book.
-        shutil.rmtree(generation)
+        shutil.rmtree(generation, ignore_errors=True)
         raise
     if save_manifest_safe(project_id, ctx.log):
         try:
@@ -595,7 +605,12 @@ def _generate_one_image(
             )
         filename = f"{file_stem}_0.jpg"
         destination = source_out / filename
-        if path.suffix.lower() in (".jpg", ".jpeg") and quad is None and rotation == 0:
+        if (
+            path.suffix.lower() in (".jpg", ".jpeg")
+            and quad is None
+            and rotation == 0
+            and not _jpeg_has_non_upright_exif(path)
+        ):
             shutil.copy2(path, destination)
             thumb_img = img
         else:

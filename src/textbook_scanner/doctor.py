@@ -5,20 +5,46 @@ from __future__ import annotations
 import importlib
 import sys
 import tempfile
-from functools import lru_cache
+import time
 
 from . import gpu, settings
 from .models import status as model_status
 
+_CACHE_TTL_S = 60.0
+_tesseract_cache: dict[str, object] = {"at": -1.0, "value": None}
+_ocrmypdf_cache: dict[str, object] = {"at": -1.0, "value": None}
 
-@lru_cache(maxsize=1)
+
 def _tesseract_version() -> str | None:
-    return settings.tesseract_version()
+    now = time.monotonic()
+    if now - float(_tesseract_cache["at"]) < _CACHE_TTL_S:
+        return _tesseract_cache["value"]  # type: ignore[return-value]
+    value = settings.tesseract_version()
+    _tesseract_cache.update(at=now, value=value)
+    return value
 
 
-@lru_cache(maxsize=1)
+def _tesseract_cache_clear() -> None:
+    _tesseract_cache.update(at=-1.0, value=None)
+
+
+_tesseract_version.cache_clear = _tesseract_cache_clear  # type: ignore[attr-defined]
+
+
 def _ocrmypdf_version() -> str | None:
-    return settings.ocrmypdf_version()
+    now = time.monotonic()
+    if now - float(_ocrmypdf_cache["at"]) < _CACHE_TTL_S:
+        return _ocrmypdf_cache["value"]  # type: ignore[return-value]
+    value = settings.ocrmypdf_version()
+    _ocrmypdf_cache.update(at=now, value=value)
+    return value
+
+
+def _ocrmypdf_cache_clear() -> None:
+    _ocrmypdf_cache.update(at=-1.0, value=None)
+
+
+_ocrmypdf_version.cache_clear = _ocrmypdf_cache_clear  # type: ignore[attr-defined]
 
 
 def doctor_status() -> list[dict[str, object]]:

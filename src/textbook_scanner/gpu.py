@@ -15,7 +15,11 @@ from pathlib import Path
 # CoreML sessions are serialized through the same lock so UVDoc, layout and RapidOCR never
 # compete for unified memory, GPU or the Neural Engine at the same time.
 _EXECUTION_LOCK = threading.RLock()
+# Legacy first-fallback note (diagnostics only; no longer disables other models).
 _RUNTIME_CPU_FALLBACK: str | None = None
+# Per-model CPU fallback notes keyed by model path: one incompatible model must
+# not force every other model (RapidOCR, UVDoc, layout) onto the CPU.
+_MODEL_CPU_FALLBACK: dict[str, str] = {}
 _COREML_COMPUTE_UNITS = {
     "ALL": "ALL",
     "CPUANDGPU": "CPUAndGPU",
@@ -145,7 +149,7 @@ def coreml_provider_options() -> dict[str, str]:
 
 def onnx_providers() -> list[str]:
     """Return prioritized ONNX Runtime execution providers for inference."""
-    if force_cpu_requested() or _RUNTIME_CPU_FALLBACK is not None:
+    if force_cpu_requested():
         return ["CPUExecutionProvider"]
     available = available_onnx_providers()
     providers: list[str] = []
@@ -176,14 +180,23 @@ def is_gpu_onnx_active() -> bool:
 
 
 def create_inference_session(model_path, sess_options=None):
-    """Create an ONNX InferenceSession with automatic CPU fallback if GPU EP fails."""
+    """Create an ONNX InferenceSession with per-model CPU fallback if GPU EP fails."""
     global _RUNTIME_CPU_FALLBACK
     import onnxruntime as ort
 
+    key = str(model_path)
+    with _EXECUTION_LOCK:
+        known_fallback = _MODEL_CPU_FALLBACK.get(key)
+    if known_fallback is not None:
+        return ort.InferenceSession(
+            key,
+            sess_options=sess_options,
+            providers=["CPUExecutionProvider"],
+        )
     providers = onnx_providers()
     try:
         return ort.InferenceSession(
-            str(model_path),
+            key,
             sess_options=sess_options,
             providers=onnx_provider_args(),
         )
@@ -191,15 +204,18 @@ def create_inference_session(model_path, sess_options=None):
         if providers == ["CPUExecutionProvider"]:
             raise
         session = ort.InferenceSession(
-            str(model_path),
+            key,
             sess_options=sess_options,
             providers=["CPUExecutionProvider"],
         )
+        note = (
+            f"CPU ({providers[0]} failed at init: {type(exc).__name__}; "
+            "using CPU fallback)"
+        )
         with _EXECUTION_LOCK:
-            _RUNTIME_CPU_FALLBACK = (
-                f"CPU ({providers[0]} failed at init: {type(exc).__name__}; "
-                "using CPU fallback)"
-            )
+            _MODEL_CPU_FALLBACK[key] = note
+            if _RUNTIME_CPU_FALLBACK is None:
+                _RUNTIME_CPU_FALLBACK = note
         return session
 
 
@@ -297,8 +313,6 @@ def acceleration_summary() -> dict[str, object]:
             f"CoreML / Metal / ANE ({apple_name or 'Apple Silicon'}, "
             f"{coreml_compute_units()})"
         )
-    elif _RUNTIME_CPU_FALLBACK is not None:
-        detail = _RUNTIME_CPU_FALLBACK
     elif apple_name and "CoreMLExecutionProvider" not in available_onnx_providers():
         detail = f"CPU (Apple GPU detected: {apple_name}; CoreML unavailable)"
     elif gpu_name:
@@ -307,6 +321,12 @@ def acceleration_summary() -> dict[str, object]:
         )
     else:
         detail = "CPU"
+    with _EXECUTION_LOCK:
+        fallbacks = dict(_MODEL_CPU_FALLBACK)
+    if fallbacks:
+        names = ", ".join(Path(path).name or path for path in sorted(fallbacks))
+        reasons = "; ".join(sorted(set(fallbacks.values())))
+        detail = f"{detail}; CPU fallback for: {names} ({reasons})"
     return {
         "active_provider": active,
         "providers": providers,
@@ -314,4 +334,5 @@ def acceleration_summary() -> dict[str, object]:
         "nvidia_gpu": gpu_name,
         "apple_gpu": apple_name,
         "detail": detail,
+        "cpu_fallbacks": fallbacks,
     }

@@ -168,7 +168,16 @@ def ensure_dirs() -> None:
         FUJI_TETHER_DIR,
         LOG_DIR,
     ):
-        path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # Read-only bundled model folders inside _MEIPASS must not abort
+            # startup; missing models are reported by doctor/OCR fallback.
+            if _MEIPASS is not None and (
+                path == _MEIPASS or _MEIPASS in path.parents
+            ):
+                continue
+            raise
 
 
 def find_tesseract() -> Path | None:
@@ -232,7 +241,8 @@ def tesseract_version() -> str | None:
             check=False,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
-        return (out.stdout or out.stderr).splitlines()[0].strip() or None
+        lines = (out.stdout or out.stderr).splitlines()
+        return lines[0].strip() or None if lines else None
     except Exception:
         return None
 
@@ -252,7 +262,11 @@ def _tesseract_languages_cached(
             check=False,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
-        text = (out.stdout or "") + (out.stderr or "")
+        if out.returncode != 0:
+            return ()
+        text = out.stdout or ""
+        if not text.strip():
+            text = out.stderr or ""
         return tuple(
             line.strip()
             for line in text.splitlines()

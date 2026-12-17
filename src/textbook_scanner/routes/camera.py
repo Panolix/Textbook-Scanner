@@ -20,13 +20,21 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 from .. import db, settings
+from ..jobs import ProjectBusy, manager
 from .shared import templates
 
 router = APIRouter()
 
-_CAPTURE_IMAGE_RE = re.compile(r"^page_(\d{4,})\.(?:jpe?g|raf)$", re.IGNORECASE)
 _manager_lock = threading.Lock()
 _manager: Any = None
+
+
+def _update_project_guarded(project_id: int, **updates: Any) -> None:
+    try:
+        with manager.edit(project_id):
+            db.update_project(project_id, **updates)
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _import_tether():
@@ -276,7 +284,9 @@ async def capture_start(request: Request):
             split_spreads = bool(proj["split_spreads"])
         else:
             split_spreads = bool(split_value)
-            db.update_project(int(proj["id"]), split_spreads=1 if split_spreads else 0)
+            _update_project_guarded(
+                int(proj["id"]), split_spreads=1 if split_spreads else 0
+            )
     else:
         split_spreads = True if split_value is None else bool(split_value)
 
@@ -337,7 +347,9 @@ async def capture_config(request: Request):
     split_raw = body.get("split_spreads")
     split_spreads = None if split_raw is None else bool(split_raw)
     if proj is not None and split_spreads is not None:
-        db.update_project(int(proj["id"]), split_spreads=1 if split_spreads else 0)
+        _update_project_guarded(
+            int(proj["id"]), split_spreads=1 if split_spreads else 0
+        )
 
     def _apply() -> dict:
         if "capture_format" in body:
@@ -378,12 +390,17 @@ async def capture_snap(request: Request):
     src = _source_check(proj)
     if not src["ok"]:
         raise HTTPException(status_code=400, detail=src["error"])
+    if db.has_active_job(int(proj["id"])):
+        raise HTTPException(
+            status_code=409,
+            detail="Wait for the current job before changing this book",
+        )
     try:
         result = await run_in_threadpool(mgr.capture_to, src["path"])
     except CameraError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Subsequent "Import & Process" must pick up newly captured photos.
-    db.update_project(int(proj["id"]), status="needs_import")
+    _update_project_guarded(int(proj["id"]), status="needs_import")
     result["folder_pages"] = _count_pages(src["path"])
     return JSONResponse(result)
 

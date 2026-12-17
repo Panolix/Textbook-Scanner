@@ -42,6 +42,9 @@ async def lifespan(app: FastAPI):
         finally:
             camera_routes.shutdown_camera()
             manager.cancel_all()
+            # Keep AppLock held until worker threads observe cancellation and
+            # exit so another instance cannot start mid-write.
+            manager.wait_idle(timeout=5.0)
 
 
 app = FastAPI(title="Textbook Scanner", lifespan=lifespan)

@@ -47,9 +47,14 @@ class JobContext:
         db.update_job(self.job_id, message=line)
 
     def progress(self, percent: int, message: str | None = None) -> None:
-        db.update_job(self.job_id, progress=percent)
-        if message:
-            self.log(message)
+        line = str(message).rstrip() if message else ""
+        if line:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.log_path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+            db.update_job(self.job_id, progress=percent, message=line)
+        else:
+            db.update_job(self.job_id, progress=percent)
 
     def set_message(self, message: str) -> None:
         db.update_job(self.job_id, message=message)
@@ -123,10 +128,15 @@ class JobManager:
         with self._lock:
             with db.connect() as conn:
                 active = conn.execute(
-                    "SELECT id, kind FROM jobs WHERE project_id = ? AND status IN ('queued', 'running')",
+                    "SELECT id, kind, cancel_requested FROM jobs "
+                    "WHERE project_id = ? AND status IN ('queued', 'running')",
                     (project_id,),
                 ).fetchone()
             if active:
+                if active["cancel_requested"]:
+                    raise ProjectBusy(
+                        "This book's previous job is still cancelling; try again once it stops"
+                    )
                 if active["kind"] == kind:
                     return active["id"]
                 raise ProjectBusy("This book already has an active job")
@@ -153,15 +163,21 @@ class JobManager:
         ctx = JobContext(job_id, log_path, project)
 
         def run() -> None:
-            db.update_job(
-                job_id,
-                status="running",
-                progress=1,
-                message="Starting…",
-                started_at=db.now(),
-            )
-            ctx.log(f"=== {kind} started ===")
+            def safe_log(message: str) -> None:
+                try:
+                    ctx.log(message)
+                except Exception:  # noqa: BLE001 - logging must not mask job state
+                    pass
+
             try:
+                db.update_job(
+                    job_id,
+                    status="running",
+                    progress=1,
+                    message="Starting…",
+                    started_at=db.now(),
+                )
+                ctx.log(f"=== {kind} started ===")
                 ctx.check_cancelled()
                 func(project_id, ctx)
                 ctx.log("=== done ===")
@@ -173,7 +189,7 @@ class JobManager:
                     finished_at=db.now(),
                 )
             except JobCancelled as exc:
-                ctx.log(str(exc))
+                safe_log(str(exc))
                 current = db.get_project(project_id)
                 if current is not None and current["status"] == "preprocessing":
                     db.update_project(project_id, status="needs_preprocess")
@@ -181,8 +197,8 @@ class JobManager:
                     job_id, status="cancelled", message=str(exc), finished_at=db.now()
                 )
             except Exception as exc:  # noqa: BLE001 - show the user the real error
-                ctx.log(f"ERROR: {exc}")
-                ctx.log(traceback.format_exc())
+                safe_log(f"ERROR: {exc}")
+                safe_log(traceback.format_exc())
                 current = db.get_project(project_id)
                 if current is not None and current["status"] == "preprocessing":
                     db.update_project(project_id, status="needs_preprocess")

@@ -9,6 +9,7 @@ server opens in the system default browser instead.
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 
 # macOS frozen helper entry: fuji-tether's SDK worker relaunches a copy of this
@@ -40,23 +41,27 @@ from textbook_scanner import db, settings
 from textbook_scanner.desktop_bridge import DesktopAPI
 from textbook_scanner.jobs import manager
 
-LOG_PATH = settings.DATA_DIR / "desktop.log"
 _LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_BACKUPS = 2
 _STREAM = None
 
 
+def _log_path() -> Path:
+    return settings.DATA_DIR / "desktop.log"
+
+
 def _rotate_log_if_oversized() -> None:
     """Rotate oversized desktop.log before pythonw opens it as stdout/stderr."""
+    log_path = _log_path()
     try:
-        if LOG_PATH.is_file() and LOG_PATH.stat().st_size >= _LOG_MAX_BYTES:
-            oldest = LOG_PATH.with_name(f"{LOG_PATH.name}.{_LOG_BACKUPS}")
+        if log_path.is_file() and log_path.stat().st_size >= _LOG_MAX_BYTES:
+            oldest = log_path.with_name(f"{log_path.name}.{_LOG_BACKUPS}")
             oldest.unlink(missing_ok=True)
             for idx in range(_LOG_BACKUPS - 1, 0, -1):
-                src = LOG_PATH.with_name(f"{LOG_PATH.name}.{idx}")
+                src = log_path.with_name(f"{log_path.name}.{idx}")
                 if src.is_file():
-                    src.replace(LOG_PATH.with_name(f"{LOG_PATH.name}.{idx + 1}"))
-            LOG_PATH.replace(LOG_PATH.with_name(f"{LOG_PATH.name}.1"))
+                    src.replace(log_path.with_name(f"{log_path.name}.{idx + 1}"))
+            log_path.replace(log_path.with_name(f"{log_path.name}.1"))
     except OSError:
         pass
 
@@ -81,7 +86,7 @@ def _ensure_streams() -> None:
 def _configure_logging() -> None:
     settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(
-        LOG_PATH,
+        _log_path(),
         maxBytes=_LOG_MAX_BYTES,
         backupCount=_LOG_BACKUPS,
         encoding="utf-8",
@@ -100,7 +105,7 @@ def _log(message: str) -> None:
         return
     settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
     _rotate_log_if_oversized()
-    with LOG_PATH.open("a", encoding="utf-8") as fh:
+    with _log_path().open("a", encoding="utf-8") as fh:
         fh.write(
             f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {message.rstrip()}\n"
         )
@@ -334,6 +339,19 @@ def _app_icon_path() -> str | None:
     return None
 
 
+def _autoclose_seconds() -> float | None:
+    raw = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if not (value >= 0.0) or value != value or value == float("inf"):
+        return None
+    return value
+
+
 def _serve_in_browser(
     url: str,
     server_done: threading.Event,
@@ -350,9 +368,9 @@ def _serve_in_browser(
         print(f"Textbook Scanner is running at {url} (Ctrl+C to stop)", flush=True)
     except Exception:  # noqa: BLE001
         pass
-    autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
-    if autoclose:
-        deadline = time.time() + float(autoclose)
+    autoclose = _autoclose_seconds()
+    if autoclose is not None:
+        deadline = time.time() + autoclose
         while time.time() < deadline and not server_done.is_set():
             time.sleep(0.2)
         return
@@ -364,12 +382,32 @@ def _serve_in_browser(
 
 
 def main() -> None:
+    requested_port: int | None = None
     try:
         _ensure_streams()
         settings.ensure_dirs()
         _configure_logging()
-        port = _configured_port()
+        if os.environ.get("TEXTBOOK_SCANNER_PORT", "").strip():
+            requested_port = _configured_port()
     except (OSError, RuntimeError, ValueError) as exc:
+        _message_box(
+            f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
+        )
+        return
+    server_socket: socket.socket | None = None
+    try:
+        # Bind once up front so the port chosen/resolved here is the exact
+        # socket uvicorn serves on (no bind/close/re-bind race window).
+        server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server_socket.bind(("127.0.0.1", requested_port if requested_port is not None else 0))
+        port = int(server_socket.getsockname()[1])
+    except OSError as exc:
+        if server_socket is not None:
+            try:
+                server_socket.close()
+            except OSError:
+                pass
         _message_box(
             f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
         )
@@ -394,11 +432,16 @@ def main() -> None:
 
     def serve() -> None:
         try:
-            server.run()
+            server.run(sockets=[server_socket])
         except BaseException as exc:  # noqa: BLE001
             server_errors.append(exc)
             _log("server crashed:\n" + traceback.format_exc())
         finally:
+            if server_socket is not None:
+                try:
+                    server_socket.close()
+                except OSError:
+                    pass
             server_done.set()
 
     server_thread = threading.Thread(target=serve, name="textbook-server", daemon=True)
@@ -410,16 +453,21 @@ def main() -> None:
             server_thread.join(timeout)
 
     server_thread.start()
-    autoclose = os.environ.get("TEXTBOOK_SCANNER_AUTOCLOSE")
+    autoclose = _autoclose_seconds()
     use_browser = _browser_mode_requested()
     window = None
     loaded = threading.Event()
 
     def closing():
-        with db.connect() as connection:
-            active = connection.execute(
-                "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
-            ).fetchone()
+        active = None
+        try:
+            with db.connect() as connection:
+                active = connection.execute(
+                    "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+                ).fetchone()
+        except sqlite3.OperationalError:
+            # Closed during splash/startup before lifespan initialised the DB.
+            active = None
         if active:
             if not _confirm_close():
                 return False
@@ -437,7 +485,7 @@ def main() -> None:
             _log("desktop server wait failed:\n" + traceback.format_exc())
             _message_box(
                 "Textbook Scanner could not start its local service.\n\n"
-                f"{exc}\n\nDetails: {LOG_PATH}"
+                f"{exc}\n\nDetails: {_log_path()}"
             )
             stop_server()
             try:
@@ -445,8 +493,8 @@ def main() -> None:
             except Exception:
                 pass
             return
-        if autoclose:
-            time.sleep(float(autoclose))
+        if autoclose is not None:
+            time.sleep(autoclose)
             try:
                 window.destroy()
             except Exception:
@@ -474,24 +522,24 @@ def main() -> None:
             )
             api._window = window
             window.events.closing += closing
-            try:
-                webview.start(func=boot_ui, icon=_app_icon_path())
-            finally:
-                stop_server()
+            webview.start(func=boot_ui, icon=_app_icon_path())
+            stop_server()
             return
         except Exception as exc:  # noqa: BLE001
             if sys.platform == "win32" and not use_browser:
                 _log("desktop startup failed:\n" + traceback.format_exc())
                 _message_box(
                     "Textbook Scanner could not open its window.\n\n"
-                    f"{exc}\n\nDetails: {LOG_PATH}"
+                    f"{exc}\n\nDetails: {_log_path()}"
                 )
+                stop_server()
                 raise
             _log(
                 f"native window unavailable ({type(exc).__name__}: {exc}); "
                 "falling back to the default browser\n" + traceback.format_exc()
             )
             if loaded.is_set():
+                stop_server()
                 return
     else:
         _log("browser mode requested via TEXTBOOK_SCANNER_BROWSER")
@@ -502,7 +550,7 @@ def main() -> None:
         _log("browser fallback failed:\n" + traceback.format_exc())
         _message_box(
             "Textbook Scanner could not start its local service.\n\n"
-            f"{exc}\n\nDetails: {LOG_PATH}"
+            f"{exc}\n\nDetails: {_log_path()}"
         )
         raise
     finally:

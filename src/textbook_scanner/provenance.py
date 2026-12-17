@@ -96,8 +96,12 @@ def project_for_job(project_id: int, ctx):
         "status",
         "raw_hash",
         "output_hash",
+        "output_pdf",
+        "output_txt",
+        "output_md",
     ):
-        result[key] = current[key]
+        if key in current.keys():
+            result[key] = current[key]
     return result
 
 

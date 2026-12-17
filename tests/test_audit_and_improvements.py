@@ -1467,6 +1467,7 @@ class ImprovementTests(unittest.TestCase):
 
         with (
             patch.object(gpu, "_RUNTIME_CPU_FALLBACK", None),
+            patch.object(gpu, "_MODEL_CPU_FALLBACK", {}),
             patch("textbook_scanner.gpu.onnx_providers", wraps=gpu.onnx_providers),
             patch(
                 "textbook_scanner.gpu.available_onnx_providers",
@@ -1477,8 +1478,10 @@ class ImprovementTests(unittest.TestCase):
             gpu.available_onnx_providers.cache_clear()
             gpu.create_inference_session("dummy.onnx")
             summary = gpu.acceleration_summary()
-            self.assertFalse(summary["gpu_active"])
-            self.assertIn("CPU fallback", str(summary["detail"]))
+            # Fallback is scoped per model; other models keep GPU acceleration.
+            self.assertTrue(summary["gpu_active"])
+            self.assertIn("CPU fallback for", str(summary["detail"]))
+            self.assertIn("dummy.onnx", summary["cpu_fallbacks"])
         gpu.available_onnx_providers.cache_clear()
 
         # Bookmark header deduplication across 3+ distinct pages

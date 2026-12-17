@@ -448,7 +448,9 @@ def restore_project(stream) -> int:
                         tuple(row.values()),
                     )
         except BaseException:
-            shutil.rmtree(root)  # Only the new, unregistered restore generation.
+            shutil.rmtree(
+                root, ignore_errors=True
+            )  # Only the new, unregistered restore generation.
             raise
         save_manifest(pid)
         return pid

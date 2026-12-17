@@ -590,7 +590,9 @@ def _preprocess_one_page(
             and "page_warped" not in flags
         ):
             try:
-                image = dewarp_page(image)
+                image = dewarp_page(
+                    image, cancel_check=getattr(ctx, "check_cancelled", None)
+                )
                 flags.append("dewarped")
             except Exception as exc:  # noqa: BLE001
                 logs.append(f"Page {page_no}: UVDoc dewarp failed: {exc}")
@@ -620,7 +622,10 @@ def _preprocess_one_page(
                 if box is not None and (
                     box[2] >= image.shape[1] * 0.75 and box[3] >= image.shape[0] * 0.75
                 ):
+                    pre_crop_shape = image.shape
                     image = crop_box(image, box, margin_ratio=0.012)
+                    if tone_source.shape == pre_crop_shape:
+                        tone_source = crop_box(tone_source, box, margin_ratio=0.012)
                     flags.append("smart_crop")
                     logs.append(f"Page {page_no}: smart-cropped to page area")
                     boundary = find_page_boundary(image)
@@ -648,27 +653,58 @@ def _preprocess_one_page(
                 flags.append("low_edge_confidence")
                 logs.append(f"Page {page_no}: page edge not found; keeping full frame")
             else:
+                pre_warp_shape = image.shape
+                warped_tone = (
+                    warp_boundary_image(tone_source, boundary, None)
+                    if tone_source.shape == pre_warp_shape
+                    else None
+                )
                 image = warp_boundary_image(image, boundary, None)
+                if warped_tone is not None:
+                    tone_source = warped_tone
 
         if "page_rectified" in flags or "page_warped" in flags:
             # The four-point warp already squared the page, and Hough
             # deskew on an illustration-heavy page tends to over-rotate.
             logs.append(f"Page {page_no}: page already squared by the four-point warp")
         elif "split_spread" in flags and project["smart_crop"]:
+            pre_deskew_shape = image.shape
             image, angle = deskew(image)
             if abs(angle) >= 0.25:
                 flags.append(f"deskewed:{angle:.2f}")
+                if tone_source.shape == pre_deskew_shape:
+                    # Apply the same Hough angle so the pre-tone raster stays aligned.
+                    th, tw = tone_source.shape[:2]
+                    matrix = cv2.getRotationMatrix2D((tw / 2, th / 2), angle, 1.0)
+                    tone_source = cv2.warpAffine(
+                        tone_source,
+                        matrix,
+                        (tw, th),
+                        flags=cv2.INTER_CUBIC,
+                        borderMode=cv2.BORDER_CONSTANT,
+                        borderValue=(255, 255, 255),
+                    )
 
         # Crop percentages refer to the rectified page before manual rotation.
         if page["crop_override"]:
             x0, y0, x1, y1 = json.loads(page["crop_override"])
             h, w = image.shape[:2]
-            image = image[round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)]
+            pre_crop_shape = image.shape
+            crop_slices = (
+                slice(round(y0 * h), round(y1 * h)),
+                slice(round(x0 * w), round(x1 * w)),
+            )
+            image = image[crop_slices]
             if min(image.shape[:2]) < 10:
                 raise ValueError("Manual crop is too small")
+            if tone_source.shape == pre_crop_shape:
+                tone_source = tone_source[crop_slices]
             flags.append("manual_crop")
         if page["rotation_override"]:
+            pre_rot_shape = image.shape
             image = apply_rotation(image, page["rotation_override"])
+            if tone_source.shape == pre_rot_shape:
+                tone_source = apply_rotation(tone_source, page["rotation_override"])
             flags.append(f"manual_rotation:{page['rotation_override']}")
         side = page["side"] if "side" in page.keys() and page["side"] else "single"
         proj_keys = set(project.keys()) if hasattr(project, "keys") else set(project)

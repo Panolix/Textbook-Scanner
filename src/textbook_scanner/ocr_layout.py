@@ -509,7 +509,7 @@ def _recover_uncovered_text_blocks(
         if (tb[2] - tb[0]) < min_w or (tb[3] - tb[1]) < min_h:
             continue
         if any(
-            doclayout._bbox_overlap_metrics(tb, vb)[1] > 0.30
+            doclayout.bbox_overlap_metrics(tb, vb)[1] > 0.30
             for vb in visual_boxes
         ):
             continue
@@ -524,7 +524,7 @@ def _recover_uncovered_text_blocks(
     if not added:
         return blocks
     combined = list(blocks) + added
-    return doclayout._order_blocks_column_coherent(combined, fw, fh)
+    return doclayout.order_blocks_column_coherent(combined, fw, fh)
 
 
 def _detect_layout_plan(

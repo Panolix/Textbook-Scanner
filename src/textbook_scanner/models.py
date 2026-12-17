@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+import threading
 import uuid
 from functools import lru_cache
 from pathlib import Path
@@ -10,7 +11,8 @@ from pathlib import Path
 import requests
 from . import settings
 
-_verified = set()
+_verified: set[tuple[str, int, int, str]] = set()
+_verified_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
@@ -36,10 +38,13 @@ def verify(path: Path, expected: str) -> bool:
         return False
     info = path.stat()
     key = (str(path), info.st_size, info.st_mtime_ns, expected)
-    if key not in _verified:
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                return False
+    with _verified_lock:
+        if key in _verified:
+            return True
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            return False
+    with _verified_lock:
         _verified.add(key)
     return True
 
@@ -86,6 +91,7 @@ def ensure_file(folder: str, name: str, cancel_check=None) -> Path:
         )
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{name}-{uuid.uuid4().hex}.part")
+    digest = hashlib.sha256()
     try:
         with requests.get(entry["url"], stream=True, timeout=(15, 45)) as response:
             response.raise_for_status()
@@ -94,11 +100,19 @@ def ensure_file(folder: str, name: str, cancel_check=None) -> Path:
                     if cancel_check:
                         cancel_check()
                     stream.write(chunk)
-        if not verify(temporary, entry["sha256"]):
+                    digest.update(chunk)
+        if digest.hexdigest() != entry["sha256"]:
             raise RuntimeError(
                 f"Model checksum mismatch: {name}; previous file was kept"
             )
         temporary.replace(target)
+        info = target.stat()
+        key = (str(target), info.st_size, info.st_mtime_ns, entry["sha256"])
+        with _verified_lock:
+            _verified.add(key)
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
     return target

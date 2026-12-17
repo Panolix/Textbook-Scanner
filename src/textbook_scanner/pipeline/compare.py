@@ -28,6 +28,8 @@ from .prepare import ensure_import
 
 def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None:
     project = project_for_job(project_id, ctx)
+    if project is None:
+        raise RuntimeError("Project not found")
     old_status = project["status"]
     old_raw_hash = project["raw_hash"]
     ensure_import(project_id, ctx)

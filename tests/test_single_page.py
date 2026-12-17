@@ -243,7 +243,7 @@ class SinglePageTests(unittest.TestCase):
         self.assertIn("low_edge_confidence", second["flags"])
         self.assertNotIn("fixed_template", second["flags"])
 
-    def test_original_jpeg_passthrough_keeps_bytes_and_records_upright_dimensions(self):
+    def test_original_jpeg_passthrough_records_upright_dimensions_and_normalises_exif(self):
         (self.camera / "single.png").unlink()
         photo = self.camera / "single.jpg"
         exif = Image.Exif()
@@ -259,7 +259,11 @@ class SinglePageTests(unittest.TestCase):
         import_images(pid, QuietContext())
         page = db.list_pages(pid)[0]
         self.assertEqual((page["width"], page["height"]), (600, 800))
-        self.assertEqual(Path(page["source_path"]).read_bytes(), photo.read_bytes())
+        source_path = Path(page["source_path"])
+        with Image.open(source_path) as stored:
+            # Transposed pixels are written upright with no stale orientation tag.
+            self.assertEqual(stored.size, (600, 800))
+            self.assertEqual(stored.getexif().get(0x0112, 1), 1)
 
     def test_legacy_raw_single_page_is_reprocessed_without_reimport(self):
         pid = self.make_book()

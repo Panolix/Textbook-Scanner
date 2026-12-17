@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .. import gpu, settings
+from .. import gpu, models, settings
 
 LABELS: tuple[str, ...] = (
     "abstract",
@@ -83,6 +83,19 @@ def is_available() -> bool:
     return model_file().is_file()
 
 
+def _verify_model_file(path: Path) -> bool:
+    try:
+        entries = models.manifest().get("files", [])
+        expected = next(
+            str(entry["sha256"])
+            for entry in entries
+            if entry.get("folder") == "layout" and entry.get("name") == path.name
+        )
+        return models.verify(path, expected)
+    except (OSError, StopIteration, KeyError, TypeError):
+        return False
+
+
 def _session() -> ort.InferenceSession:
     global _SESSION, _SESSION_KEY
     path = model_file()
@@ -90,12 +103,30 @@ def _session() -> ort.InferenceSession:
     key = (str(path), providers)
     if _SESSION is not None and _SESSION_KEY == key:
         return _SESSION
+    if not _verify_model_file(path):
+        raise RuntimeError(
+            "PP-DocLayoutV4.onnx failed checksum verification; using geometric layout"
+        )
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.log_severity_level = 3
     _SESSION = gpu.create_inference_session(path, sess_options=opts)
     _SESSION_KEY = key
     return _SESSION
+
+
+def bbox_overlap_metrics(
+    a: tuple[int, int, int, int], b: tuple[int, int, int, int]
+) -> tuple[float, float]:
+    """Public wrapper for overlap metrics shared with ocr_layout."""
+    return _bbox_overlap_metrics(a, b)
+
+
+def order_blocks_column_coherent(
+    blocks: list["LayoutBlock"], width: float, height: float
+) -> list["LayoutBlock"]:
+    """Public wrapper for column-coherent reading order."""
+    return _order_blocks_column_coherent(blocks, width, height)
 
 
 def _bbox_overlap_metrics(

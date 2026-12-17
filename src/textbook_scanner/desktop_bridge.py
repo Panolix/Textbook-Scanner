@@ -96,13 +96,18 @@ class DesktopAPI:
             # Append rather than replace: "Physics.Vol2" must become
             # "Physics.Vol2.pdf", not "Physics.pdf".
             dest = dest.with_name(dest.name + ".pdf")
-        dest.parent.mkdir(parents=True, exist_ok=True)
         temp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, temp)
             temp.replace(dest)
+        except OSError:
+            return None
         finally:
-            temp.unlink(missing_ok=True)
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
         return str(dest)
 
     def open_folder(self, directory: str = "") -> bool:
@@ -122,17 +127,26 @@ class DesktopAPI:
             target == root or target.is_relative_to(root) for root in allowed_roots
         ):
             return False
-        if sys.platform == "win32":
-            os.startfile(str(target))
-        else:
-            command = ["open", str(target)] if sys.platform == "darwin" else ["xdg-open", str(target)]
-            child = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            # Reap the short-lived launcher so it does not stay a zombie until exit.
-            threading.Thread(target=child.wait, name="open-folder-wait", daemon=True).start()
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(target))
+            else:
+                command = (
+                    ["open", str(target)]
+                    if sys.platform == "darwin"
+                    else ["xdg-open", str(target)]
+                )
+                child = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                # Reap the short-lived launcher so it does not stay a zombie until exit.
+                threading.Thread(
+                    target=child.wait, name="open-folder-wait", daemon=True
+                ).start()
+        except OSError:
+            return False
         return True

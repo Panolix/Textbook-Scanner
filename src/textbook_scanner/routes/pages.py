@@ -152,7 +152,7 @@ def page_metadata(project_id: int, page_no: int):
         "page_no": page_no,
         "name": page["source_name"],
         "status": page["status"],
-        "flags": page["flags"].split(","),
+        "flags": [flag for flag in (page["flags"] or "").split(",") if flag],
         "excluded": bool(page["excluded"]),
         "approved": bool(page["approved"]),
         "rotation": page["rotation_override"],

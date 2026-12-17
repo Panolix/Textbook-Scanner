@@ -515,8 +515,8 @@ wheels = [
 
 [[package]]
 name = "fuji-tether"
-version = "0.3.4"
-source = { path = "packaging/tether/fuji_tether-0.3.4-py3-none-any.whl" }
+version = "0.3.5"
+source = { path = "packaging/tether/fuji_tether-0.3.5-py3-none-any.whl" }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
     { name = "numpy" },
@@ -524,7 +524,7 @@ dependencies = [
     { name = "pillow" },
 ]
 wheels = [
-    { filename = "fuji_tether-0.3.4-py3-none-any.whl", hash = "sha256:a070c797f075e5a248120bf762d39b3cfbb13f0217ee570a9c86045bba4dcb75" },
+    { filename = "fuji_tether-0.3.5-py3-none-any.whl", hash = "sha256:92858fb83dff61a70141d732ca3feb924396cc59468c16ffc070cbd24be28ff6" },
 ]
 
 [package.metadata]
@@ -2297,7 +2297,7 @@ wheels = [
 
 [[package]]
 name = "textbook-scanner"
-version = "1.4.9"
+version = "1.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
@@ -2323,10 +2323,6 @@ dependencies = [
 linux-native = [
     { name = "pywebview", extra = ["pyside6"], marker = "sys_platform == 'linux'" },
 ]
-tether = [
-    { name = "cv2-enumerate-cameras" },
-    { name = "fuji-tether" },
-]
 
 [package.dev-dependencies]
 dev = [
@@ -2337,10 +2333,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cv2-enumerate-cameras", specifier = ">=1.4.0" },
-    { name = "cv2-enumerate-cameras", marker = "extra == 'tether'", specifier = ">=1.4.0" },
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.3.4-py3-none-any.whl" },
-    { name = "fuji-tether", marker = "extra == 'tether'", path = "packaging/tether/fuji_tether-0.3.4-py3-none-any.whl" },
+    { name = "fuji-tether", path = "packaging/tether/fuji_tether-0.3.5-py3-none-any.whl" },
     { name = "img2pdf", specifier = ">=0.6.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "numpy", specifier = ">=2.5.5" },
@@ -2357,7 +2351,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.34.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
-provides-extras = ["linux-native", "tether"]
+provides-extras = ["linux-native"]
 
 [package.metadata.requires-dev]
 dev = [

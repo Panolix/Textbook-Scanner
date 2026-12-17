@@ -90,7 +90,6 @@ class _Connection(sqlite3.Connection):
 
 
 def connect() -> sqlite3.Connection:
-    settings.ensure_dirs()
     conn = sqlite3.connect(settings.DB_PATH, timeout=30, factory=_Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -235,6 +234,7 @@ MIGRATIONS = {
 
 
 def init_db() -> None:
+    settings.ensure_dirs()
     with connect() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
@@ -285,10 +285,12 @@ def export_filename_for(project, extension: str = ".pdf") -> tuple[str, bool]:
     ext = extension if extension.startswith(".") else f".{extension}"
     stem = base_name[: -len(ext)] if ext and base_name.endswith(ext) else base_name
     pid = project["id"]
+    with connect() as conn:
+        rows = conn.execute("SELECT id, title FROM projects").fetchall()
     collides = any(
         other["id"] != pid
         and safe_filename(other["title"], extension).lower() == base_name.lower()
-        for other in list_projects()
+        for other in rows
     )
     if not collides:
         return base_name, False
@@ -601,8 +603,9 @@ def fail_running_jobs() -> None:
             )
         ]
         conn.execute(
-            "UPDATE jobs SET status = 'error', message = 'Interrupted by app restart' "
-            "WHERE status IN ('queued', 'running')"
+            "UPDATE jobs SET status = 'error', message = 'Interrupted by app restart', "
+            "finished_at = ? WHERE status IN ('queued', 'running')",
+            (now(),),
         )
         for project_id in interrupted:
             conn.execute(

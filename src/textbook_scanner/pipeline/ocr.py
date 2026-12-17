@@ -20,7 +20,7 @@ from pypdf.constants import PageLabelStyle
 
 from .. import db, ocr_layout, settings  # noqa: F401 - Register layout plugin for direct OCR calls.
 from ..jobs import JobContext, StageContext
-from ..models import ensure_file
+from ..models import bundled_rapidocr_rec_type, ensure_file
 from ..provenance import (
     checkpoint,
     dewarp_paths,
@@ -146,7 +146,17 @@ def ocr_document(
     structured_dir.mkdir(parents=True, exist_ok=True)
     env["TEXTBOOK_SCANNER_STRUCTURED_DIR"] = str(structured_dir)
     if engine == "rapidocr":
-        for name in ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_medium.onnx"):
+        names = ["PP-OCRv6_det_small.onnx"]
+        # A frozen bundle may intentionally ship only the small rec tier
+        # (models.bundled_rapidocr_rec_type prefers medium when present).
+        small_bundled = (
+            getattr(sys, "frozen", False)
+            and bundled_rapidocr_rec_type(settings.RAPIDOCR_DIR) == "small"
+            and not (settings.RAPIDOCR_DIR / "PP-OCRv6_rec_medium.onnx").is_file()
+        )
+        if not small_bundled:
+            names.append("PP-OCRv6_rec_medium.onnx")
+        for name in names:
             ensure_file("rapidocr", name, getattr(ctx, "check_cancelled", None))
     if not (settings.LAYOUT_DIR / "PP-DocLayoutV4.onnx").is_file():
         try:
@@ -571,25 +581,60 @@ def _export_finished_pdf(
         if export_md and source_md.is_file():
             md_name, _ = db.export_filename_for(project, ".md")
             md_preferred = target_dir / md_name
-            md_dest = md_preferred
-            if md_dest.exists():
-                if _same_file_content(source_md, md_dest):
-                    ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
-                else:
-                    md_dest, already = _numbered_export_path(
-                        target_dir, md_name, source_md
-                    )
-                    if already:
+            pdf_version_match = (
+                re.search(r" \((\d+)\)$", dest.stem) if dest != preferred else None
+            )
+            pdf_version = (
+                int(pdf_version_match.group(1)) if pdf_version_match else None
+            )
+            if pdf_version is not None:
+                md_path = Path(md_name)
+                md_dest = (
+                    target_dir
+                    / f"{md_path.stem} ({pdf_version}){md_path.suffix}"
+                )
+                if md_dest.exists():
+                    if _same_file_content(source_md, md_dest):
                         ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
                     else:
-                        _atomic_copy_file(source_md, md_dest)
-                        kept_existing = True
-                        ctx.log(
-                            f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
+                        md_dest, already = _numbered_export_path(
+                            target_dir, md_name, source_md
                         )
+                        if already:
+                            ctx.log(
+                                f"Auto-export Markdown already up to date: {md_dest}"
+                            )
+                        else:
+                            _atomic_copy_file(source_md, md_dest)
+                            kept_existing = True
+                            ctx.log(
+                                f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
+                            )
+                else:
+                    _atomic_copy_file(source_md, md_dest)
+                    ctx.log(f"Saved structured Markdown to {md_dest}")
             else:
-                _atomic_copy_file(source_md, md_dest)
-                ctx.log(f"Saved structured Markdown to {md_dest}")
+                md_dest = md_preferred
+                if md_dest.exists():
+                    if _same_file_content(source_md, md_dest):
+                        ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
+                    else:
+                        md_dest, already = _numbered_export_path(
+                            target_dir, md_name, source_md
+                        )
+                        if already:
+                            ctx.log(
+                                f"Auto-export Markdown already up to date: {md_dest}"
+                            )
+                        else:
+                            _atomic_copy_file(source_md, md_dest)
+                            kept_existing = True
+                            ctx.log(
+                                f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
+                            )
+                else:
+                    _atomic_copy_file(source_md, md_dest)
+                    ctx.log(f"Saved structured Markdown to {md_dest}")
         write_json(
             Path(project["root_dir"]) / "out" / "export.json",
             {

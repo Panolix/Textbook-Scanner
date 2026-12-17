@@ -14,7 +14,7 @@ fi
 
 if [[ "$(uname -s)" == "Linux" ]]; then
   # Linux native window uses the optional linux-native (PySide6 Qt WebEngine) extra.
-  if uv sync --locked --extra linux-native >/dev/null 2>&1; then
+  if uv sync --locked --extra linux-native >/dev/null; then
     exec uv run --locked --extra linux-native python desktop.py "$@"
   fi
   echo "Note: linux-native Qt extra unavailable on this system; starting with the base environment." >&2

@@ -20,18 +20,18 @@ _SESSION: ort.InferenceSession | None = None
 _SESSION_LOCK = gpu.execution_lock()
 
 
-def ensure_model() -> Path:
+def ensure_model(cancel_check=None) -> Path:
     for name in ("UVDoc_grid.onnx", "UVDoc_grid.onnx.data"):
-        ensure_file("uvdoc", name)
+        ensure_file("uvdoc", name, cancel_check)
     return settings.UVDOC_DIR / "UVDoc_grid.onnx"
 
 
-def _session() -> ort.InferenceSession:
+def _session(cancel_check=None) -> ort.InferenceSession:
     global _SESSION
     if _SESSION is None:
         with _SESSION_LOCK:
             if _SESSION is None:
-                model = ensure_model()
+                model = ensure_model(cancel_check)
                 opts = ort.SessionOptions()
                 opts.graph_optimization_level = (
                     ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -54,22 +54,22 @@ def _interpolate_grid(grid: np.ndarray, width: int, height: int) -> np.ndarray:
     return vertical[:, left] * (1 - x) + vertical[:, left + 1] * x
 
 
-def model_grid(image: np.ndarray) -> np.ndarray:
+def model_grid(image: np.ndarray, *, cancel_check=None) -> np.ndarray:
     """Return UVDoc's raw 45x31 normalized coordinate grid for an image."""
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     resized = cv2.resize(rgb, (496, 720), interpolation=cv2.INTER_AREA)
     blob = resized.astype(np.float32) / 255.0
     blob = np.transpose(blob, (2, 0, 1))[None, ...]
-    session = _session()
+    session = _session(cancel_check)
     with _SESSION_LOCK:
         result = session.run(None, {session.get_inputs()[0].name: blob})[0]
     return np.transpose(result[0], (1, 2, 0))
 
 
-def dewarp_page(image: np.ndarray) -> np.ndarray:
+def dewarp_page(image: np.ndarray, *, cancel_check=None) -> np.ndarray:
     """Return a flattened version of a photographed page."""
     height, width = image.shape[:2]
-    grid = _interpolate_grid(model_grid(image), width, height)
+    grid = _interpolate_grid(model_grid(image, cancel_check=cancel_check), width, height)
     map_x = ((grid[..., 0] + 1.0) / 2.0) * (width - 1)
     map_y = ((grid[..., 1] + 1.0) / 2.0) * (height - 1)
     return cv2.remap(

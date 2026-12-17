@@ -16,7 +16,7 @@ from starlette.background import BackgroundTask
 from .. import db, settings
 from ..backups import export_project, restore_project
 from ..doctor import doctor_status
-from ..jobs import manager
+from ..jobs import ProjectBusy, manager
 from ..pipeline import calibration as calibration_mod
 from ..pipeline.calibration import geometry_path, store_reference
 from ..pipeline.import_images import import_images
@@ -29,6 +29,7 @@ from ..provenance import (
 )
 from ..versions import runtime_versions
 from .shared import (
+    _save_manifest,
     guarded_edit,
     page_shape,
     published_ocr_checks,
@@ -347,7 +348,6 @@ def project_detail(request: Request, project_id: int):
 
 
 @router.post("/projects/{project_id}/settings")
-@guarded_edit
 def save_settings(
     project_id: int,
     ajax: bool = False,
@@ -379,123 +379,163 @@ def save_settings(
             raise HTTPException(status_code=status_code, detail=message)
         return redirect_project(project_id, message, "error")
 
-    project = db.get_project(project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    if db.has_active_job(project_id):
-        return fail("Wait for the current job before changing settings", 409)
-    new_title = project["title"]
-    if title is not None:
-        cleaned_title = title.strip()
-        if not cleaned_title:
-            return fail("Book title cannot be empty")
-        new_title = cleaned_title
-    new_author = project["author"] if author is None else author.strip()
-    page_size, width_mm, height_mm = page_shape(
-        page_size, page_width_mm, page_height_mm
-    )
-    if page_size == "custom" and (width_mm is None or height_mm is None):
-        return fail("Custom size needs a width and height between 100 and 500 mm")
-    pages = db.list_pages(project_id)
-    if flatfield_page is None:
-        flatfield_value = project["flatfield_page"]
-    elif flatfield_page.strip():
-        try:
-            flatfield_value = int(flatfield_page)
-        except ValueError:
-            return fail("Flat-field page must be a number")
-    else:
-        flatfield_value = None
-    if flatfield_value is not None:
-        if flatfield_value < 1:
-            return fail("Flat-field page must be a positive page number")
-        if pages and not any(page["page_no"] == flatfield_value for page in pages):
-            return fail("That flat-field page does not exist")
-    printed = project["first_printed_page"]
-    if first_printed_page is not None:
-        value = first_printed_page.strip()
-        if value and (not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1):
-            return fail("First printed page must be between 1 and 999999")
-        printed = int(value) if value else None
-    db.update_project(
-        project_id,
-        title=new_title,
-        author=new_author,
-        source_dir=source_dir.strip(),
-        flatfield_page=flatfield_value,
-        split_spreads=1 if split_spreads == "on" else 0,
-        page_size=page_size,
-        page_width_mm=width_mm,
-        page_height_mm=height_mm,
-        dpi=max(150, min(600, dpi)),
-        first_printed_page=printed,
-        ocr_engine=ocr_engine
-        if ocr_engine in ("auto", "tesseract", "rapidocr")
-        else "auto",
-        ocr_language=ocr_language
-        if ocr_language in ("deu", "deu+eng", "eng")
-        else "deu",
-        auto_wb=1 if auto_wb == "on" else 0,
-        level_lighting=1 if level_lighting == "on" else 0,
-        lighting_strength=max(25, min(100, int(lighting_strength))),
-        glare_reduction=1 if glare_reduction == "on" else 0,
-        export_markdown=1 if export_markdown == "on" else 0,
-        auto_rotate=1 if auto_rotate == "on" else 0,
-        smart_crop=1 if smart_crop == "on" else 0,
-        dewarp=1 if dewarp == "on" else 0,
-        smart_dewarp=1 if smart_dewarp == "on" else 0,
-    )
-    updated = db.get_project(project_id)
-    if pages:
-        if (
-            import_config(project) != import_config(updated)
-            or project["source_dir"] != updated["source_dir"]
-        ):
+    try:
+        with manager.edit(project_id):
+            project = db.get_project(project_id)
+            if project is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            if start_import == "1" and not source_dir.strip():
+                return fail("Set a source folder first")
+            new_title = project["title"]
+            if title is not None:
+                cleaned_title = title.strip()
+                if not cleaned_title:
+                    return fail("Book title cannot be empty")
+                new_title = cleaned_title
+            new_author = project["author"] if author is None else author.strip()
+            page_size, width_mm, height_mm = page_shape(
+                page_size, page_width_mm, page_height_mm
+            )
+            if page_size == "custom" and (width_mm is None or height_mm is None):
+                return fail("Custom size needs a width and height between 100 and 500 mm")
+            pages = db.list_pages(project_id)
+            if flatfield_page is None:
+                flatfield_value = project["flatfield_page"]
+            elif flatfield_page.strip():
+                try:
+                    flatfield_value = int(flatfield_page)
+                except ValueError:
+                    return fail("Flat-field page must be a number")
+            else:
+                flatfield_value = None
+            if flatfield_value is not None:
+                if flatfield_value < 1:
+                    return fail("Flat-field page must be a positive page number")
+                if pages and not any(
+                    page["page_no"] == flatfield_value for page in pages
+                ):
+                    return fail("That flat-field page does not exist")
+            printed = project["first_printed_page"]
+            if first_printed_page is not None:
+                value = first_printed_page.strip()
+                if value and (
+                    not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1
+                ):
+                    return fail("First printed page must be between 1 and 999999")
+                printed = int(value) if value else None
             db.update_project(
                 project_id,
-                status="needs_import",
-                import_config=project["import_config"] or import_config(project),
+                title=new_title,
+                author=new_author,
+                source_dir=source_dir.strip(),
+                flatfield_page=flatfield_value,
+                split_spreads=1 if split_spreads == "on" else 0,
+                page_size=page_size,
+                page_width_mm=width_mm,
+                page_height_mm=height_mm,
+                dpi=max(150, min(600, dpi)),
+                first_printed_page=printed,
+                ocr_engine=ocr_engine
+                if ocr_engine in ("auto", "tesseract", "rapidocr")
+                else "auto",
+                ocr_language=ocr_language
+                if ocr_language in ("deu", "deu+eng", "eng")
+                else "deu",
+                auto_wb=1 if auto_wb == "on" else 0,
+                level_lighting=1 if level_lighting == "on" else 0,
+                lighting_strength=max(25, min(100, int(lighting_strength))),
+                glare_reduction=1 if glare_reduction == "on" else 0,
+                export_markdown=1 if export_markdown == "on" else 0,
+                auto_rotate=1 if auto_rotate == "on" else 0,
+                smart_crop=1 if smart_crop == "on" else 0,
+                dewarp=1 if dewarp == "on" else 0,
+                smart_dewarp=1 if smart_dewarp == "on" else 0,
             )
-        elif any(
-            project[key] != updated[key]
-            for key in (
-                "dpi",
-                "auto_wb",
-                "level_lighting",
-                "lighting_strength",
-                "glare_reduction",
-                "dewarp",
-                "smart_dewarp",
-                "flatfield_page",
-            )
-        ) or (
-            any(curl_enabled(updated, page) for page in pages)
-            and project["ocr_language"] != updated["ocr_language"]
-        ):
-            db.update_project(project_id, status="needs_preprocess")
-        elif any(
-            project[key] != updated[key]
-            for key in (
-                "ocr_engine",
-                "ocr_language",
-                "first_printed_page",
-                "export_markdown",
-            )
-        ):
-            db.update_project(project_id, status="needs_ocr")
-    if start_import == "1":
-        if not source_dir.strip():
-            return fail("Set a source folder first")
-        job_id = manager.start(project_id, "import", import_images)
+            updated = db.get_project(project_id)
+            if pages:
+                if (
+                    import_config(project) != import_config(updated)
+                    or project["source_dir"] != updated["source_dir"]
+                ):
+                    db.update_project(
+                        project_id,
+                        status="needs_import",
+                        import_config=project["import_config"]
+                        or import_config(project),
+                    )
+                elif any(
+                    project[key] != updated[key]
+                    for key in (
+                        "dpi",
+                        "auto_wb",
+                        "level_lighting",
+                        "lighting_strength",
+                        "glare_reduction",
+                        "dewarp",
+                        "smart_dewarp",
+                        "flatfield_page",
+                    )
+                ) or (
+                    any(curl_enabled(updated, page) for page in pages)
+                    and project["ocr_language"] != updated["ocr_language"]
+                ):
+                    db.update_project(project_id, status="needs_preprocess")
+                elif any(
+                    project[key] != updated[key]
+                    for key in (
+                        "ocr_engine",
+                        "ocr_language",
+                        "first_printed_page",
+                        "export_markdown",
+                    )
+                ):
+                    db.update_project(project_id, status="needs_ocr")
+                elif (
+                    any(project[key] != updated[key] for key in ("title", "author"))
+                    and project["status"] in ("done", "pdf_built", "needs_pdf")
+                ):
+                    # PDF metadata (pdf_key) includes title/author; keep more
+                    # urgent pending states (needs_import/preprocess/ocr).
+                    db.update_project(project_id, status="needs_pdf")
+            pending_import = start_import == "1"
+            # Save the manifest BEFORE launching the import job so the job
+            # thread cannot race the post-edit manifest write.
+            warning = None
+            if db.get_project(project_id) is not None:
+                try:
+                    _save_manifest(project_id)
+                except Exception as exc:  # noqa: BLE001 - edit already committed
+                    warning = (
+                        "Saved, but project metadata could not be updated: "
+                        + str(exc)[:300]
+                    )
+            job_id = None
+            if pending_import:
+                job_id = manager.start(project_id, "import", import_images)
+            if warning:
+                if ajax:
+                    body = {"ok": True, "warning": warning}
+                    if job_id is not None:
+                        body["job_id"] = job_id
+                    else:
+                        current = db.get_project(project_id)
+                        body["status"] = current["status"] if current else ""
+                    return JSONResponse(body)
+                return redirect_project(project_id, warning, "error")
+            if pending_import:
+                if ajax:
+                    return JSONResponse({"ok": True, "job_id": job_id})
+                return redirect_project(project_id, "Import started")
+            if ajax:
+                current = db.get_project(project_id)
+                return JSONResponse(
+                    {"ok": True, "status": current["status"] if current else ""}
+                )
+            return redirect_project(project_id, "Settings saved")
+    except ProjectBusy as exc:
         if ajax:
-            return JSONResponse({"ok": True, "job_id": job_id})
-        return redirect_project(project_id, "Import started")
-    if ajax:
-        current = db.get_project(project_id)
-        return JSONResponse(
-            {"ok": True, "status": current["status"] if current else ""}
-        )
-    return redirect_project(project_id, "Settings saved")
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return redirect_project(project_id, str(exc), "error")
 
 
 @router.post("/projects/{project_id}/calibration")

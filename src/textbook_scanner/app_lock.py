@@ -12,24 +12,33 @@ class AppLock:
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         stream = self.path.open("a+b")
-        if self.path.stat().st_size == 0:
-            stream.write(b"1")
-            stream.flush()
-        stream.seek(0)
         try:
-            if os.name == "nt":
-                import msvcrt
+            try:
+                if self.path.stat().st_size == 0:
+                    stream.write(b"1")
+                    stream.flush()
+                stream.seek(0)
+            except BaseException:
+                stream.close()
+                raise
+            try:
+                if os.name == "nt":
+                    import msvcrt
 
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
 
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            stream.close()
-            raise RuntimeError(
-                "Another Textbook Scanner instance is using this data folder. Close it first"
-            ) from exc
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                stream.close()
+                raise RuntimeError(
+                    "Another Textbook Scanner instance is using this data folder. Close it first"
+                ) from exc
+        except BaseException:
+            if not stream.closed:
+                stream.close()
+            raise
         self.stream = stream
         return self
 
