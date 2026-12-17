@@ -27,6 +27,7 @@ macOS camera path and refreshes the bundled `fuji-tether` runtime.
   stop→start, and exact camera property restore, and live raw-Wi-Fi verified
   local discovery + legacy-mapped camera-IP engine paths with capture/sidecar
   and exact property restore (no autofocus calls; temp captures deleted).
-- Textbook-Scanner: packaging/platform tests pass; the bundled wheel contains
+- Textbook-Scanner: full test suite passes; the bundled wheel contains
   `raw_usb_worker.py` and no macOS SDK bridge/worker modules.
-- Rebuild the macOS `.app`/DMG via the arm64 workflow for distribution.
+- Tagged release automation builds the Windows installer + portable ZIP,
+  Linux `.deb` / `.AppImage` / `.rpm` / tarball, and Apple Silicon arm64 DMG.
