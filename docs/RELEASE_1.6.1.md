@@ -21,8 +21,11 @@ macOS camera path and refreshes the bundled `fuji-tether` runtime.
 
 ## Verification
 
-- fuji-tether: macOS `pytest -q` **348 passed**, Ruff and compileall clean;
-  CLI doctor/wifi run standalone without SDK host re-exec.
+- fuji-tether: macOS `pytest -q` **352 passed**, Ruff and compileall clean;
+  CLI doctor/wifi run standalone without SDK host re-exec, and live raw-USB
+  direct/worker tests verified frames, full-res JPEG capture, immediate
+  stop→start, and exact camera property restore (no autofocus calls; temp
+  captures deleted).
 - Textbook-Scanner: packaging/platform tests pass; the bundled wheel contains
   `raw_usb_worker.py` and no macOS SDK bridge/worker modules.
 - Rebuild the macOS `.app`/DMG via the arm64 workflow for distribution.
