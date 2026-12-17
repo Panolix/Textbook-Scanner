@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .spine_detect import _spine_detect
+
 CURVE_SAMPLES = 33
 
 
@@ -1260,8 +1262,6 @@ def _fit_gutter_line(
     slope, x_mid, p20, mean, band = best
     if p20 < 4.5:
         try:
-            from fuji_tether.analysis import _spine_detect
-
             gray_f = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             bx0 = max(0, int(round(float(left_at.min()))))
             bx1 = min(w, int(round(float(right_at.max()))) + 1)

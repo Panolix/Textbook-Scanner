@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 import unittest
+from pathlib import Path
 
 import cv2
 import numpy as np
 
 from textbook_scanner.pipeline import page_boundary as pb
+from textbook_scanner.pipeline import spine_detect
 
 PAPER = (238, 238, 236)
 
@@ -188,6 +191,66 @@ class BoundaryFixTests(unittest.TestCase):
         self.assertAlmostEqual(float(pb._eval_curve(fit, 125.0)), 35.0, places=6)
         # At t=-1: value 50, derivative 90; parameter -25 (t=-1.5) -> 5.
         self.assertAlmostEqual(float(pb._eval_curve(fit, -25.0)), 5.0, places=6)
+
+    def test_standalone_spine_detector_finds_synthetic_spread_gutter(self):
+        w, h = 640, 420
+        image = np.full((h, w, 3), (46, 56, 68), np.uint8)
+        quad = np.array(
+            [
+                [0.06 * w, 0.11 * h],
+                [0.94 * w, 0.11 * h],
+                [0.95 * w, 0.90 * h],
+                [0.05 * w, 0.90 * h],
+            ],
+            np.int32,
+        )
+        cv2.fillConvexPoly(image, quad, (238, 237, 229))
+        cv2.rectangle(
+            image,
+            (int(0.5 * w) - 3, int(0.11 * h)),
+            (int(0.5 * w) + 3, int(0.90 * h)),
+            (120, 122, 126),
+            -1,
+        )
+        for side in (0, 1):
+            x0 = int((0.10 + side * 0.435) * w)
+            x1 = int((0.46 + side * 0.435) * w)
+            for index in range(16):
+                y = int(0.18 * h + index * 0.042 * h)
+                cv2.line(
+                    image, (x0, y), (x1 - (index % 3) * 18, y), (52, 56, 62), 2
+                )
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        detection = spine_detect._spine_detect(gray, (30, 40, 580, 340), color_bgr=image)
+        best = detection.get("best")
+        self.assertIsNotNone(best)
+        self.assertLess(abs(float(best["x"]) - 320.0), 6.0)
+        self.assertLess(abs(float(best["slope"])), 0.06)
+
+    def test_processing_pipeline_has_no_fuji_tether_imports(self):
+        self.assertIs(pb._spine_detect, spine_detect._spine_detect)
+        pipeline_dir = (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "textbook_scanner"
+            / "pipeline"
+        )
+        offenders: list[str] = []
+        for path in sorted(pipeline_dir.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                names: list[str] = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [node.module or ""]
+                if any(
+                    name == "fuji_tether" or name.startswith("fuji_tether.")
+                    for name in names
+                ):
+                    offenders.append(path.name)
+                    break
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":
