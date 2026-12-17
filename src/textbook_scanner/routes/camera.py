@@ -1,6 +1,7 @@
 """Optional Fujifilm live tether capture routes backed by ``fuji-tether``.
 
-All camera/SDK/live-analysis work is delegated to :mod:`fuji_tether`.
+All camera/transport/live-analysis work is delegated to :mod:`fuji_tether`
+(raw USB + raw Wi-Fi; no Fujifilm SDK runtime is required).
 Captured files are untouched full-frame originals written directly to the
 selected book's ``source_dir`` so the canonical Textbook Scanner import and
 processing pipeline remains the sole authority for cropping, dewarping,

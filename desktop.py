@@ -12,13 +12,14 @@ import os
 import sqlite3
 import sys
 
-# macOS frozen helper entry: fuji-tether's SDK worker relaunches a copy of this
-# executable inside its FujiTetherHost.app launcher bundle (PyInstaller apps
-# cannot be started with ``-m``). Must run before the GUI/web stack is imported.
-if os.environ.get("FUJI_TETHER_SDK_WORKER") == "1":
-    from fuji_tether.sdk_worker import main as _sdk_worker_main
+# macOS frozen helper entry: fuji-tether's raw USB ImageCaptureCore worker
+# relaunches a copy of this executable to run its camera loop on the process
+# main thread (PyInstaller apps cannot be started with ``-m``). Must run before
+# the GUI/web stack is imported.
+if os.environ.get("FUJI_TETHER_RAW_USB_WORKER") == "1":
+    from fuji_tether.raw_usb_worker import main as _raw_usb_worker_main
 
-    raise SystemExit(_sdk_worker_main())
+    raise SystemExit(_raw_usb_worker_main())
 
 from datetime import datetime, timezone
 import ctypes

@@ -241,7 +241,10 @@ class CaptureUITests(unittest.TestCase):
             names = set(zf.namelist())
         self.assertIn("fuji_tether/wpd_usb.py", names)
         self.assertIn("fuji_tether/raw_usb.py", names)
+        self.assertIn("fuji_tether/raw_usb_worker.py", names)
         self.assertIn("fuji_tether/raw_ptp.py", names)
+        self.assertNotIn("fuji_tether/sdk_macos.py", names)
+        self.assertNotIn("fuji_tether/sdk_worker.py", names)
         import fuji_tether
 
         version = tuple(int(part) for part in fuji_tether.__version__.split(".")[:3])
