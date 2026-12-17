@@ -38,6 +38,17 @@ def bundle_inputs(root: Path):
         datas.append((str(root / name), "docs"))
     datas.append((str(root / "packaging/THIRD-PARTY-NOTICES.txt"), "docs"))
     datas.append((str(src / "static/fonts/LICENSE.txt"), "docs/fonts"))
+    missing_models = [
+        f"{model['folder']}/{model['name']}"
+        for model in models["files"]
+        if not (root / "data" / model["folder"] / model["name"]).is_file()
+    ]
+    if missing_models:
+        raise RuntimeError(
+            "Refusing to build without pinned models: "
+            + ", ".join(missing_models)
+            + ". Run: uv run --locked python scripts/models.py --download"
+        )
     for model in models["files"]:
         path = root / "data" / model["folder"] / model["name"]
         with path.open("rb") as stream:

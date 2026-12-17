@@ -243,6 +243,11 @@ class CaptureUITests(unittest.TestCase):
         self.assertIn("fuji_tether/raw_usb.py", names)
         self.assertIn("fuji_tether/raw_usb_worker.py", names)
         self.assertIn("fuji_tether/raw_ptp.py", names)
+        self.assertIn("fuji_tether/detection/__init__.py", names)
+        self.assertIn("fuji_tether/detection/api.py", names)
+        self.assertIn("fuji_tether/detection/document/analysis.py", names)
+        self.assertIn("fuji_tether/detection/document/report.py", names)
+        self.assertIn("fuji_tether/detection/film35/analyzer.py", names)
         self.assertNotIn("fuji_tether/sdk_macos.py", names)
         self.assertNotIn("fuji_tether/sdk_worker.py", names)
         import fuji_tether

@@ -428,6 +428,7 @@ def main() -> None:
             log_level="warning",
             access_log=False,
             log_config=None,
+            timeout_graceful_shutdown=2.0,
         )
     )
 
@@ -446,6 +447,15 @@ def main() -> None:
             server_done.set()
 
     server_thread = threading.Thread(target=serve, name="textbook-server", daemon=True)
+
+    def stop_camera() -> None:
+        """Stop camera preview / restore camera props before tearing down the server."""
+        try:
+            from textbook_scanner.routes import camera as camera_routes
+
+            camera_routes.shutdown_camera()
+        except Exception:  # noqa: BLE001
+            _log("camera shutdown failed:\n" + traceback.format_exc())
 
     def stop_server(timeout: float = 10.0) -> None:
         """Ask uvicorn to exit so FastAPI lifespan cleanup runs, then wait briefly."""
@@ -474,6 +484,7 @@ def main() -> None:
                 return False
             manager.cancel_all()
             manager.wait_idle(timeout=5.0)
+        stop_camera()
         stop_server()
         return True
 
@@ -524,6 +535,7 @@ def main() -> None:
             api._window = window
             window.events.closing += closing
             webview.start(func=boot_ui, icon=_app_icon_path())
+            stop_camera()
             stop_server()
             return
         except Exception as exc:  # noqa: BLE001
@@ -555,6 +567,7 @@ def main() -> None:
         )
         raise
     finally:
+        stop_camera()
         stop_server()
 
 

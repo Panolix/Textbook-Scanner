@@ -1105,8 +1105,9 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
 /* Optional Tether Camera Capture view */
 .capture-stage {
   position: relative;
-  width: 100%;
-  aspect-ratio: 3 / 2;
+  width: min(100%, calc(52vh * 1024 / 680));
+  margin-inline: auto;
+  aspect-ratio: 1024 / 680;
   max-height: 52vh;
   background: var(--surface-2);
   border: 1px solid var(--border);

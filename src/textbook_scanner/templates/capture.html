@@ -212,7 +212,31 @@
   let frameTimer = null;
   let frameSeq = 0;
   let frameBusy = false;
+  let frameAbort = null;
   let lastAnalysis = null;
+
+  function scheduleFrame(delay) {
+    if (!streaming) {
+      frameTimer = null;
+      return;
+    }
+    frameTimer = setTimeout(() => {
+      frameTimer = null;
+      pollFrame();
+    }, delay);
+  }
+
+  function stopFrameLoop() {
+    streaming = false;
+    if (frameTimer) {
+      clearTimeout(frameTimer);
+      frameTimer = null;
+    }
+    if (frameAbort) {
+      try { frameAbort.abort(); } catch (_) {}
+      frameAbort = null;
+    }
+  }
 
   function projectId() {
     return projectSel && projectSel.value ? parseInt(projectSel.value, 10) : null;
@@ -268,19 +292,32 @@
   function drawOverlay(analysis) {
     const rect = img.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    canvas.width = rect.width;
-    canvas.height = rect.height;
+    const cw = Math.max(1, Math.round(rect.width));
+    const ch = Math.max(1, Math.round(rect.height));
+    if (canvas.width !== cw) canvas.width = cw;
+    if (canvas.height !== ch) canvas.height = ch;
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!analysis || !analysis.page) return;
+    // The <img> uses object-fit: contain. Map normalized analysis coords onto
+    // the actual letterboxed image content box, not the whole stage box.
+    const nw = img.naturalWidth || 1024;
+    const nh = img.naturalHeight || 680;
+    const scale = Math.min(canvas.width / nw, canvas.height / nh);
+    const drawW = nw * scale;
+    const drawH = nh * scale;
+    const offsetX = (canvas.width - drawW) / 2;
+    const offsetY = (canvas.height - drawH) / 2;
+    const mapX = (x) => offsetX + x * drawW;
+    const mapY = (y) => offsetY + y * drawH;
     const q = analysis.page.quad;
     if (Array.isArray(q) && q.length === 4) {
       ctx.strokeStyle = analysis.ready ? "#4ade80" : "#6aa6ff";
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       q.forEach((pt, idx) => {
-        const x = pt[0] * canvas.width;
-        const y = pt[1] * canvas.height;
+        const x = mapX(pt[0]);
+        const y = mapY(pt[1]);
         if (idx === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
@@ -294,8 +331,8 @@
       ctx.setLineDash([6, 4]);
       ctx.beginPath();
       sp.forEach((pt, idx) => {
-        const x = pt[0] * canvas.width;
-        const y = pt[1] * canvas.height;
+        const x = mapX(pt[0]);
+        const y = mapY(pt[1]);
         if (idx === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
@@ -331,27 +368,60 @@
   async function pollFrame() {
     if (!streaming || frameBusy) return;
     frameBusy = true;
+    const controller = new AbortController();
+    frameAbort = controller;
+    const abortTimer = setTimeout(() => {
+      try { controller.abort(); } catch (_) {}
+    }, 1500);
     try {
-      const res = await fetch("/api/capture/frame.jpg?after_seq=" + frameSeq, {cache: "no-store"});
+      const res = await fetch("/api/capture/frame.jpg?after_seq=" + frameSeq, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (streaming && res.status === 200) {
         const seq = Number(res.headers.get("X-Frame-Seq") || "0");
-        if (seq > 0) frameSeq = seq;
         const blob = await res.blob();
         if (streaming) {
           const url = URL.createObjectURL(blob);
           const old = img.dataset.frameBlobUrl;
-          img.dataset.frameBlobUrl = url;
-          img.src = url;
-          if (old) setTimeout(() => URL.revokeObjectURL(old), 250);
-          img.classList.remove("hidden");
-          placeholder.classList.add("hidden");
-          drawOverlay(lastAnalysis);
+          let loaded = false;
+          await new Promise((resolve) => {
+            let settled = false;
+            let loadTimer = null;
+            const finish = (ok) => {
+              if (settled) return;
+              settled = true;
+              loaded = Boolean(ok);
+              img.removeEventListener("load", onLoad);
+              img.removeEventListener("error", onError);
+              if (loadTimer) clearTimeout(loadTimer);
+              resolve();
+            };
+            const onLoad = () => finish(true);
+            const onError = () => finish(false);
+            img.addEventListener("load", onLoad);
+            img.addEventListener("error", onError);
+            loadTimer = setTimeout(() => finish(false), 1000);
+            img.src = url;
+          });
+          if (!loaded || !streaming) {
+            URL.revokeObjectURL(url);
+          } else {
+            img.dataset.frameBlobUrl = url;
+            if (seq > 0) frameSeq = seq;
+            if (old) setTimeout(() => URL.revokeObjectURL(old), 120);
+            img.classList.remove("hidden");
+            placeholder.classList.add("hidden");
+            drawOverlay(lastAnalysis);
+          }
         }
       }
     } catch (_) {}
     finally {
+      clearTimeout(abortTimer);
+      if (frameAbort === controller) frameAbort = null;
       frameBusy = false;
-      if (streaming) frameTimer = setTimeout(pollFrame, 15);
+      scheduleFrame(15);
     }
   }
 
@@ -373,10 +443,16 @@
       }
       lastAnalysis = data.analysis || null;
       updateChecks(lastAnalysis);
-      if (streaming && !frameTimer && !frameBusy) pollFrame();
-      if (!streaming && frameTimer) {
-        clearTimeout(frameTimer);
-        frameTimer = null;
+      if (streaming && !frameTimer && !frameBusy) scheduleFrame(0);
+      if (!streaming) {
+        if (frameTimer) {
+          clearTimeout(frameTimer);
+          frameTimer = null;
+        }
+        if (frameAbort) {
+          try { frameAbort.abort(); } catch (_) {}
+          frameAbort = null;
+        }
       }
     } catch (_) {}
   }
@@ -438,15 +514,14 @@
       frameSeq = 0;
       setMsg("Preview active.");
       pollStatus();
-      pollFrame();
+      if (!frameTimer && !frameBusy) scheduleFrame(0);
     } catch (err) {
       setMsg(err.message, true);
     }
   });
 
   btnStop.addEventListener("click", async () => {
-    streaming = false;
-    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+    stopFrameLoop();
     await fetch("/api/capture/stop", {method: "POST"});
     frameSeq = 0;
     const oldBlob = img.dataset.frameBlobUrl;
@@ -504,8 +579,7 @@
       setMsg("Starting Textbook Scanner pipeline…");
       try {
         if (streaming) {
-          streaming = false;
-          if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+          stopFrameLoop();
           await fetch("/api/capture/stop", {method: "POST"});
         }
         const res = await fetch("/projects/" + pid + "/jobs/process", {method: "POST"});
@@ -550,8 +624,14 @@
   refocusChk.addEventListener("change", pushConfig);
   autoChk.addEventListener("change", pushConfig);
 
-  setInterval(pollStatus, 400);
+  const statusTimer = setInterval(pollStatus, 400);
   pollStatus();
+  const stopPageTimers = () => {
+    clearInterval(statusTimer);
+    stopFrameLoop();
+  };
+  window.addEventListener("beforeunload", stopPageTimers);
+  window.addEventListener("pagehide", stopPageTimers);
 })();
 </script>
 {% endif %}
