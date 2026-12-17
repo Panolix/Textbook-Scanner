@@ -52,13 +52,29 @@ def _frozen_app_root() -> Path:
     return _platform_user_data_dir()
 
 
+def _source_checkout_root() -> Path | None:
+    """Repo root for an editable/source checkout, not a site-packages install."""
+    candidate = Path(__file__).resolve().parents[2]
+    pyproject = candidate / "pyproject.toml"
+    try:
+        if pyproject.is_file() and 'name = "textbook-scanner"' in pyproject.read_text(
+            encoding="utf-8"
+        ):
+            return candidate
+    except OSError:
+        pass
+    return None
+
+
 if getattr(sys, "frozen", False):
     # PyInstaller: keep user data/projects next to the executable when writable
     # (portable Windows/Linux builds), otherwise use the platform user-data folder.
     APP_ROOT = Path(os.environ.get("TEXTBOOK_SCANNER_HOME") or _frozen_app_root())
 else:
     APP_ROOT = Path(
-        os.environ.get("TEXTBOOK_SCANNER_HOME", Path(__file__).resolve().parents[2])
+        os.environ.get("TEXTBOOK_SCANNER_HOME")
+        or _source_checkout_root()
+        or _platform_user_data_dir()
     )
 
 DATA_DIR = APP_ROOT / "data"

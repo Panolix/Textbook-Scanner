@@ -37,8 +37,10 @@ if command -v lipo >/dev/null 2>&1; then
   fi
 fi
 
-# Ad-hoc verification of the bundle signature PyInstaller applied.
-codesign --verify --deep --strict "$APP" || true
+# Ad-hoc sign (no developer certificate is required) and fail the build if
+# the resulting bundle signature is not valid.
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 mkdir -p dist/release
 ZIP="dist/release/TextbookScanner-${VERSION}-macOS-arm64.zip"

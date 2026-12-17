@@ -30,10 +30,22 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
     project = project_for_job(project_id, ctx)
     if project is None:
         raise RuntimeError("Project not found")
+    if selected:
+        if (
+            len(selected) > 10
+            or any(type(page_no) is not int or page_no < 1 for page_no in selected)
+            or len(set(selected)) != len(selected)
+        ):
+            raise ValueError("Choose 1-10 distinct included page numbers for the comparison")
+        existing = output_pages(project, db.list_pages(project_id))
+        if existing:
+            valid_pages = {int(page["page_no"]) for page in existing}
+            if any(page_no not in valid_pages for page_no in selected):
+                raise ValueError("Choose 1-10 included page numbers for the comparison")
     old_status = project["status"]
     old_raw_hash = project["raw_hash"]
     ensure_import(project_id, ctx)
-    preprocess_project(project_id, StageContext(ctx, 10, 35))
+    preprocess_project(project_id, StageContext(ctx, 15, 35))
     build_pdf(project_id, StageContext(ctx, 35, 40))
     project = project_for_job(project_id, ctx)
     pages = output_pages(project)

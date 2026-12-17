@@ -212,6 +212,10 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             (p["original_hash"], p["source_name"], p["side"]): p
             for p in db.list_pages(project_id)
         }
+        current_import_config = import_config(project)
+        import_settings_unchanged = (
+            project["import_config"] == current_import_config
+        )
         for record in records:
             old = previous.get(
                 (
@@ -232,7 +236,8 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                 ):
                     record[key] = old[key]
                 if (
-                    old["page_no"] == record["page_no"]
+                    import_settings_unchanged
+                    and old["page_no"] == record["page_no"]
                     and Path(old["source_path"]).is_file()
                     and file_hash(Path(old["source_path"]))
                     == file_hash(Path(record["source_path"]))

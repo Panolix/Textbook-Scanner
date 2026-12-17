@@ -56,12 +56,17 @@ def ensure_import(project_id: int, ctx) -> None:
     changed = project["import_config"] and project["import_config"] != import_config(
         project
     )
+    source_changed = bool(
+        project["source_dir"]
+        and project["source_dir"] != project["import_source_dir"]
+    )
     catalog = parse_json(project["original_catalog"], None)
     new_source_files = _has_new_source_files(project, catalog)
     if (
         not pages
         or missing
         or changed
+        or source_changed
         or project["status"] == "needs_import"
         or new_source_files
     ):

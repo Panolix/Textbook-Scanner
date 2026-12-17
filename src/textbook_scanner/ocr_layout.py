@@ -602,7 +602,12 @@ def _detect_layout_plan(
             expanded, elements_full, fw, fh, med_h_full, rules_full
         )
         if not doclayout.has_complex_layout(expanded, fw, fh):
-            return None, [(0, 0, fw, fh)], words_full, med_h_full
+            # Keep the semantic label for a single whole-page region (e.g. a
+            # lone table, title or caption) while still using the fast
+            # full-page OCR pass. Multi-region single-column pages keep the
+            # existing full-page behaviour so OCR grouping/text is unchanged.
+            single = expanded if len(expanded) == 1 else None
+            return single, [(0, 0, fw, fh)], words_full, med_h_full
         blocks = [b.bbox for b in expanded]
         return expanded, blocks, words_full, med_h_full
 

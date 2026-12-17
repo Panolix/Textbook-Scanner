@@ -16,6 +16,34 @@ from .pipeline.page_geometry import normalize_quad_fraction
 from .provenance import PATH_FIELDS, file_hash, save_manifest
 
 MAX_BACKUP_BYTES = 64 * 1024**3
+_KNOWN_OUT_FILES = frozenset(
+    {
+        "book.pdf",
+        "book_raw.pdf",
+        "book.txt",
+        "book.md",
+        "report.json",
+        "export.json",
+        "ocr-comparison.json",
+    }
+)
+_COMPARE_OUT_RE = re.compile(r"compare-(?:rapidocr|tesseract)\.(?:pdf|txt)")
+
+
+def _allowed_restored_file(name: str, referenced: set[str]) -> bool:
+    """Only extract files the app itself writes or references in project state."""
+    if name in referenced:
+        return True
+    base = PurePosixPath(name).name
+    if name.startswith("out/"):
+        return "/" not in name[4:] and (
+            base in _KNOWN_OUT_FILES or bool(_COMPARE_OUT_RE.fullmatch(base))
+        )
+    if name.startswith("calibration/"):
+        return "/" not in name[len("calibration/") :] and not base.startswith(".")
+    if name.endswith(".geometry.json") or name.endswith(".dewarp.json"):
+        return True
+    return base.endswith("_before_dewarp.jpg")
 
 
 def safe_name(name: str) -> str:
@@ -181,16 +209,41 @@ def restore_project(stream) -> int:
                 manifest["files"],
             )
             if (
-                not isinstance(files, dict)
+                not isinstance(project, dict)
+                or not isinstance(files, dict)
                 or not isinstance(pages, list)
                 or len(pages) > 20000
+                or any(not isinstance(page, dict) for page in pages)
             ):
                 raise ValueError("Backup manifest is invalid")
+            try:
+                early_catalog = json.loads(project["original_catalog"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Backup original camera catalog is unreadable"
+                ) from exc
+            if not isinstance(early_catalog, list) or any(
+                not isinstance(item, dict) or not item.get("path")
+                for item in early_catalog
+            ):
+                raise ValueError("Backup original camera catalog is invalid")
+            referenced: set[str] = set()
+            for row in [project, *pages]:
+                for key in PATH_FIELDS:
+                    value = row.get(key)
+                    if isinstance(value, str) and value:
+                        referenced.add(safe_name(value))
+            for item in early_catalog:
+                referenced.add(safe_name(item["path"]))
             extracted = 0
             for name, expected in files.items():
                 name = safe_name(name)
                 if name == "project.json" or name not in names:
                     raise ValueError("Backup is missing a declared project file")
+                if not _allowed_restored_file(name, referenced):
+                    raise ValueError(
+                        f"Backup contains an unsupported file: {name}"
+                    )
                 destination = staging / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 entry = names[name]
@@ -394,16 +447,25 @@ def restore_project(stream) -> int:
                             or not 0 <= crop[1] < crop[3] <= height
                         ):
                             raise ValueError("Backup camera crop is invalid")
-            for key, fraction in json.loads(
-                project.get("split_overrides", "{}")
-            ).items():
+            split_overrides = json.loads(project.get("split_overrides", "{}"))
+            if not isinstance(split_overrides, dict):
+                raise ValueError("Backup split overrides are invalid")
+            for key, fraction in split_overrides.items():
                 if (
-                    not re.fullmatch(r"[0-9a-f]{64}", key)
+                    not isinstance(key, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", key)
                     or type(fraction) not in (int, float)
+                    or not math.isfinite(fraction)
                     or not 0.05 <= fraction <= 0.95
                 ):
                     raise ValueError("Backup split overrides are invalid")
-        except (KeyError, TypeError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            json.JSONDecodeError,
+            zipfile.BadZipFile,
+        ) as exc:
             raise ValueError("Backup manifest or contents are invalid") from exc
         slug = f"{db.slugify(str(project['title']))}-{uuid.uuid4().hex[:8]}"
         root = settings.PROJECTS_DIR / slug

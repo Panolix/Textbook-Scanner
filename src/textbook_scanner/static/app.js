@@ -582,7 +582,16 @@
       }
       if (pendingCalibration) {
         const calResponse = await fetch(calibrationForm.action, {method: 'POST', body: pendingCalibration});
-        if (!calResponse.ok) throw new Error('Could not upload white-sheet reference.');
+        if (!calResponse.ok || /[?&]level=error(?:&|$)/.test(calResponse.url || '')) {
+          let detail = 'Could not upload white-sheet reference.';
+          try {
+            const html = await calResponse.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const flash = doc.getElementById('flash-toast');
+            if (flash && flash.textContent) detail = flash.textContent.replace('×', '').trim() || detail;
+          } catch (_) {}
+          throw new Error(detail);
+        }
       }
       if (message) message.textContent = 'Starting…';
       const data = await responseJSON(await fetch(url, options));

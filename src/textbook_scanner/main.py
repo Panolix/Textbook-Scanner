@@ -43,14 +43,33 @@ async def lifespan(app: FastAPI):
             camera_routes.shutdown_camera()
             manager.cancel_all()
             # Keep AppLock held until worker threads observe cancellation and
-            # exit so another instance cannot start mid-write.
-            manager.wait_idle(timeout=5.0)
+            # exit so another instance cannot start mid-write (a job row stays
+            # queued/running until its manifest write has also finished).
+            while not manager.wait_workers(timeout=1.0):
+                pass
 
 
 app = FastAPI(title="Textbook Scanner", lifespan=lifespan)
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault(
+        "Content-Security-Policy", "frame-ancestors 'none'"
+    )
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 
 
 @app.middleware("http")

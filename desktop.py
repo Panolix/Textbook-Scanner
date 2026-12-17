@@ -276,13 +276,14 @@ def _wait_for_server(
     timeout: float = 30.0,
 ) -> None:
     deadline = time.time() + timeout
+    probe = url.rstrip("/") + "/healthz"
     while time.time() < deadline:
         if server_errors:
             raise RuntimeError(str(server_errors[0])) from server_errors[0]
         if server_done.is_set():
             raise RuntimeError("The local server exited before becoming ready.")
         try:
-            response = requests.get(url, timeout=1)
+            response = requests.get(probe, timeout=1)
             if response.status_code < 500:
                 return
         except Exception:
@@ -483,7 +484,8 @@ def main() -> None:
             if not _confirm_close():
                 return False
             manager.cancel_all()
-            manager.wait_idle(timeout=5.0)
+            while not manager.wait_workers(timeout=1.0):
+                pass
         stop_camera()
         stop_server()
         return True

@@ -266,9 +266,15 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 def safe_filename(text: str, extension: str = ".pdf", fallback: str = "book") -> str:
     """Turn a book title into a readable, Windows-safe filename."""
-    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", (text or "").strip())
+    cleaned = re.sub(
+        r'[\\/:*?"<>|#%\x00-\x1f]+', " ", (text or "").strip()
+    )
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    if not cleaned or cleaned.upper() in _WINDOWS_RESERVED_NAMES:
+    if (
+        not cleaned
+        or cleaned.upper() in _WINDOWS_RESERVED_NAMES
+        or cleaned.split(".", 1)[0].rstrip(" .").upper() in _WINDOWS_RESERVED_NAMES
+    ):
         cleaned = fallback
     cleaned = cleaned[:120].rstrip(" .") or fallback
     ext = extension if extension.startswith(".") else f".{extension}"
@@ -420,6 +426,27 @@ def update_project(project_id: int, **fields: Any) -> None:
             f"UPDATE projects SET {assignments} WHERE id = ?",
             (*values.values(), project_id),
         )
+
+
+STATUS_PRIORITY = {
+    "needs_import": 60,
+    "needs_preprocess": 50,
+    "calibration_changed": 45,
+    "needs_ocr": 40,
+    "needs_pdf": 30,
+}
+
+
+def bump_status(project_id: int, status: str, **fields: Any) -> None:
+    """Advance a project to ``status`` without downgrading a more urgent pending state."""
+    project = get_project(project_id)
+    if project is None:
+        return
+    current = str(project["status"] or "")
+    if STATUS_PRIORITY.get(status, 0) >= STATUS_PRIORITY.get(current, 0):
+        fields["status"] = status
+    if fields:
+        update_project(project_id, **fields)
 
 
 def list_pages(project_id: int) -> list[sqlite3.Row]:

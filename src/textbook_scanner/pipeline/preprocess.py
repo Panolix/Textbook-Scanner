@@ -456,7 +456,11 @@ def _preprocess_one_page(
                 for flag in flags
                 if not flag.startswith(("rotated:", "page_rectified"))
             ]
-        if "single_page" in flags and "low_edge_confidence" in (page["flags"] or ""):
+        if (
+            not page["quad_override"]
+            and "single_page" in flags
+            and "low_edge_confidence" in (page["flags"] or "")
+        ):
             flags.append("low_edge_confidence")
         override_quad = None
         if page["quad_override"]:
@@ -503,6 +507,11 @@ def _preprocess_one_page(
                 "aspect": aspect,
             }
             image = warp_spread_page(camera_upright, quad_pixels, aspect)
+            flags = [
+                flag
+                for flag in flags
+                if flag not in ("manual_quad", "page_rectified", "low_edge_confidence")
+            ]
             flags.extend(["manual_quad", "page_rectified"])
             logs.append(
                 f"Page {page_no}: rebuilt from the camera photo with manual page corners"

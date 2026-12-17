@@ -2,7 +2,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 root = Path(__file__).resolve().parents[1]
 src = (

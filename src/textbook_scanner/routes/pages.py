@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image
 from pypdf import PdfReader
 
-from .. import db
+from .. import db, settings
 from ..jobs import ProjectBusy, manager
 from ..pipeline.calibration import geometry_path
 from ..pipeline.import_images import load_rgb
@@ -246,6 +246,22 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                     updates["quad_override"] = ""
                     if page["quad_override"] or edit.reset:
                         status = "needs_preprocess"
+                    old_flags = [
+                        flag for flag in (page["flags"] or "").split(",") if flag
+                    ]
+                    if "manual_quad" in old_flags or edit.reset:
+                        cleaned = [
+                            flag
+                            for flag in old_flags
+                            if flag not in ("manual_quad", "page_rectified")
+                        ]
+                        if "manual_quad" in old_flags:
+                            cleaned = [
+                                flag
+                                for flag in cleaned
+                                if flag != "low_edge_confidence"
+                            ]
+                        updates["flags"] = ",".join(cleaned)
                 else:
                     if not page["original_path"]:
                         raise HTTPException(
@@ -316,7 +332,8 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                     db.reorder_pages(project_id, order)
                 status = status or "needs_pdf"
             if status == "needs_preprocess":
-                flags = [flag for flag in page["flags"].split(",") if flag]
+                base_flags = updates.get("flags", page["flags"])
+                flags = [flag for flag in base_flags.split(",") if flag]
                 if "manual_pending" not in flags:
                     flags.append("manual_pending")
                 updates.update(
@@ -328,7 +345,7 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
             if updates:
                 db.update_page(page["id"], **updates)
             if status:
-                db.update_project(project_id, status=status)
+                db.bump_status(project_id, status)
             try:
                 _save_manifest(project_id)
             except Exception as exc:  # noqa: BLE001 - page edit is committed
@@ -422,6 +439,12 @@ def page_image(project_id: int, page_no: int, kind: str):
         raise HTTPException(status_code=404, detail="Unknown image kind")
     resolved = path.resolve()
     if not resolved.is_relative_to(root) or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Image not found")
+    if kind in ("original", "source", "work", "thumb"):
+        allowed = settings.IMAGE_EXTS | settings.RAW_EXTS
+        if resolved.suffix.lower() not in allowed:
+            raise HTTPException(status_code=404, detail="Image not found")
+    elif resolved.suffix.lower() not in (".jpg", ".jpeg", ".png"):
         raise HTTPException(status_code=404, detail="Image not found")
     return FileResponse(resolved)
 

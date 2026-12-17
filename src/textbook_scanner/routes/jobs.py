@@ -101,7 +101,8 @@ def choose_engine(project_id: int, choice: EngineSelection):
         with manager.edit(project_id):
             if db.get_project(project_id) is None:
                 raise HTTPException(status_code=404, detail="Project not found")
-            db.update_project(project_id, ocr_engine=choice.engine, status="needs_ocr")
+            db.update_project(project_id, ocr_engine=choice.engine)
+            db.bump_status(project_id, "needs_ocr")
             try:
                 _save_manifest(project_id)
             except Exception as exc:  # noqa: BLE001 - engine choice is committed
@@ -126,6 +127,10 @@ def start_comparison(project_id: int, options: ComparisonRequest):
     if any(page_no < 1 for page_no in options.pages):
         raise HTTPException(
             status_code=400, detail="Sample pages must be positive page numbers"
+        )
+    if len(set(options.pages)) != len(options.pages):
+        raise HTTPException(
+            status_code=400, detail="Sample pages must not contain duplicates"
         )
     try:
         job = manager.start(

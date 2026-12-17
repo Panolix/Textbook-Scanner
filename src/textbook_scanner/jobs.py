@@ -77,13 +77,17 @@ class StageContext(JobContext):
     def progress(self, percent: int, message: str | None = None) -> None:
         bounded = max(0, min(100, int(percent)))
         mapped = self._start + (self._end - self._start) * bounded / 100
-        super().progress(int(round(mapped)), message)
+        if isinstance(self.base, StageContext):
+            self.base.progress(int(round(mapped)), message)
+        else:
+            super().progress(int(round(mapped)), message)
 
 
 class JobManager:
     def __init__(self) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scan")
         self._lock = threading.RLock()
+        self._active_workers = 0
 
     @contextmanager
     def edit(self, project_id: int):
@@ -114,6 +118,18 @@ class JobManager:
                     "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
                 ).fetchone()
             if not active:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll_interval)
+
+    def wait_workers(self, timeout: float = 5.0, poll_interval: float = 0.05) -> bool:
+        """Wait until every job submitted by this manager has fully returned."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            with self._lock:
+                active = self._active_workers
+            if active <= 0:
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -169,6 +185,8 @@ class JobManager:
                 except Exception:  # noqa: BLE001 - logging must not mask job state
                     pass
 
+            final_status = "error"
+            final_message = "Job failed"
             try:
                 db.update_job(
                     job_id,
@@ -181,33 +199,23 @@ class JobManager:
                 ctx.check_cancelled()
                 func(project_id, ctx)
                 ctx.log("=== done ===")
-                db.update_job(
-                    job_id,
-                    status="done",
-                    progress=100,
-                    message="Done",
-                    finished_at=db.now(),
-                )
+                final_status = "done"
+                final_message = "Done"
             except JobCancelled as exc:
                 safe_log(str(exc))
                 current = db.get_project(project_id)
                 if current is not None and current["status"] == "preprocessing":
                     db.update_project(project_id, status="needs_preprocess")
-                db.update_job(
-                    job_id, status="cancelled", message=str(exc), finished_at=db.now()
-                )
+                final_status = "cancelled"
+                final_message = str(exc)
             except Exception as exc:  # noqa: BLE001 - show the user the real error
                 safe_log(f"ERROR: {exc}")
                 safe_log(traceback.format_exc())
                 current = db.get_project(project_id)
                 if current is not None and current["status"] == "preprocessing":
                     db.update_project(project_id, status="needs_preprocess")
-                db.update_job(
-                    job_id,
-                    status="error",
-                    message=str(exc)[:500],
-                    finished_at=db.now(),
-                )
+                final_status = "error"
+                final_message = str(exc)[:500]
             finally:
                 from .provenance import save_manifest_safe
 
@@ -219,16 +227,40 @@ class JobManager:
                         pass
 
                 if not save_manifest_safe(project_id, log_file):
-                    job = db.get_job(job_id)
-                    if job is not None:
-                        message = job["message"] or "Job finished"
-                        db.update_job(
-                            job_id,
-                            message=message + " (project metadata was not updated)",
-                        )
+                    final_message = (
+                        (final_message or "Job finished")
+                        + " (project metadata was not updated)"
+                    )
+                # Publish the terminal job state only after provenance is saved,
+                # so wait_idle() cannot release the app lock while this thread
+                # is still writing manifests or project files.
+                if final_status == "done":
+                    db.update_job(
+                        job_id,
+                        status="done",
+                        progress=100,
+                        message=final_message,
+                        finished_at=db.now(),
+                    )
+                else:
+                    db.update_job(
+                        job_id,
+                        status=final_status,
+                        message=final_message,
+                        finished_at=db.now(),
+                    )
 
         with self._lock:
-            self._executor.submit(run)
+            self._active_workers += 1
+
+            def tracked() -> None:
+                try:
+                    run()
+                finally:
+                    with self._lock:
+                        self._active_workers = max(0, self._active_workers - 1)
+
+            self._executor.submit(tracked)
         return job_id
 
 

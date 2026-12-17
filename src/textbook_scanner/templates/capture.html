@@ -432,6 +432,7 @@
       if (!res.ok) return;
       const data = await res.json();
       streaming = Boolean(data.streaming);
+      if (streaming) pageUsingCamera = true;
       btnStart.classList.toggle("hidden", streaming);
       btnStop.classList.toggle("hidden", !streaming);
       btnFocus.disabled = !streaming || manualChk.checked;
@@ -626,9 +627,21 @@
 
   const statusTimer = setInterval(pollStatus, 400);
   pollStatus();
-  const stopPageTimers = () => {
+  let pageUsingCamera = false;
+  const stopPageTimers = (ev) => {
     clearInterval(statusTimer);
     stopFrameLoop();
+    // Leaving the Capture tab must not leave the camera streaming or
+    // auto-capture writing files unseen on the server.
+    if (streaming || pageUsingCamera) {
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon("/api/capture/stop", new Blob([], {type: "application/json"}));
+        } else {
+          fetch("/api/capture/stop", {method: "POST", keepalive: true, body: "{}"});
+        }
+      } catch (_) {}
+    }
   };
   window.addEventListener("beforeunload", stopPageTimers);
   window.addEventListener("pagehide", stopPageTimers);

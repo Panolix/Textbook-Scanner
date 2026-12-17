@@ -201,39 +201,61 @@ def _build_comparison_samples(comparison: dict | None, out_dir: Path) -> list[di
     ):
         return []
     engines = comparison["engines"]
-    sample_pages = list(comparison.get("sample_pages") or [])
+
+    def _int_value(value, default=0):
+        if isinstance(value, bool):
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+    raw_sample_pages = comparison.get("sample_pages")
+    sample_pages = [
+        pno
+        for pno in (
+            _int_value(item, -1)
+            for item in (raw_sample_pages if isinstance(raw_sample_pages, list) else [])
+        )
+        if pno > 0
+    ]
     per_engine: dict[str, dict[int, dict]] = {}
     for eng in ("rapidocr", "tesseract"):
         res = engines.get(eng) if isinstance(engines.get(eng), dict) else {}
         by_page: dict[int, dict] = {}
         pages_list = res.get("pages") if isinstance(res.get("pages"), list) else []
         txt_file = out_dir / f"compare-{eng}.txt"
-        txt_parts = (
-            txt_file.read_text(encoding="utf-8", errors="replace").split("\n\f\n")
-            if txt_file.is_file()
-            else []
-        )
+        try:
+            txt_parts = (
+                txt_file.read_text(encoding="utf-8", errors="replace").split("\n\f\n")
+                if txt_file.is_file()
+                else []
+            )
+        except OSError:
+            txt_parts = []
         for idx, entry in enumerate(pages_list):
             if not isinstance(entry, dict) or "page_no" not in entry:
                 continue
-            pno = int(entry["page_no"])
+            pno = _int_value(entry.get("page_no"), 0)
+            if pno <= 0:
+                continue
             text = entry.get("text")
             if text is None and idx < len(txt_parts):
                 text = txt_parts[idx]
             text = str(text or "")
             by_page[pno] = {
                 "text": text,
-                "characters": int(entry.get("characters", len(text))),
-                "words": int(entry.get("words", len(text.split()))),
+                "characters": _int_value(entry.get("characters"), len(text)),
+                "words": _int_value(entry.get("words"), len(text.split())),
             }
             if pno not in sample_pages:
                 sample_pages.append(pno)
         per_engine[eng] = by_page
     return [
         {
-            "page_no": int(pno),
-            "rapidocr": per_engine["rapidocr"].get(int(pno)),
-            "tesseract": per_engine["tesseract"].get(int(pno)),
+            "page_no": pno,
+            "rapidocr": per_engine["rapidocr"].get(pno),
+            "tesseract": per_engine["tesseract"].get(pno),
         }
         for pno in sample_pages
     ]
@@ -457,9 +479,9 @@ def save_settings(
                     import_config(project) != import_config(updated)
                     or project["source_dir"] != updated["source_dir"]
                 ):
-                    db.update_project(
+                    db.bump_status(
                         project_id,
-                        status="needs_import",
+                        "needs_import",
                         import_config=project["import_config"]
                         or import_config(project),
                     )
@@ -479,7 +501,7 @@ def save_settings(
                     any(curl_enabled(updated, page) for page in pages)
                     and project["ocr_language"] != updated["ocr_language"]
                 ):
-                    db.update_project(project_id, status="needs_preprocess")
+                    db.bump_status(project_id, "needs_preprocess")
                 elif any(
                     project[key] != updated[key]
                     for key in (
@@ -489,14 +511,14 @@ def save_settings(
                         "export_markdown",
                     )
                 ):
-                    db.update_project(project_id, status="needs_ocr")
+                    db.bump_status(project_id, "needs_ocr")
                 elif (
                     any(project[key] != updated[key] for key in ("title", "author"))
                     and project["status"] in ("done", "pdf_built", "needs_pdf")
                 ):
                     # PDF metadata (pdf_key) includes title/author; keep more
                     # urgent pending states (needs_import/preprocess/ocr).
-                    db.update_project(project_id, status="needs_pdf")
+                    db.bump_status(project_id, "needs_pdf")
             pending_import = start_import == "1"
             # Save the manifest BEFORE launching the import job so the job
             # thread cannot race the post-edit manifest write.
@@ -572,8 +594,8 @@ def upload_calibration(
         flatfield_name=filename,
         flatfield_hash=hashlib.sha256(contents).hexdigest(),
         flatfield_page=None,
-        status="calibration_changed",
     )
+    db.bump_status(project_id, "calibration_changed")
     return redirect_project(
         project_id,
         "White-sheet reference saved separately. Process the book to apply it",
@@ -598,8 +620,8 @@ def remove_calibration(project_id: int):
         flatfield_name="",
         flatfield_hash="",
         flatfield_page=None,
-        status="calibration_changed",
     )
+    db.bump_status(project_id, "calibration_changed")
     (Path(project["root_dir"]) / "calibration" / "white-sheet.jpg").unlink(
         missing_ok=True
     )
@@ -697,12 +719,23 @@ def output_file(project_id: int, filename: str, download: int = 0):
         "book.md": ("book.md", md_filename),
         md_filename: ("book.md", md_filename),
     }
+    if filename not in alias_map:
+        if not re.fullmatch(r"compare-(?:rapidocr|tesseract)\.(?:pdf|txt)", filename):
+            raise HTTPException(status_code=404, detail="File not found")
     target_name, download_name = alias_map.get(filename, (filename, filename))
     path = (out_dir / target_name).resolve()
     if not path.is_relative_to(out_dir) or not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+    media_suffix = path.suffix.lower()
+    if media_suffix not in (".pdf", ".txt", ".md"):
+        raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(
         path,
         filename=download_name,
+        media_type={
+            ".pdf": "application/pdf",
+            ".txt": "text/plain; charset=utf-8",
+            ".md": "text/markdown; charset=utf-8",
+        }[media_suffix],
         content_disposition_type="attachment" if download else "inline",
     )

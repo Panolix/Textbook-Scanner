@@ -97,6 +97,21 @@ def bundle_inputs(root: Path):
         "pikepdf",
         "webview",
         "uvicorn",
+        # Runtime dependencies that PyInstaller may miss because Starlette /
+        # OCRmyPDF / plugin loaders import them lazily or dynamically.
+        "python_multipart",
+        "multipart",
+        "pdfminer",
+        "fpdf",
+        "fontTools",
+        "pydantic",
+        "pydantic_core",
+        "fastapi",
+        "starlette",
+        "jinja2",
+        "markupsafe",
+        "anyio",
+        "cv2_enumerate_cameras",
     ]
     # pythonnet/clr_loader only exist on Windows (pywebview's EdgeChromium/WinForms backend).
     if sys.platform == "win32":

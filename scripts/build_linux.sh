@@ -160,10 +160,15 @@ exec "$HERE/usr/bin/textbook-scanner" "$@"
 EOF
 chmod +x "$APP_DIR/AppRun"
 APPIMAGETOOL="${APPIMAGETOOL:-$WORK/appimagetool-x86_64.AppImage}"
+APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03}"
 if [[ ! -x "$APPIMAGETOOL" ]]; then
   curl -fsSL --retry 3 -o "$APPIMAGETOOL" \
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
   chmod +x "$APPIMAGETOOL"
+fi
+if ! printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$APPIMAGETOOL" | sha256sum -c --status -; then
+  echo "appimagetool SHA-256 verification failed (expected $APPIMAGETOOL_SHA256)" >&2
+  exit 1
 fi
 rm -f "$APPIMAGE"
 if ! ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" "$APP_DIR" "$APPIMAGE" >"$WORK/appimagetool.log" 2>&1; then

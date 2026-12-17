@@ -310,7 +310,7 @@ async def capture_start(request: Request):
             split_spreads=split_spreads,
             auto_refocus=auto_refocus,
             auto_capture=auto_capture,
-            capture_dir=auto_dir,
+            capture_dir=auto_dir if auto_dir is not None else "",
             enabled=enabled,
             manual_focus=manual_focus,
         )
@@ -359,7 +359,7 @@ async def capture_config(request: Request):
             split_spreads=split_spreads,
             auto_refocus=body.get("auto_refocus"),
             auto_capture=body.get("auto_capture"),
-            capture_dir=auto_dir,
+            capture_dir=auto_dir if auto_dir is not None else "",
             enabled=body.get("enabled"),
             manual_focus=body.get("manual_focus"),
         )
@@ -391,18 +391,25 @@ async def capture_snap(request: Request):
     src = _source_check(proj)
     if not src["ok"]:
         raise HTTPException(status_code=400, detail=src["error"])
-    if db.has_active_job(int(proj["id"])):
-        raise HTTPException(
-            status_code=409,
-            detail="Wait for the current job before changing this book",
-        )
+    pid = int(proj["id"])
+    source_path = src["path"]
+
+    def _capture_and_mark() -> dict:
+        # Serialize with job edits: a job cannot start between the active-job
+        # check and publishing the captured page, and the book status update
+        # commits atomically under the same edit lock.
+        with manager.edit(pid):
+            result = mgr.capture_to(source_path)
+            db.update_project(pid, status="needs_import")
+            result["folder_pages"] = _count_pages(source_path)
+            return result
+
     try:
-        result = await run_in_threadpool(mgr.capture_to, src["path"])
+        result = await run_in_threadpool(_capture_and_mark)
+    except ProjectBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except CameraError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # Subsequent "Import & Process" must pick up newly captured photos.
-    _update_project_guarded(int(proj["id"]), status="needs_import")
-    result["folder_pages"] = _count_pages(src["path"])
     return JSONResponse(result)
 
 

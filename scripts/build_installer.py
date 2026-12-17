@@ -36,7 +36,10 @@ def main():
         raise SystemExit("Source version and verified release manifest must agree")
     exe, bootstrapper = args.exe.resolve(), args.webview2_bootstrapper.resolve()
     if sha256(exe) != manifest["app_sha256"]:
-        raise SystemExit("App executable does not match the tested release checksum")
+        raise SystemExit(
+            "App executable does not match the tested release checksum "
+            "(run scripts/refresh_release_manifest.py --exe <built exe> first)"
+        )
     # Verify Authenticode as well as the independently pinned app checksum.
     # Pass the path through the environment instead of PowerShell command interpolation.
     env = os.environ.copy()

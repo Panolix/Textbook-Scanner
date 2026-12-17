@@ -332,7 +332,12 @@ def mesh_is_safe(displacement: np.ndarray) -> bool:
         return False
     dx, dy = displacement[..., 0], displacement[..., 1]
     if (
-        max(float(np.abs(dx[:, [0, -1]]).max()), float(np.abs(dy[[0, -1], :]).max()))
+        max(
+            float(np.abs(dx[:, [0, -1]]).max()),
+            float(np.abs(dx[[0, -1], :]).max()),
+            float(np.abs(dy[:, [0, -1]]).max()),
+            float(np.abs(dy[[0, -1], :]).max()),
+        )
         > 0.01
     ):
         return False

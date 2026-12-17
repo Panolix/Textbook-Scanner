@@ -158,15 +158,14 @@ def ocr_document(
             names.append("PP-OCRv6_rec_medium.onnx")
         for name in names:
             ensure_file("rapidocr", name, getattr(ctx, "check_cancelled", None))
-    if not (settings.LAYOUT_DIR / "PP-DocLayoutV4.onnx").is_file():
-        try:
-            ensure_file(
-                "layout", "PP-DocLayoutV4.onnx", getattr(ctx, "check_cancelled", None)
-            )
-        except Exception as exc:  # noqa: BLE001 - fall back to geometric XY-cut offline
-            ctx.log(
-                f"Layout model unavailable ({exc}); using geometric layout fallback"
-            )
+    try:
+        ensure_file(
+            "layout", "PP-DocLayoutV4.onnx", getattr(ctx, "check_cancelled", None)
+        )
+    except Exception as exc:  # noqa: BLE001 - fall back to geometric XY-cut offline
+        ctx.log(
+            f"Layout model unavailable ({exc}); using geometric layout fallback"
+        )
     if engine == "tesseract":
         _ensure_tessdata()
         if not settings.find_tesseract():
@@ -310,7 +309,8 @@ def _retry_before_curl(project, pages, failed, directory, engine, languages, ctx
     selected = {}
     for index in failed:
         page = pages[index]
-        if "smart_dewarped" not in page["flags"].split(","):
+        page_flags = set(page["flags"].split(","))
+        if not page_flags.intersection(("smart_dewarped", "neural_dewarped")):
             continue
         before, report_path = dewarp_paths(root, page)
         report = read_json(report_path)
@@ -482,7 +482,7 @@ def _build_structured_markdown(
                 heading = _clean_heading_text(body) or re.sub(r"\s+", " ", body)
                 lines.append(f"#### {heading}")
             elif label == "figure_title":
-                lines.append(f"*{re.sub(r'\\s+', ' ', body)}*")
+                lines.append(f"*{re.sub(r'[\s\u00a0]+', ' ', body)}*")
             elif label in ("aside_text", "abstract"):
                 lines.extend(f"> {line}" if line else ">" for line in body.splitlines())
             else:
@@ -831,7 +831,9 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             )
             promote.insert(1, (md_temp, root / "out/book.md"))
         else:
-            (root / "out/book.md").unlink(missing_ok=True)
+            # Defer removing a stale Markdown export until the rest of the
+            # publish transaction succeeds; rollback restores the snapshot.
+            promote.append((None, root / "out/book.md"))
         old_files = {}
         completed = []
         for _, destination in promote:
@@ -842,7 +844,10 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         try:
             for source, destination in promote:
                 checkpoint(ctx)
-                source.replace(destination)
+                if source is None:
+                    destination.unlink(missing_ok=True)
+                else:
+                    source.replace(destination)
                 completed.append(destination)
         except BaseException:
             for destination in reversed(completed):

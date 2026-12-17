@@ -1,6 +1,6 @@
 [project]
 name = "textbook-scanner"
-version = "1.6.2"
+version = "1.6.3"
 description = "Local-first desktop app (Windows, macOS Apple Silicon, Linux) that turns camera photos of textbook pages into searchable, bookmarked PDFs."
 readme = "README.md"
 license = "CC-BY-NC-SA-4.0"
@@ -10,22 +10,22 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "cv2-enumerate-cameras>=1.4.0",
-    "fastapi>=0.165.0",
-    "fuji-tether>=0.3.9",
+    "fastapi>=0.168.3",
+    "fuji-tether>=0.3.10",
     "img2pdf>=0.6.3",
     "jinja2>=3.1.6",
     "numpy>=2.5.5",
-    "ocrmypdf[rapidocr]>=17.14.2",
+    "ocrmypdf[rapidocr]>=17.15.1",
     "onnxruntime-directml>=1.24.4; sys_platform == 'win32'",
     "onnxruntime>=1.32.0; sys_platform != 'win32'",
     "opencv-python-headless>=5.1.0.95",
     "pillow>=13.0.0",
-    "pypdf>=7.1.1",
+    "pypdf>=7.4.1",
     "pypdfium2>=5.15.2",
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.36",
     "pywebview>=6.2.1",
     "requests>=2.34.2",
-    "uvicorn[standard]>=0.54.0",
+    "uvicorn[standard]>=0.58.0",
 ]
 
 [project.optional-dependencies]
@@ -42,12 +42,12 @@ Releases = "https://github.com/Panolix/Textbook-Scanner/releases"
 Issues = "https://github.com/Panolix/Textbook-Scanner/issues"
 
 [build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16.2",
+    "httpx2>=2.18.1",
     "pyinstaller>=6.22.3",
 ]
 
@@ -57,8 +57,11 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-fuji-tether = { path = "packaging/tether/fuji_tether-0.3.9-py3-none-any.whl" }
+fuji-tether = { path = "packaging/tether/fuji_tether-0.3.10-py3-none-any.whl" }
 
 [tool.ruff.lint]
 select = ["E", "F"]
 ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
