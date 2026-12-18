@@ -539,7 +539,7 @@ dependencies = [
     { name = "pillow" },
 ]
 wheels = [
-    { filename = "fuji_tether-1.0.0-py3-none-any.whl", hash = "sha256:b33c90dbe033f9041fdd6c907bf21e044a85ce2de0962afeb9247be7b5f73f62" },
+    { filename = "fuji_tether-1.0.0-py3-none-any.whl", hash = "sha256:404392e67bc2c3b1049a36e79b6a472fcdffc99046c72917c7fc35d34b501844" },
 ]
 
 [package.metadata]

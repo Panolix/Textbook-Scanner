@@ -136,10 +136,6 @@
         <input id="cap-wifi-ip" type="text" placeholder="Auto-discover if blank" spellcheck="false" autocomplete="off">
       </label>
       <div class="capture-toggles" role="group" aria-label="Capture options">
-        <label class="capture-toggle" title="Auto-split two-page spreads into left/right pages; centered single pages or covers stay single. Off = treat every photo as one single page.">
-          <input type="checkbox" id="chk-spreads" {% if not project or project['split_spreads'] %}checked{% endif %}>
-          <span>Spread mode</span>
-        </label>
         <label class="capture-toggle" title="Live page, focus, lighting, hand and glare checks">
           <input type="checkbox" id="chk-enabled" checked>
           <span>Live analysis</span>
@@ -184,7 +180,6 @@
   const wifiIpField = document.getElementById("cap-wifi-ip-field");
   const wifiIpInput = document.getElementById("cap-wifi-ip");
   const formatSel = document.getElementById("cap-format");
-  const spreadsChk = document.getElementById("chk-spreads");
   const enabledChk = document.getElementById("chk-enabled");
   const refocusChk = document.getElementById("chk-refocus");
   const manualChk = document.getElementById("chk-manual");
@@ -269,15 +264,6 @@
   function setMsg(text, isErr) {
     feedback.textContent = text || "";
     feedback.style.color = isErr ? "var(--bad)" : "var(--muted)";
-  }
-
-  const newBookSpreads = document.getElementById("new-book-spreads");
-  if (newBookSpreads && spreadsChk) {
-    const syncNewBookSpreads = () => {
-      newBookSpreads.value = spreadsChk.checked ? "1" : "";
-    };
-    spreadsChk.addEventListener("change", syncNewBookSpreads);
-    syncNewBookSpreads();
   }
 
   function updatePageCount(n) {
@@ -522,7 +508,7 @@
           sdk_transport: conn.sdk_transport,
           wifi_ip: wifiIpInput ? wifiIpInput.value.trim() : "",
           capture_format: formatSel.value,
-          split_spreads: spreadsChk.checked,
+          split_spreads: true,
           enabled: enabledChk.checked,
           auto_refocus: refocusChk.checked,
           auto_capture: autoChk.checked,
@@ -623,7 +609,7 @@
       body: JSON.stringify({
         project_id: projectId(),
         capture_format: formatSel.value,
-        split_spreads: spreadsChk.checked,
+        split_spreads: true,
         enabled: enabledChk.checked,
         auto_refocus: refocusChk.checked,
         auto_capture: autoChk.checked,
@@ -641,7 +627,6 @@
   manualChk.addEventListener("change", () => { syncManualFocus(); pushConfig(); });
   syncManualFocus();
   formatSel.addEventListener("change", pushConfig);
-  spreadsChk.addEventListener("change", pushConfig);
   enabledChk.addEventListener("change", pushConfig);
   refocusChk.addEventListener("change", pushConfig);
   autoChk.addEventListener("change", pushConfig);

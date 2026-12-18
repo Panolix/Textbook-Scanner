@@ -77,7 +77,11 @@ class CaptureUITests(unittest.TestCase):
                     selected = client.get("/capture?project=1")
                     self.assertEqual(selected.status_code, 200)
                     self.assertIn("Change book", selected.text)
-                    self.assertIn('id="chk-spreads" checked', selected.text)
+                    # Live single-page vs spread detection is automatic; the
+                    # old manual Spread mode checkbox is gone, while new
+                    # camera books still default their processing split to on.
+                    self.assertNotIn('id="chk-spreads"', selected.text)
+                    self.assertNotIn("Spread mode", selected.text)
 
     def test_capture_new_book_split_spreads_parsing(self):
         from textbook_scanner import db

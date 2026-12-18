@@ -25,9 +25,23 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/tbs-macos-dmg.XXXXXX")"
 MOUNT_ROOT="$WORK/mount"
 MOUNT_DIR=""
+detach_mount() {
+  local target="$1"
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if hdiutil detach "$target" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  # Finder / Spotlight on a fresh runner can briefly hold the volume after
+  # the layout script closes its window; all writes above are synced, so a
+  # forced detach is safe and avoids failing the whole packaging job.
+  hdiutil detach "$target" -force >/dev/null 2>&1 || true
+}
 cleanup() {
   if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
-    hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || true
+    detach_mount "$MOUNT_DIR"
   fi
   rm -rf "$WORK"
 }
@@ -101,7 +115,7 @@ if [[ "$layout_ok" -ne 1 ]]; then
   echo "Failed to apply Finder layout to the VM disk image" >&2
   exit 1
 fi
-hdiutil detach "$MOUNT_DIR" >/dev/null
+detach_mount "$MOUNT_DIR"
 MOUNT_DIR=""
 
 mkdir -p dist/release
