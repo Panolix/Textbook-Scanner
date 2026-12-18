@@ -69,6 +69,7 @@ app = BUNDLE(
         "CFBundleShortVersionString": VERSION,
         "LSMinimumSystemVersion": "15.0",
         "NSCameraUsageDescription": "Textbook Scanner uses a connected camera for live page framing and tethered capture.",
+        "NSLocalNetworkUsageDescription": "Textbook Scanner uses your local network to discover and connect to Fujifilm cameras over Wi-Fi.",
         "LSApplicationCategoryType": "public.app-category.productivity",
         "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",

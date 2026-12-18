@@ -367,6 +367,7 @@ class PackagingCrossPlatformTests(unittest.TestCase):
         self.assertIn("BUNDLE(", mac_spec)
         self.assertIn("TextbookScanner.icns", mac_spec)
         self.assertIn("LSMinimumSystemVersion", mac_spec)
+        self.assertIn("NSLocalNetworkUsageDescription", mac_spec)
         linux_spec = (ROOT / "TextbookScannerLinux.spec").read_text(encoding="utf-8")
         self.assertIn("COLLECT(", linux_spec)
         self.assertIn('name="textbook-scanner"', linux_spec)
