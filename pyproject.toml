@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "cv2-enumerate-cameras>=1.4.0",
     "fastapi>=0.168.3",
-    "fuji-tether>=0.3.10",
+    "fuji-tether>=1.0.0",
     "img2pdf>=0.6.3",
     "jinja2>=3.1.6",
     "numpy>=2.5.5",
@@ -57,7 +57,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-fuji-tether = { path = "packaging/tether/fuji_tether-0.3.10-py3-none-any.whl" }
+fuji-tether = { path = "packaging/tether/fuji_tether-1.0.0-py3-none-any.whl" }
 
 [tool.ruff.lint]
 select = ["E", "F"]
