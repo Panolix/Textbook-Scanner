@@ -32,7 +32,8 @@ Prebuilt installers are available on [GitHub Releases](https://github.com/Panoli
 
 ### Windows
 
-The installer preserves `data/` and `projects/` across upgrades and installs Microsoft Edge WebView2 if it is missing. It is unsigned, so SmartScreen may show an "Unknown publisher" prompt; choose **More info → Run anyway** if you downloaded the installer from this repository. See [docs/INSTALLER.md](docs/INSTALLER.md) for installer details.
+The installer preserves `data/` and `projects/` across upgrades and installs Microsoft Edge WebView2 if it is missing. It is unsigned, so Windows
+SmartScreen may show an "Unknown publisher" prompt; choose **More info → Run anyway** if you downloaded the installer from this repository. See [docs/INSTALLER.md](docs/INSTALLER.md) for installer details.
 
 ### macOS
 
