@@ -54,12 +54,6 @@ fi
 
 ditto "$APP" "$WORK/dmg/Textbook Scanner.app"
 ln -s /Applications "$WORK/dmg/Applications"
-cp assets/TextbookScanner.icns "$WORK/dmg/.VolumeIcon.icns"
-if command -v SetFile >/dev/null 2>&1; then
-  SetFile -c icnC "$WORK/dmg/.VolumeIcon.icns" || true
-  SetFile -a C "$WORK/dmg" || true
-fi
-
 VOLNAME="Textbook Scanner"
 APP_NAME="Textbook Scanner.app"
 RW_DMG="$WORK/rw.dmg"
@@ -68,6 +62,11 @@ hdiutil create -volname "$VOLNAME" -srcfolder "$WORK/dmg" -ov -format UDRW "$RW_
 MOUNT_DIR="$MOUNT_ROOT/$VOLNAME"
 mkdir -p "$MOUNT_DIR"
 hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" >/dev/null
+cp assets/TextbookScanner.icns "$MOUNT_DIR/.VolumeIcon.icns"
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns" || true
+  SetFile -a C "$MOUNT_DIR" || true
+fi
 layout_ok=0
 for attempt in 1 2 3; do
   if osascript <<EOF
