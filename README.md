@@ -13,48 +13,51 @@ Textbook Scanner turns photos of textbook pages into clean, searchable PDFs offl
 
 ## Features
 
-- **Book workflow** — setup (title, author, spread splitting, page size, DPI, cleanup options and an optional white-sheet light reference), process and review, then export a searchable PDF with clickable bookmarks, a plain-text sidecar (`book.txt`) and optional structured Markdown.
-- **Review tools** — live progress and activity log, flagged-page filter, approve/rotate/compare shortcuts, draggable margin crop, four-corner re-crop, spread-split overrides and a side-by-side **Compare OCR** view.
-- **Built-in camera capture** — the **Camera** tab uses the bundled `fuji-tether` engine for **Create new book** / **Add to existing book** workflows, connection modes (Auto, HDMI + USB, USB, Wi-Fi with optional camera IP), live page-quad and spine overlays, readiness checks (Page, Focus, Light, Steady, Hands, Glare), Manual lens, auto-refocus, live analysis and auto-capture toggles (with bundled palm/handpose/corner live-vision models in packaged builds).
-- **Geometry and cleanup** — curved-boundary cropping, spine/gutter splitting, Coons mesh rectification, curl flattening with guarded neural UVDoc unwarping, illumination leveling, glare reduction and orientation consensus.
-- **Offline OCR** — bundled RapidOCR (PP-OCRv6) with DirectML on Windows, CoreML on Apple Silicon, optional CUDA where `onnxruntime-gpu` is installed, and CPU fallback, plus optional Tesseract 5 (`deu`, `eng`, `deu+eng`).
-- **Safe by default** — original photos are never modified or deleted; cached pages survive restarts; failed pages block PDF replacement; the newest five PDFs stay in `history/pdf/`; ZIP backup/restore is checksum-verified.
+- **Book workflow.** Setup (title, author, spread splitting, page size, DPI, cleanup options and an optional white-sheet light reference), process and review, then export a searchable PDF with clickable bookmarks, a plain-text sidecar (`book.txt`) and optional structured Markdown.
+- **Review tools.** Live progress and activity log, flagged-page filter, approve/rotate/compare shortcuts, draggable margin crop, four-corner re-crop, spread-split overrides and a side-by-side **Compare OCR** view.
+- **Built-in camera capture.** The **Camera** tab uses the bundled `fuji-tether` engine for **Create new book** / **Add to existing book** workflows, connection modes (Auto, HDMI + USB, USB, Wi-Fi with optional camera IP), live page-quad and spine overlays, readiness checks (Page, Focus, Light, Steady, Hands, Glare), Manual lens, auto-refocus, live analysis and auto-capture toggles (with bundled palm/handpose/corner live-vision models in packaged builds).
+- **Geometry and cleanup.** Curved-boundary cropping, spine/gutter splitting, Coons mesh rectification, curl flattening with guarded neural UVDoc unwarping, illumination leveling, glare reduction and orientation consensus.
+- **Offline OCR.** Bundled RapidOCR (PP-OCRv6) with DirectML on Windows, CoreML on Apple Silicon, optional CUDA where `onnxruntime-gpu` is installed, and CPU fallback, plus optional Tesseract 5 (`deu`, `eng`, `deu+eng`).
+- **Safe by default.** Original photos are never modified or deleted; cached pages survive restarts; failed pages block PDF replacement; the newest five PDFs stay in `history/pdf/`; ZIP backup/restore is checksum-verified.
 
 ## Installation
 
-Prebuilt packages are on [GitHub Releases](https://github.com/Panolix/Textbook-Scanner/releases/latest); verify them against the attached `SHA256SUMS*.txt` files.
+Prebuilt installers are available on [GitHub Releases](https://github.com/Panolix/Textbook-Scanner/releases/latest):
 
-### Windows (x64)
+| Platform | Installer |
+| --- | --- |
+| Windows x64 | `TextbookScanner-<version>-windows-x64-setup.exe` — per-user Inno Setup wizard |
+| macOS 15+ (Apple Silicon) | `TextbookScanner_<version>_arm64.dmg` — drag **Textbook Scanner.app** to Applications |
+| Linux x64 (Debian/Ubuntu) | `TextbookScanner_<version>_amd64.deb` |
 
-- **Installer:** `TextbookScanner-<version>-windows-x64-setup.exe` — per-user Inno Setup installer that preserves `data/` and `projects/` across upgrades and installs WebView2 if missing.
-- **Portable:** `TextbookScanner-<version>-Windows-x64.zip`.
+### Windows
 
-*Note:* installers are unsigned, so Windows
-SmartScreen may show an "Unknown publisher" prompt. Verify the SHA-256 checksum first. See [docs/INSTALLER.md](docs/INSTALLER.md).
+The installer preserves `data/` and `projects/` across upgrades and installs Microsoft Edge WebView2 if it is missing. It is unsigned, so SmartScreen may show an "Unknown publisher" prompt; choose **More info → Run anyway** if you downloaded the installer from this repository. See [docs/INSTALLER.md](docs/INSTALLER.md) for installer details.
 
-### macOS 15+ (Apple Silicon)
+### macOS
 
-Download `TextbookScanner_<version>_arm64.dmg`, open it and drag **Textbook Scanner.app** to **Applications**. The app runs natively on Apple Silicon (CoreML) in a native WKWebView window. Intel Macs are not supported (1.5.1 was the last Intel-compatible release). Builds are ad-hoc signed: right-click → **Open** on first launch, or run:
+Open the DMG and drag **Textbook Scanner.app** to **Applications**. The app runs natively on Apple Silicon (CoreML) in a native WKWebView window; Intel Macs are not supported. Builds are ad-hoc signed, so right-click → **Open** on first launch, or run:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"
 ```
 
-### Linux (x86_64, glibc 2.34+)
+### Linux
 
-- **Debian / Ubuntu:** `sudo apt install ./TextbookScanner_<version>_amd64.deb`
-- **Fedora / RHEL / openSUSE:** `sudo dnf install ./TextbookScanner-<version>-1.x86_64.rpm`
-- **AppImage:** `chmod +x TextbookScanner_<version>_amd64.AppImage && ./TextbookScanner_<version>_amd64.AppImage`
-- **Portable tarball:** extract `TextbookScanner-<version>-Linux-x86_64.tar.gz`, enter the `TextbookScanner` folder and run `./textbook-scanner`.
+Install the Debian package with:
 
-App data (`projects/` and `data/`) lives next to the binary in portable builds, or in the OS user-data directory (`%LOCALAPPDATA%\Textbook Scanner`, `~/Library/Application Support/Textbook Scanner`, `$XDG_DATA_HOME/textbook-scanner`) for installed/macOS bundles. See [docs/PLATFORMS.md](docs/PLATFORMS.md) for platform details.
+```bash
+sudo apt install ./TextbookScanner_<version>_amd64.deb
+```
+
+App data (`projects/` and `data/`) lives in the OS user-data directory (`%LOCALAPPDATA%\Textbook Scanner`, `~/Library/Application Support/Textbook Scanner`, `$XDG_DATA_HOME/textbook-scanner`) for installed/macOS bundles. See [docs/PLATFORMS.md](docs/PLATFORMS.md) for platform details.
 
 ## Quick start
 
-1. **Add photos** — create a book from **Books** with a camera photo folder, or capture directly into a new or existing book from the **Camera** tab.
-2. **Configure** — check **1. Setup & options** (spread splitting, page proportions, 300 DPI, auto-rotate, Auto-crop to paper edges, curl correction, 75% lighting leveling) and optionally add a blank white-sheet reference photo.
-3. **Process and review** — click **Start processing**. For flagged pages, drag corners, adjust splits, rotate, exclude or add expected OCR phrases, then **Reprocess changes** (cached pages are reused).
-4. **Export** — open or **Save PDF…** from **3. Ready output**, or set a **Finished PDF output folder** in **Settings** for automatic non-overwriting exports.
+1. **Add photos.** Create a book from **Books** with a camera photo folder, or capture directly into a new or existing book from the **Camera** tab.
+2. **Configure.** Check **1. Setup & options** (spread splitting, page proportions, 300 DPI, auto-rotate, Auto-crop to paper edges, curl correction, 75% lighting leveling) and optionally add a blank white-sheet reference photo.
+3. **Process and review.** Click **Start processing**. For flagged pages, drag corners, adjust splits, rotate, exclude or add expected OCR phrases, then **Reprocess changes** (cached pages are reused).
+4. **Export.** Open or **Save PDF…** from **3. Ready output**, or set a **Finished PDF output folder** in **Settings** for automatic non-overwriting exports.
 
 ## Build from source
 
@@ -78,7 +81,7 @@ uv run --locked python -m unittest discover -s tests -v
 uv tool run ruff check src tests desktop.py
 bash scripts/build_macos.sh                 # macOS arm64 .app + ZIP
 bash scripts/make_macos_dmg.sh              # Apple Silicon macOS DMG
-bash scripts/build_linux.sh                 # Linux .deb / .AppImage / .rpm / .tar.gz
+bash scripts/build_linux.sh                 # local Linux packages (.deb / .AppImage / .rpm / .tar.gz)
 ```
 
 Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEXTBOOK_SCANNER_MODELS` (shared model cache), `TEXTBOOK_SCANNER_BROWSER=1` (force browser mode), `TEXTBOOK_SCANNER_FORCE_CPU=1`. Windows executable and Inno Setup steps are in [docs/INSTALLER.md](docs/INSTALLER.md).
@@ -91,7 +94,7 @@ Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEX
 
 ## Documentation
 
-- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.6.3](docs/RELEASE_1.6.3.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
+- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.0.0](docs/RELEASE_1.0.0.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
 - [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License

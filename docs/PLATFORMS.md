@@ -6,9 +6,9 @@ every supported OS**:
 
 | Platform | Native window | Inference acceleration | Packaged output |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | WebView2 via pywebview/WinForms (already required by the installer) | DirectML by default; CUDA optional (`scripts/setup_gpu_studio.ps1`) | Single-file `Textbook Scanner.exe`, installer, portable ZIP |
+| Windows 10/11 x64 | WebView2 via pywebview/WinForms (already required by the installer) | DirectML by default; CUDA optional (`scripts/setup_gpu_studio.ps1`) | Single-file `Textbook Scanner.exe`, installer |
 | macOS 15+ on Apple Silicon (M1 or newer) | WKWebView via pywebview/PyObjC | **CoreML** execution provider (GPU, Neural Engine, CPU; automatic CPU fallback) | `dist/release/TextbookScanner_<version>_arm64.dmg` (single arm64 app bundle with CoreML) |
-| Linux x86_64 (glibc 2.34+) | Qt WebEngine via pywebview + PySide6 (bundled in the packaged build) | CPU (ONNX Runtime CPU EP) | `TextbookScanner_<version>_amd64.deb`, `TextbookScanner_<version>_amd64.AppImage`, `TextbookScanner-<version>-1.x86_64.rpm`, portable `TextbookScanner-<version>-Linux-x86_64.tar.gz` |
+| Linux x86_64 (glibc 2.34+) | Qt WebEngine via pywebview + PySide6 (bundled in the packaged build) | CPU (ONNX Runtime CPU EP) | `TextbookScanner_<version>_amd64.deb` (local builds can also create AppImage, RPM and tarball) |
 
 The desktop launcher (`desktop.py`) still falls back to the default browser if
 no native backend can start on macOS/Linux, or when `TEXTBOOK_SCANNER_BROWSER=1`
@@ -239,9 +239,10 @@ license notices (`licenses/LGPL-3.0.txt`, `qt-linux-notice.txt`), icon and a
   (optional per-user `scripts/install_linux.sh`).
 - `SHA256SUMS-linux-x86_64.txt` — checksums of all four assets.
 
-Published builds are attached to the GitHub release by
-`.github/workflows/release-unix.yml` (`ubuntu-22.04` runner, glibc 2.35
-baseline, compatible with the x86_64 glibc 2.34+ requirement).
+The GitHub release publishes `TextbookScanner_<version>_amd64.deb`; the other
+formats are available from local builds with `scripts/build_linux.sh`.
+The workflow runs on `ubuntu-22.04` (glibc 2.35 baseline, compatible with the
+x86_64 glibc 2.34+ requirement).
 
 Install a package:
 

@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux x86_64 packages (.deb, .AppImage, .rpm, tarball)
+    name: Linux x86_64 package (.deb)
     permissions:
       contents: write
     runs-on: ubuntu-22.04
@@ -71,11 +71,7 @@ jobs:
           gh release view "$TAG" >/dev/null
           VERSION="${TAG#v}"
           gh release upload "$TAG" \
-            "dist/release/TextbookScanner-${VERSION}-Linux-x86_64.tar.gz" \
             "dist/release/TextbookScanner_${VERSION}_amd64.deb" \
-            "dist/release/TextbookScanner_${VERSION}_amd64.AppImage" \
-            "dist/release/TextbookScanner-${VERSION}-1.x86_64.rpm" \
-            dist/release/SHA256SUMS-linux-x86_64.txt \
             --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'
 
@@ -152,11 +148,7 @@ jobs:
           done
           gh release view "$TAG" >/dev/null
           VERSION="${TAG#v}"
-          # Replace the earlier arm64 payload ZIP with the installable DMG.
-          gh release delete-asset "$TAG" "TextbookScanner-${VERSION}-macOS-arm64.zip" --yes || true
-          gh release delete-asset "$TAG" "SHA256SUMS-macos-arm64.txt" --yes || true
           gh release upload "$TAG" \
             "dist/release/TextbookScanner_${VERSION}_arm64.dmg" \
-            dist/release/SHA256SUMS-macos-arm64.txt \
             --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'

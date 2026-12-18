@@ -5,23 +5,18 @@ Each tagged release publishes installers and packages for Windows, macOS and Lin
 follow the version being released:
 
 - **Windows:** `TextbookScanner-<version>-windows-x64-setup.exe` (per-user Inno Setup
-  installer) and `TextbookScanner-<version>-Windows-x64.zip` (portable app and
-  documentation), built by `.github/workflows/release.yml`.
+  wizard), built by `.github/workflows/release.yml`.
 - **macOS 15+ (Apple Silicon / arm64):** `TextbookScanner_<version>_arm64.dmg`
   — drag `Textbook Scanner.app` to Applications; a single native arm64 (CoreML)
   app bundle, built by `.github/workflows/release-unix.yml`. Intel Macs are not
-  supported (1.5.1 was the last Intel-compatible release).
-- **Linux x86_64:** `TextbookScanner_<version>_amd64.deb`,
-  `TextbookScanner_<version>_amd64.AppImage`,
-  `TextbookScanner-<version>-1.x86_64.rpm`, and portable
-  `TextbookScanner-<version>-Linux-x86_64.tar.gz`, built by the same workflow.
-- **Checksums:** per-platform checksum files are attached to each release:
-  `SHA256SUMS.txt` for the Windows assets, `SHA256SUMS-macos-arm64.txt` for the
-  macOS DMG, and `SHA256SUMS-linux-x86_64.txt` for the Linux packages.
+  supported.
+- **Linux x86_64 (Debian/Ubuntu):** `TextbookScanner_<version>_amd64.deb`, built by
+  the same workflow. Local builds can also produce AppImage, RPM and tarball
+  packages with `scripts/build_linux.sh`.
 
 The Windows workflow refreshes the `packaging/release-manifest.json` payload hash,
 runs the packaged app and installer install/upgrade/native-startup/uninstall smoke,
-and uploads the setup executable, portable ZIP and Windows checksums. No user book
+and uploads the setup executable. No user book
 photos, private models or application databases are added by the installer or
 packaging steps.
 
@@ -133,16 +128,14 @@ The workflow:
 4. builds the single-file payload with PyInstaller;
 5. refreshes `packaging/release-manifest.json` with the CI payload hash;
 6. installs pinned Inno Setup 6.7.3 and the Microsoft WebView2 bootstrapper;
-7. builds `TextbookScanner-<version>-windows-x64-setup.exe`, the portable ZIP
-   and `SHA256SUMS.txt`;
+7. builds `TextbookScanner-<version>-windows-x64-setup.exe` (plus a local portable
+   ZIP for smoke testing);
 8. runs the silent install/upgrade/uninstall smoke without the native window;
-9. uploads the installer, portable ZIP and `SHA256SUMS.txt` to the GitHub
-   release titled `Textbook Scanner v<version>`, appending the actual CI
-   checksums to the release notes.
+9. uploads only the installer to the GitHub release titled
+   `Textbook Scanner v<version>`.
 
 `workflow_dispatch` can rebuild an existing tag, but the tag must exist. The
-hashes in this document describe the locally verified build; use the release's
-`SHA256SUMS.txt` for the exact published assets. The native-window launch is
+hashes in this document describe the locally verified build. The native-window launch is
 verified locally rather than on the hosted runner. The current release can also
 be built and published locally with the sequence above plus `gh release upload`.
 

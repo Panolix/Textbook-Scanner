@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "1.6.3"
+  #define AppVersion "1.0.0"
 #endif
 #ifndef AppExe
   #error Supply /DAppExe with the verified single-file release executable
@@ -17,6 +17,7 @@ AppId={code:GetAppId}
 UsePreviousLanguage=no
 AppName=Textbook Scanner
 AppVersion={#AppVersion}
+AppVerName=Textbook Scanner {#AppVersion}
 AppPublisher=Panagiotis Smponias
 AppPublisherURL=https://github.com/Panolix/Textbook-Scanner
 AppSupportURL=https://github.com/Panolix/Textbook-Scanner/issues
@@ -32,7 +33,6 @@ DisableDirPage=no
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 WizardStyle=modern
-InfoBeforeFile=INSTALLATION.txt
 LicenseFile=..\LICENSE
 UninstallDisplayIcon={app}\Textbook Scanner.exe
 SetupIconFile=..\assets\TextbookScanner.ico
