@@ -881,6 +881,14 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
     page may be bright paper *or* any sustained non-background content (dark
     full-bleed photo pages), and the edge position is snapped to the strongest
     local LAB gradient.
+
+    Besides the primary (bright-content) edge, every scan line records the
+    first background->content transition whose inward content is dark but
+    clearly distinct from the background chromaticity. The primary scan gate
+    rejects dark inward content, so on a dark full-bleed page it can skip the
+    real desk->page edge and stop at a later change inside the photo (e.g.
+    water/land). The recorded dark transitions let the side fitter recover the
+    real edge when the primary fit leaves non-background content outside it.
     """
     h, w = image.shape[:2]
     lab = cv2.GaussianBlur(
@@ -899,7 +907,7 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
         start: int,
         end: int,
         step: int,
-    ) -> int | None:
+    ) -> tuple[int | None, int | None]:
         bg = np.median(background, axis=0)
         bg_chroma = bg[1:3] - 128.0
         raw_distance = np.linalg.norm(profile - bg, axis=1)
@@ -914,6 +922,17 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
             (chroma_distance <= 11.0) & (ratio >= 0.30) & (ratio <= 0.97)
         )
         length = len(profile)
+
+        def snap(idx: int) -> int:
+            edge = idx
+            lo = max(1, edge - 5)
+            hi = min(length - 1, edge + 6)
+            if hi - lo >= 2:
+                grad = edge_line[lo:hi]
+                edge = lo + int(np.argmax(grad))
+            return int(edge)
+
+        dark_edge = None
         for idx in range(start, end, step):
             probe = [idx + k * step for k in range(4)]
             if any(pos < 0 or pos >= length for pos in probe):
@@ -931,35 +950,50 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
             # regions (black cradle/clamp bars, deep desk shadows) are never
             # accepted as page content; dark full-bleed photos still carry some
             # luminance and non-background colour.
-            if inward_luma < 90.0 or (inward_luma < 150.0 and inward_nonbg < 0.65):
-                continue
-            edge = idx
-            lo = max(1, edge - 5)
-            hi = min(length - 1, edge + 6)
-            if hi - lo >= 2:
-                grad = edge_line[lo:hi]
-                edge = lo + int(np.argmax(grad))
-            return int(edge)
-        return None
+            if inward_luma >= 90.0 and not (
+                inward_luma < 150.0 and inward_nonbg < 0.65
+            ):
+                return snap(idx), dark_edge
+            if dark_edge is None and inward_luma >= 24.0 and inward_nonbg >= 0.90:
+                # Dark page content is only credible when its chromaticity is
+                # clearly not the background (rejects lit desk patches, bright
+                # wood grain and neutral dark clamps).
+                in_a = float(np.median(profile[inward, 1])) - 128.0
+                in_b = float(np.median(profile[inward, 2])) - 128.0
+                if float(np.hypot(in_a - bg_chroma[0], in_b - bg_chroma[1])) >= 18.0:
+                    dark_edge = snap(idx)
+        return None, dark_edge
 
     left: list[tuple[int, int]] = []
     right: list[tuple[int, int]] = []
     top: list[tuple[int, int]] = []
     bottom: list[tuple[int, int]] = []
+    dark: dict[str, list[tuple[int, int]]] = {
+        "left": [],
+        "right": [],
+        "top": [],
+        "bottom": [],
+    }
     for y in range(int(h * 0.04), int(h * 0.96), 4):
         row = lab[y]
-        xl = scan_line(row, row[:strip_x], ex[y], margin_x, int(w * 0.30), 1)
-        xr = scan_line(
+        xl, dl = scan_line(row, row[:strip_x], ex[y], margin_x, int(w * 0.30), 1)
+        xr, dr = scan_line(
             row, row[w - strip_x :], ex[y], w - margin_x - 1, int(w * 0.70), -1
         )
         if xl is not None:
             left.append((xl, y))
         if xr is not None:
             right.append((xr, y))
+        if dl is not None:
+            dark["left"].append((dl, y))
+        if dr is not None:
+            dark["right"].append((dr, y))
     for x in range(int(w * 0.04), int(w * 0.96), 4):
         column = lab[:, x]
-        yt = scan_line(column, column[:strip_y], ey[:, x], margin_y, int(h * 0.30), 1)
-        yb = scan_line(
+        yt, dt = scan_line(
+            column, column[:strip_y], ey[:, x], margin_y, int(h * 0.30), 1
+        )
+        yb, db = scan_line(
             column,
             column[h - strip_y :],
             ey[:, x],
@@ -971,12 +1005,70 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
             top.append((x, yt))
         if yb is not None:
             bottom.append((x, yb))
-    return {
+        if dt is not None:
+            dark["top"].append((x, dt))
+        if db is not None:
+            dark["bottom"].append((x, db))
+    result = {
         "left": np.asarray(left, np.float64).reshape(-1, 2),
         "right": np.asarray(right, np.float64).reshape(-1, 2),
         "top": np.asarray(top, np.float64).reshape(-1, 2),
         "bottom": np.asarray(bottom, np.float64).reshape(-1, 2),
     }
+    for key, points in dark.items():
+        result[f"{key}_dark"] = np.asarray(points, np.float64).reshape(-1, 2)
+    return result
+
+
+def _outside_background_fraction(small: np.ndarray, side: str, fit) -> float:
+    """Share of photo samples just outside a fitted outer edge that look like
+    frame background (desk/cradle) rather than continued page content."""
+    h, w = small.shape[:2]
+    lab = cv2.GaussianBlur(
+        cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+    )
+    strip_x = max(6, int(w * 0.015))
+    strip_y = max(6, int(h * 0.018))
+    horizontal = side in ("top", "bottom")
+    if side == "top":
+        bg = np.median(lab[:strip_y, :], axis=0)
+    elif side == "bottom":
+        bg = np.median(lab[h - strip_y :, :], axis=0)
+    elif side == "left":
+        bg = np.median(lab[:, :strip_x], axis=1)
+    else:
+        bg = np.median(lab[:, w - strip_x :], axis=1)
+    length = w if horizontal else h
+    dim = h if horizontal else w
+    hits = 0
+    total = 0
+    for t in np.linspace(length * 0.04, length * 0.96, 48):
+        coord = float(_eval_curve(fit, float(t)))
+        for depth_frac in (0.010, 0.024):
+            step = depth_frac * dim
+            if side == "top":
+                x, y = t, coord - step
+            elif side == "bottom":
+                x, y = t, coord + step
+            elif side == "left":
+                x, y = coord - step, t
+            else:
+                x, y = coord + step, t
+            total += 1
+            if not (0 <= x <= w - 1 and 0 <= y <= h - 1):
+                # Beyond the frame border: nothing but background can be there.
+                hits += 1
+                continue
+            xi = int(round(x))
+            yi = int(round(y))
+            sample = lab[yi, xi]
+            b = bg[xi] if horizontal else bg[yi]
+            raw = float(np.linalg.norm(sample - b))
+            cd = float(np.hypot(sample[1] - b[1], sample[2] - b[2]))
+            ratio = float(sample[0] / max(float(b[0]), 6.0))
+            if raw <= 14.0 or (cd <= 12.0 and 0.30 <= ratio <= 1.22):
+                hits += 1
+    return hits / max(total, 1)
 
 
 def _stabilize_fit(
@@ -1145,6 +1237,70 @@ def _fit_four_sides(
                 top_fit = _fit_curve(xs, profiles["top"][cols_t], degree=2)
             if bottom_fit is None:
                 bottom_fit = _fit_curve(xs, profiles["bottom"][cols_t], degree=2)
+    # A fitted outer edge must separate page content from background. When the
+    # primary edge leaves clearly non-background content outside it (for example
+    # a dark full-bleed photo page whose real desk->page edge was skipped by the
+    # bright-content scan gate), refit that side from its dark-transition
+    # candidates and keep the replacement only if it cleanly separates page
+    # from background. This leaves every already-consistent fit untouched.
+    fits = [left_fit, right_fit, top_fit, bottom_fit]
+    for index, side in enumerate(("left", "right", "top", "bottom")):
+        horizontal = side in ("top", "bottom")
+        dim = sh if horizontal else sw
+        curve_limit = sh * 0.035 if horizontal else sw * 0.012
+        current = fits[index]
+        if (
+            current is not None
+            and _outside_background_fraction(small, side, current) >= 0.25
+        ):
+            continue
+        dark_pts = candidates.get(f"{side}_dark")
+        if dark_pts is None or len(dark_pts) < 12:
+            continue
+        # Restrict dark-transition points to the span between the perpendicular
+        # primary edges so unrelated dark objects beside the book cannot pull
+        # the refit sideways.
+        if horizontal:
+            lf, rf = fits[0], fits[1]
+            if lf is not None and rf is not None:
+                mid_y = sh * 0.5
+                lx = float(_eval_curve(lf, mid_y))
+                rx = float(_eval_curve(rf, mid_y))
+                if rx - lx > sw * 0.30:
+                    keep = (dark_pts[:, 0] > lx - sw * 0.02) & (
+                        dark_pts[:, 0] < rx + sw * 0.02
+                    )
+                    dark_pts = dark_pts[keep]
+        else:
+            tf, bf = fits[2], fits[3]
+            if tf is not None and bf is not None:
+                mid_x = sw * 0.5
+                ty = float(_eval_curve(tf, mid_x))
+                by = float(_eval_curve(bf, mid_x))
+                if by - ty > sh * 0.30:
+                    keep = (dark_pts[:, 1] > ty - sh * 0.02) & (
+                        dark_pts[:, 1] < by + sh * 0.02
+                    )
+                    dark_pts = dark_pts[keep]
+        dark_fit = fit_points(dark_pts, horizontal, curve_limit)
+        if dark_fit is None:
+            continue
+        dark_fit = _stabilize_fit(dark_fit, sh * 0.04 if horizontal else sw * 0.015)
+        if dark_fit[3] > dim * 0.035:
+            continue
+        if current is not None:
+            mid = 0.5 * (current[1] + current[2])
+            if (
+                abs(
+                    float(_eval_curve(dark_fit, mid)) - float(_eval_curve(current, mid))
+                )
+                < dim * 0.02
+            ):
+                continue
+        if _outside_background_fraction(small, side, dark_fit) < 0.60:
+            continue
+        fits[index] = dark_fit
+    left_fit, right_fit, top_fit, bottom_fit = fits
     if any(fit is None for fit in (left_fit, right_fit, top_fit, bottom_fit)):
         return None
     return (

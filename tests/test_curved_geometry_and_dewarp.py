@@ -291,6 +291,40 @@ class StrongerDewarpTests(unittest.TestCase):
         self.assertEqual(rejected.status, "review")
         self.assertIs(rejected.image, warped)
 
+    def test_neural_dewarp_rejects_straightening_that_tilts_text(self):
+        # A grid that flattens curl but rotates the text block must be rejected
+        # by the line-alignment guard instead of trading curl for tilted lines.
+        page = flat_text_page()
+        warped, grid = warped_page_and_grid(page)
+        rows, cols = grid.shape[:2]
+        base = grid.reshape(rows, cols, 2)
+        angle = np.radians(4.0)
+        cos_a, sin_a = np.cos(angle), np.sin(angle)
+        tilt = np.zeros_like(base)
+        for iy, yn in enumerate(np.linspace(-1.0, 1.0, rows)):
+            for ix, xn in enumerate(np.linspace(-1.0, 1.0, cols)):
+                rx = cos_a * xn - sin_a * yn
+                ry = sin_a * xn + cos_a * yn
+                fx = (rx + 1.0) * 0.5 * (cols - 1)
+                fy = (ry + 1.0) * 0.5 * (rows - 1)
+                x0 = int(np.clip(np.floor(fx), 0, cols - 2))
+                y0 = int(np.clip(np.floor(fy), 0, rows - 2))
+                tx = float(np.clip(fx - x0, 0.0, 1.0))
+                ty = float(np.clip(fy - y0, 0.0, 1.0))
+                top = base[y0, x0] * (1 - tx) + base[y0, x0 + 1] * tx
+                bottom = base[y0 + 1, x0] * (1 - tx) + base[y0 + 1, x0 + 1] * tx
+                tilt[iy, ix] = top * (1 - ty) + bottom * ty
+        result = neural_dewarp_page(warped, "deu", scorer=lambda *_: PROFILE, grid=tilt)
+        self.assertEqual(result.status, "review")
+        self.assertIs(result.image, warped)
+        rejected = {trial.get("rejected") for trial in result.metrics["trials"]}
+        self.assertIn("line_alignment_worse", rejected)
+        # The same warped page without the tilt is still accepted.
+        accepted = neural_dewarp_page(
+            warped, "deu", scorer=lambda *_: PROFILE, grid=grid
+        )
+        self.assertEqual(accepted.status, "accepted")
+
     def test_neural_dewarp_native_resolution_guard_and_geometry_checks(self):
         page = flat_text_page()
         warped, grid = warped_page_and_grid(page)

@@ -167,6 +167,52 @@ class BoundaryFixTests(unittest.TestCase):
                         delta=0.14,
                     )
 
+    def test_dark_full_bleed_photo_edge_is_not_cut_at_inner_bright_band(self):
+        # Desk strip meets dark full-bleed photo content (e.g. water) that has
+        # brighter content further inside the page. The real desk->page edge
+        # must be kept instead of stopping at the inner brightness change.
+        for dark_side in ("bottom", "top"):
+            with self.subTest(dark_side=dark_side):
+                h, w = 800, 1200
+                rng = np.random.default_rng(31)
+                wood = np.array([105, 135, 170], np.float32)
+                scene = np.clip(
+                    wood[None, None, :] + rng.integers(-4, 5, (h, w, 3)), 0, 255
+                ).astype(np.uint8)
+                x0, y0, x1, y1 = 40, 45, 1160, 755
+                cv2.rectangle(scene, (x0, y0), (x1, y1), (92, 104, 118), -1)
+                mid = (y0 + y1) // 2
+                dark = (72, 46, 34)  # dark blue photo band distinct from the desk
+                bright = (190, 150, 110)
+                upper = (150, 170, 190)
+                if dark_side == "bottom":
+                    cv2.rectangle(scene, (x0, mid), (x1, y1), dark, -1)
+                    cv2.rectangle(scene, (x0, mid - 26), (x1, mid), bright, -1)
+                    cv2.rectangle(scene, (x0, y0), (x1, mid - 26), upper, -1)
+                else:
+                    cv2.rectangle(scene, (x0, y0), (x1, mid), dark, -1)
+                    cv2.rectangle(scene, (x0, mid), (x1, mid + 26), bright, -1)
+                    cv2.rectangle(scene, (x0, mid + 26), (x1, y1), upper, -1)
+                cv2.line(scene, (600, y0 + 4), (600, y1 - 4), (78, 78, 78), 3)
+
+                boundaries = pb.detect_spread_boundaries(scene)
+                self.assertIsNotNone(boundaries)
+                left, right = boundaries
+                tol = 10.0
+                if dark_side == "bottom":
+                    self.assertLess(abs(float(left.quad[3, 1]) - y1), tol)
+                    self.assertLess(abs(float(right.quad[2, 1]) - y1), tol)
+                else:
+                    self.assertLess(abs(float(left.quad[0, 1]) - y0), tol)
+                    self.assertLess(abs(float(right.quad[1, 1]) - y0), tol)
+                left_image = pb.warp_boundary_image(scene, left, None)
+                kept = (
+                    _count_color(left_image, dark, tol=45)
+                    + _count_color(left_image, bright, tol=45)
+                    + _count_color(left_image, upper, tol=45)
+                )
+                self.assertGreater(kept, 10000)
+
     def test_raw_candidate_fit_rejects_bimodal_cover_edge_jump(self):
         y = np.arange(0, 100, 1.0)
         rng = np.random.default_rng(3)
@@ -217,11 +263,11 @@ class BoundaryFixTests(unittest.TestCase):
             x1 = int((0.46 + side * 0.435) * w)
             for index in range(16):
                 y = int(0.18 * h + index * 0.042 * h)
-                cv2.line(
-                    image, (x0, y), (x1 - (index % 3) * 18, y), (52, 56, 62), 2
-                )
+                cv2.line(image, (x0, y), (x1 - (index % 3) * 18, y), (52, 56, 62), 2)
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        detection = spine_detect._spine_detect(gray, (30, 40, 580, 340), color_bgr=image)
+        detection = spine_detect._spine_detect(
+            gray, (30, 40, 580, 340), color_bgr=image
+        )
         best = detection.get("best")
         self.assertIsNotNone(best)
         self.assertLess(abs(float(best["x"]) - 320.0), 6.0)

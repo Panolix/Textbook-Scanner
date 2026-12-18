@@ -7,6 +7,7 @@ canvas, have a regular smooth mapping and pass independent readability checks.
 from __future__ import annotations
 
 import csv
+import math
 import re
 import subprocess
 import sys
@@ -633,6 +634,45 @@ def _remap_displacement(
     return warped
 
 
+def _line_chord_stats(lines: list[TextLine], width: int) -> dict:
+    """Text-baseline tilt statistics (degrees) for alignment guards.
+
+    Each line's chord angle is the angle of the straight chord between its
+    polynomial's endpoints. ``tilt_med`` is the width-weighted median absolute
+    chord angle of the dominant (long) lines; ``tilt_p90`` is the 90th
+    percentile absolute chord angle. A neural unwarp that reduces curvature
+    while rotating or shearing the text block raises these values.
+    """
+    angles: list[float] = []
+    weights: list[float] = []
+    for line in lines:
+        coef = np.asarray(line.polynomial, dtype=np.float64)
+        dy = float(np.polyval(coef, 1.0) - np.polyval(coef, -1.0))
+        angles.append(abs(math.degrees(math.atan2(dy, max(int(width) - 1, 1)))))
+        weights.append(float(line.width))
+    if not angles:
+        return {"tilt_med": 0.0, "tilt_p90": 0.0}
+    angle_arr = np.asarray(angles, dtype=np.float64)
+    weight_arr = np.asarray(weights, dtype=np.float64)
+    long_lines = weight_arr >= 0.25
+    if int(long_lines.sum()) >= 3:
+        sel_angles = angle_arr[long_lines]
+        sel_weights = weight_arr[long_lines]
+    else:
+        sel_angles, sel_weights = angle_arr, weight_arr
+    order = np.argsort(sel_angles)
+    cumulative = np.cumsum(sel_weights[order])
+    weighted_median = float(
+        sel_angles[order][
+            min(int(np.searchsorted(cumulative, cumulative[-1] * 0.5)), len(order) - 1)
+        ]
+    )
+    return {
+        "tilt_med": round(weighted_median, 3),
+        "tilt_p90": round(float(np.percentile(sel_angles, 90)), 3),
+    }
+
+
 def neural_dewarp_page(
     image: np.ndarray,
     language: str = "deu",
@@ -655,11 +695,14 @@ def neural_dewarp_page(
     sample = analysis_image(image)
     before_lines = text_lines(sample)
     before_score = curl_score(before_lines)
+    before_align = _line_chord_stats(before_lines, sample.shape[1])
     metrics = {
         "mode": "neural",
         "analysis_long_edge": max(sample.shape[:2]),
         "lines_before": len(before_lines),
         "curl_before": round(before_score, 4),
+        "tilt_before_med": before_align["tilt_med"],
+        "tilt_before_p90": before_align["tilt_p90"],
     }
     if len(before_lines) < 4:
         return SmartDewarpResult(
@@ -687,9 +730,24 @@ def neural_dewarp_page(
         candidate = _remap_displacement(sample, *displacement)
         after_lines = text_lines(candidate)
         after_score = curl_score(after_lines)
-        trial.update(curl_after=round(after_score, 4), lines_after=len(after_lines))
+        after_align = _line_chord_stats(after_lines, sample.shape[1])
+        trial.update(
+            curl_after=round(after_score, 4),
+            lines_after=len(after_lines),
+            tilt_after_med=after_align["tilt_med"],
+            tilt_after_p90=after_align["tilt_p90"],
+        )
         if len(after_lines) < max(3, int(len(before_lines) * 0.80)):
             trial["rejected"] = "text_lines_lost"
+            trials.append(trial)
+            continue
+        # A neural unwarp must not trade curvature for a rotated or sheared
+        # text block: reject candidates whose baseline tilt gets worse.
+        if (
+            after_align["tilt_p90"] > before_align["tilt_p90"] + 0.35
+            or after_align["tilt_med"] > before_align["tilt_med"] + 0.40
+        ):
+            trial["rejected"] = "line_alignment_worse"
             trials.append(trial)
             continue
         if needs_vertical_gain:

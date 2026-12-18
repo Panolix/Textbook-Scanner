@@ -361,13 +361,33 @@ def fit_to_page(
     return image, dpi_meta
 
 
+# Gentle extra clarity toward the camera-facing outer page edge, where lens
+# sharpness drops toward the frame rim. Ramps smoothly over the outer 22% of
+# the page width on the outer side only (left of a left page, right of a
+# right page, both sides of a single page); the gutter side is never boosted.
+RIM_CLARITY_GAIN = 0.55
+RIM_CLARITY_SIGMA = 0.9
+RIM_CLARITY_SPAN = 0.22
+
+
 def restore_text_crispness(
-    image: np.ndarray, *, amount: float = 0.22, sigma: float = 0.55
+    image: np.ndarray,
+    *,
+    amount: float = 0.22,
+    sigma: float = 0.55,
+    side: str = "single",
+    rim_gain: float = 0.0,
+    rim_sigma: float = RIM_CLARITY_SIGMA,
+    rim_span: float = RIM_CLARITY_SPAN,
 ) -> np.ndarray:
     """Recover subtle post-warp/downscale typography clarity on luminance edges only.
 
     Uses soft-cored Y-channel unsharp masking so smooth paper backgrounds,
     subtle gradients, and color chroma stay free of amplification noise.
+    ``rim_gain > 0`` adds a gentle second unsharp term that ramps smoothly
+    toward the outer page edge (left side of a left page, right side of a
+    right page, both sides of a single page) to offset lens softness toward
+    the frame rim. The inner gutter side is never boosted.
     """
     if min(image.shape[:2]) < 1000 or amount <= 0.0:
         return image
@@ -376,7 +396,33 @@ def restore_text_crispness(
     blurred = cv2.GaussianBlur(y, (0, 0), sigmaX=sigma, sigmaY=sigma)
     detail = y - blurred
     mask = np.clip((np.abs(detail) - 2.5) / 8.0, 0.0, 1.0)
-    ycrcb[..., 0] = np.clip(y + detail * (amount * mask), 0, 255).astype(np.uint8)
+    sharpened = y + detail * (amount * mask)
+    if rim_gain > 0.0 and side in ("left", "right", "single"):
+        rim_blurred = (
+            cv2.GaussianBlur(y, (0, 0), sigmaX=rim_sigma, sigmaY=rim_sigma)
+            if rim_sigma != sigma
+            else blurred
+        )
+        rim_detail = y - rim_blurred
+        rim_mask = np.clip((np.abs(rim_detail) - 3.0) / 10.0, 0.0, 1.0)
+        width = image.shape[1]
+        span = max(1.0, width * float(rim_span))
+        positions = np.arange(width, dtype=np.float32)
+
+        def _rim_ramp(distance: np.ndarray) -> np.ndarray:
+            u = np.clip(1.0 - distance / span, 0.0, 1.0)
+            return u * u * (3.0 - 2.0 * u)
+
+        if side == "left":
+            ramp = _rim_ramp(positions)
+        elif side == "right":
+            ramp = _rim_ramp((width - 1) - positions)
+        else:
+            ramp = np.maximum(_rim_ramp(positions), _rim_ramp((width - 1) - positions))
+        sharpened = sharpened + rim_detail * (
+            rim_mask * (float(rim_gain) * ramp[None, :])
+        )
+    ycrcb[..., 0] = np.clip(sharpened, 0, 255).astype(np.uint8)
     return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
 
 
@@ -882,7 +928,12 @@ def _preprocess_one_page(
         )
         if was_resampled:
             clarity_amount = 0.08 if dewarped else 0.22
-            image = restore_text_crispness(image, amount=clarity_amount)
+            image = restore_text_crispness(
+                image,
+                amount=clarity_amount,
+                side=side,
+                rim_gain=RIM_CLARITY_GAIN,
+            )
             flags.append("clarity_restored")
         if before_dewarp_image is not None:
             before_fitted, before_dpi = fit_to_page(
