@@ -241,6 +241,8 @@ def capture_status(project_id: int | None = None):
     data = mgr.status()
     data["tether_available"] = True
     data["analysis"] = mgr.get_analysis()
+    overlay_fn = getattr(mgr, "get_overlay", None)
+    data["overlay"] = overlay_fn() if callable(overlay_fn) else None
     if project_id is not None:
         proj = db.get_project(project_id)
         if proj is not None:

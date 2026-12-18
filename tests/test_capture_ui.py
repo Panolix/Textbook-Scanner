@@ -310,6 +310,58 @@ class CaptureUITests(unittest.TestCase):
                 str(settings.FUJI_TETHER_DIR),
             )
 
+    def test_capture_status_uses_generic_overlay_descriptor(self):
+        class FakeManager:
+            def status(self):
+                return {"streaming": True}
+
+            def get_analysis(self):
+                return {"found": False, "page": None}
+
+            def get_overlay(self):
+                return {
+                    "found": False,
+                    "ready": False,
+                    "empty_hint": "Point the camera at the open book",
+                    "checks": [
+                        {
+                            "id": "gate",
+                            "label": "Film gate",
+                            "state": "off",
+                            "detail": "",
+                        }
+                    ],
+                    "focus": {},
+                    "primitives": [],
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                _isolate_settings(Path(tmp)),
+                patch.object(
+                    camera_routes,
+                    "_get_manager",
+                    return_value=(FakeManager(), RuntimeError),
+                ),
+            ):
+                with TestClient(app) as client:
+                    st = client.get("/api/capture/status")
+                    self.assertEqual(st.status_code, 200)
+                    overlay = st.json()["overlay"]
+                    self.assertFalse(overlay["found"])
+                    self.assertEqual(overlay["primitives"], [])
+                    self.assertEqual(overlay["checks"][0]["label"], "Film gate")
+
+                    page = client.get("/capture")
+                    self.assertEqual(page.status_code, 200)
+                    html = page.text
+                    self.assertIn('id="cap-detect-hint"', html)
+                    self.assertIn("data.overlay", html)
+                    self.assertIn("overlayVisible", html)
+                    self.assertIn("renderChecks", html)
+                    self.assertNotIn("analysis.page.quad", html)
+                    self.assertNotIn("analysis.page.spine", html)
+
     def test_capture_start_stops_active_session_before_restart(self):
         calls = []
 

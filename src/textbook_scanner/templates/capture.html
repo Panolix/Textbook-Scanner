@@ -36,16 +36,10 @@
         <p class="muted"><strong>Preview stopped</strong></p>
         <p class="hint" style="margin-top:4px;">Connect a Fujifilm camera via USB-C, Wi-Fi, or HDMI and click Start Preview.</p>
       </div>
+      <div id="cap-detect-hint" class="capture-detect-hint hidden" aria-live="polite"></div>
     </div>
 
-    <div class="capture-checks" id="cap-checks">
-      <div class="check-row"><span class="check-dot" id="dot-page"></span><span id="txt-page">Page: —</span></div>
-      <div class="check-row"><span class="check-dot" id="dot-focus"></span><span id="txt-focus">Focus: —</span></div>
-      <div class="check-row"><span class="check-dot" id="dot-light"></span><span id="txt-light">Light: —</span></div>
-      <div class="check-row"><span class="check-dot" id="dot-steady"></span><span id="txt-steady">Steady: —</span></div>
-      <div class="check-row"><span class="check-dot" id="dot-hand"></span><span id="txt-hand">Hands: —</span></div>
-      <div class="check-row"><span class="check-dot" id="dot-glare"></span><span id="txt-glare">Glare: —</span></div>
-    </div>
+    <div class="capture-checks" id="cap-checks"></div>
 
     <div class="capture-actions">
       <button type="button" class="btn btn-primary" id="btn-start">Start Preview</button>
@@ -213,7 +207,14 @@
   let frameSeq = 0;
   let frameBusy = false;
   let frameAbort = null;
-  let lastAnalysis = null;
+  let lastOverlay = null;
+  let lastChecksKey = "";
+  const checkHost = document.getElementById("cap-checks");
+  const detectHint = document.getElementById("cap-detect-hint");
+  const FALLBACK_CHECKS = [
+    ["page", "Page"], ["focus", "Focus"], ["light", "Light"],
+    ["steady", "Steady"], ["hand", "Hands"], ["glare", "Glare"],
+  ];
 
   function scheduleFrame(delay) {
     if (!streaming) {
@@ -289,7 +290,11 @@
     }
   }
 
-  function drawOverlay(analysis) {
+  function overlayVisible(overlay) {
+    return !!(overlay && overlay.found && Array.isArray(overlay.primitives) && overlay.primitives.length);
+  }
+
+  function drawOverlay(overlay) {
     const rect = img.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const cw = Math.max(1, Math.round(rect.width));
@@ -298,9 +303,9 @@
     if (canvas.height !== ch) canvas.height = ch;
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!analysis || !analysis.page) return;
-    // The <img> uses object-fit: contain. Map normalized analysis coords onto
-    // the actual letterboxed image content box, not the whole stage box.
+    if (!overlayVisible(overlay)) return;
+    // The <img> uses object-fit: contain. Map normalized descriptor coordinates
+    // onto the actual letterboxed image content box, not the whole stage box.
     const nw = img.naturalWidth || 1024;
     const nh = img.naturalHeight || 680;
     const scale = Math.min(canvas.width / nw, canvas.height / nh);
@@ -308,61 +313,71 @@
     const drawH = nh * scale;
     const offsetX = (canvas.width - drawW) / 2;
     const offsetY = (canvas.height - drawH) / 2;
-    const mapX = (x) => offsetX + x * drawW;
-    const mapY = (y) => offsetY + y * drawH;
-    const q = analysis.page.quad;
-    if (Array.isArray(q) && q.length === 4) {
-      ctx.strokeStyle = analysis.ready ? "#4ade80" : "#6aa6ff";
-      ctx.lineWidth = 2.5;
+    const mapPoint = (pt) => [
+      offsetX + Number(pt[0]) * drawW,
+      offsetY + Number(pt[1]) * drawH,
+    ];
+    for (const prim of overlay.primitives) {
+      if (!prim || !Array.isArray(prim.points) || prim.points.length < 2) continue;
+      const pts = prim.points.map(mapPoint);
+      const isSpine = prim.style === "spine";
+      const closed = prim.closed === true || prim.type === "polygon";
+      ctx.strokeStyle = isSpine ? "#fbbf24" : (overlay.ready ? "#4ade80" : "#6aa6ff");
+      ctx.lineWidth = isSpine ? 2 : 2.5;
+      ctx.setLineDash(isSpine ? [6, 4] : []);
       ctx.beginPath();
-      q.forEach((pt, idx) => {
-        const x = mapX(pt[0]);
-        const y = mapY(pt[1]);
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+      pts.forEach((pt, idx) => {
+        if (idx === 0) ctx.moveTo(pt[0], pt[1]);
+        else ctx.lineTo(pt[0], pt[1]);
       });
-      ctx.closePath();
-      ctx.stroke();
-    }
-    const sp = analysis.page.spine;
-    if (Array.isArray(sp) && sp.length >= 2) {
-      ctx.strokeStyle = "#fbbf24";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      sp.forEach((pt, idx) => {
-        const x = mapX(pt[0]);
-        const y = mapY(pt[1]);
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
+      if (closed) ctx.closePath();
       ctx.stroke();
       ctx.setLineDash([]);
     }
   }
 
-  function updateChecks(analysis) {
-    const keys = [
-      ["page", "Page"],
-      ["focus", "Focus"],
-      ["light", "Light"],
-      ["steady", "Steady"],
-      ["hand", "Hands"],
-      ["glare", "Glare"],
-    ];
-    const checks = (analysis && analysis.checks) || {};
-    for (const [k, label] of keys) {
-      const dot = document.getElementById("dot-" + k);
-      const txt = document.getElementById("txt-" + k);
-      const c = checks[k];
-      if (!c) {
+  function renderChecks(overlay) {
+    const checks = overlay && Array.isArray(overlay.checks) && overlay.checks.length
+      ? overlay.checks
+      : FALLBACK_CHECKS.map(([id, label]) => ({ id, label, state: "off", detail: "" }));
+    const found = !!(overlay && overlay.found);
+    const key = checks.map((c) => String(c.id || "") + ":" + String(c.label || "")).join("|");
+    if (key !== lastChecksKey) {
+      checkHost.replaceChildren();
+      for (const c of checks) {
+        const row = document.createElement("div");
+        row.className = "check-row";
+        row.dataset.check = String(c.id || "");
+        const dot = document.createElement("span");
         dot.className = "check-dot";
-        txt.textContent = label + ": —";
-        continue;
+        const text = document.createElement("span");
+        text.className = "check-text";
+        row.append(dot, text);
+        checkHost.append(row);
       }
-      dot.className = "check-dot " + (c.state === "ok" ? "ok" : (c.state === "warn" ? "warn" : "bad"));
-      txt.textContent = label + ": " + (c.detail || c.state);
+      lastChecksKey = key;
     }
+    checks.forEach((c, idx) => {
+      const row = checkHost.children[idx];
+      if (!row) return;
+      const state = found ? String(c.state || "off") : "off";
+      const detail = found
+        ? String(c.detail || (c.state && c.state !== "off" ? c.state : "—"))
+        : "—";
+      const dot = row.querySelector(".check-dot");
+      const txt = row.querySelector(".check-text");
+      if (dot) {
+        dot.className = "check-dot" + (state === "ok" ? " ok" : (state === "warn" ? " warn" : (state === "bad" ? " bad" : "")));
+      }
+      if (txt) txt.textContent = String(c.label || c.id || "") + ": " + detail;
+    });
+  }
+
+  function updateDetectionHint(overlay) {
+    if (!detectHint) return;
+    const show = !!(streaming && overlay && !overlay.found && overlay.empty_hint);
+    detectHint.textContent = show ? String(overlay.empty_hint) : "";
+    detectHint.classList.toggle("hidden", !show);
   }
 
   async function pollFrame() {
@@ -412,7 +427,7 @@
             if (old) setTimeout(() => URL.revokeObjectURL(old), 120);
             img.classList.remove("hidden");
             placeholder.classList.add("hidden");
-            drawOverlay(lastAnalysis);
+            drawOverlay(lastOverlay);
           }
         }
       }
@@ -442,10 +457,14 @@
       if (typeof data.folder_pages === "number") {
         updatePageCount(data.folder_pages);
       }
-      lastAnalysis = data.analysis || null;
-      updateChecks(lastAnalysis);
-      if (streaming && !frameTimer && !frameBusy) scheduleFrame(0);
-      if (!streaming) {
+      lastOverlay = data.overlay || null;
+      renderChecks(lastOverlay);
+      updateDetectionHint(lastOverlay);
+      if (streaming) {
+        drawOverlay(lastOverlay);
+        if (!frameTimer && !frameBusy) scheduleFrame(0);
+      } else {
+        drawOverlay(null);
         if (frameTimer) {
           clearTimeout(frameTimer);
           frameTimer = null;
@@ -529,8 +548,10 @@
     if (oldBlob) { URL.revokeObjectURL(oldBlob); delete img.dataset.frameBlobUrl; }
     img.classList.add("hidden");
     placeholder.classList.remove("hidden");
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    lastOverlay = null;
+    renderChecks(null);
+    updateDetectionHint(null);
+    drawOverlay(null);
     setMsg("Preview stopped.");
     pollStatus();
   });
@@ -625,6 +646,8 @@
   refocusChk.addEventListener("change", pushConfig);
   autoChk.addEventListener("change", pushConfig);
 
+  renderChecks(null);
+  updateDetectionHint(null);
   const statusTimer = setInterval(pollStatus, 400);
   pollStatus();
   let pageUsingCamera = false;
