@@ -575,7 +575,7 @@ def evaluate(out: Path, use_ocr: bool = False) -> dict:
             "after": None,
             "ocr": None,
         }
-        if len(lines) < 12:
+        if len(lines) < sd.SPARSE_MIN_LINES:
             rec["status"] = res.status
             curled_results.append(rec)
             continue
@@ -588,9 +588,12 @@ def evaluate(out: Path, use_ocr: bool = False) -> dict:
                 }
             )
             rec["trial_rejects"] = trial_rej
-            failures.append(
-                f"curled {item['layout']}/{item['field']} not accepted: {res.status}:{res.reason} {trial_rej}"
-            )
+            if len(lines) >= 12:
+                failures.append(
+                    f"curled {item['layout']}/{item['field']} not accepted: {res.status}:{res.reason} {trial_rej}"
+                )
+            else:
+                rec["conservative_skip"] = True
             curled_results.append(rec)
             continue
         after_sample = res.image
@@ -659,7 +662,9 @@ def evaluate(out: Path, use_ocr: bool = False) -> dict:
                 )
         curled_results.append(rec)
     eligible = [r for r in curled_results if r["after"] is not None]
-    all_eligible = [r for r in curled_results if r["before"]["n"] >= 12]
+    all_eligible = [
+        r for r in curled_results if r["before"]["n"] >= sd.SPARSE_MIN_LINES
+    ]
     if len(eligible) < max(1, int(0.95 * len(all_eligible))):
         failures.append(
             f"only {len(eligible)}/{len(all_eligible)} eligible curled pages accepted"
@@ -683,8 +688,19 @@ def _summary(result: dict) -> None:
     acc = [r for r in curled if r["after"] is not None]
     print(
         f"curled pages: {result['accepted']}/{result['eligible']} eligible accepted "
-        f"({result['skipped_low_lines']} skipped with <12 baselines)"
+        f"({result['skipped_low_lines']} skipped with <{sd.SPARSE_MIN_LINES} baselines)"
     )
+    sparse = [r for r in curled if sd.SPARSE_MIN_LINES <= r["before"]["n"] < 12]
+    if sparse:
+        conservative = [
+            f"{r['layout']}/{r['field']}({r['status']}:{r['reason']})"
+            for r in sparse
+            if r["after"] is None
+        ]
+        print(
+            f"  sparse (<12 baselines) pages: {sum(r['after'] is not None for r in sparse)}/{len(sparse)} accepted"
+            + (f"; conservative skips: {conservative}" if conservative else "")
+        )
     if acc:
         dv = np.array([r["after"]["dev_mean"] - r["before"]["dev_mean"] for r in acc])
         dt = np.array([r["after"]["tilt_p90"] - r["before"]["tilt_p90"] for r in acc])

@@ -353,6 +353,7 @@ def _geometry_report(lines: list[TextLine], width: int, height: int) -> dict:
             "signed_med": 0.0,
             "curv_med": 0.0,
             "curv_p90": 0.0,
+            "curv_deg_p90": 0.0,
             "curv_score": 0.0,
             "curved_lines": 0,
             "curved_lines_deg": 0,
@@ -379,6 +380,7 @@ def _geometry_report(lines: list[TextLine], width: int, height: int) -> dict:
         "signed_med": float(np.median(angles)),
         "curv_med": float(np.median(curvs)),
         "curv_p90": float(np.percentile(curvs, 90)),
+        "curv_deg_p90": float(np.percentile(curv_degrees, 90)),
         "curv_score": float(curl_score(lines)),
         "curved_lines": int(sum(1 for value in curvs if value >= 1.2)),
         "curved_lines_deg": int(sum(1 for value in curv_degrees if value >= 0.05)),
@@ -393,8 +395,20 @@ def _geometry_report(lines: list[TextLine], width: int, height: int) -> dict:
 
 def _geometry_gate(before: dict) -> tuple[str, str] | None:
     """Early exit states shared by smart and verification paths."""
-    if before["n"] < 12:
+    if before["n"] < SPARSE_MIN_LINES:
         return "skipped", "insufficient_text_baselines"
+    if before["n"] < 12:
+        # Sparse pages (letters, large-print books) need baselines spread
+        # vertically and are validated with leave-one-line-out generalization.
+        if before["ptp_y"] < SPARSE_MIN_VERTICAL_SPREAD:
+            return "skipped", "insufficient_text_baselines"
+        if (
+            before["dev_mean"] < 0.075
+            and before["dev_p90"] < 0.17
+            and before["tilt_p90"] < 0.65
+        ):
+            return "flat", "no_meaningful_curl"
+        return None
     if (
         before["curv_score"] < 1.2
         and before["dev_mean"] < 0.075
@@ -415,7 +429,11 @@ def _geometry_rejection(before: dict, after: dict) -> str | None:
     full-width text. Every pre-existing multi-line column must keep its lines,
     its deviation tail and its median alignment.
     """
-    if after["n"] < max(12, int(before["n"] * 0.85)):
+    if before["n"] >= 12:
+        min_after = max(12, int(before["n"] * 0.85))
+    else:
+        min_after = max(5, int(round(before["n"] * 0.80)))
+    if after["n"] < min_after:
         return "text_lines_lost"
     if not (
         after["dev_mean"] <= before["dev_mean"] * 0.92
@@ -424,8 +442,20 @@ def _geometry_rejection(before: dict, after: dict) -> str | None:
         return "no_stable_straightness_improvement"
     if after["dev_p90"] > before["dev_p90"] + 0.10:
         return "line_deviation_worse"
-    if after["curv_p90"] > before["curv_p90"] + 0.35:
-        return "curvature_worse"
+    # Curvature is judged as chord deviation angle (degrees of bow normalized
+    # by each line's horizontal span), not raw pixels, so narrow lines and
+    # large-tilt pages are not falsely rejected. On very skewed pages a large
+    # reduction in overall deviation/tilt may leave a modest residual angular
+    # bow; allow that when the flattening gain is decisive and the residual
+    # angular curvature stays bounded.
+    if after["curv_deg_p90"] > before["curv_deg_p90"] + 0.45:
+        strong_flatten = (
+            after["dev_mean"] <= before["dev_mean"] * 0.55
+            and after["tilt_p90"] <= before["tilt_p90"] * 0.55
+            and after["curv_deg_p90"] <= max(before["curv_deg_p90"] + 0.45, 1.45)
+        )
+        if not strong_flatten:
+            return "curvature_worse"
     if after["tilt_p90"] > before["tilt_p90"] + 0.35:
         return "line_alignment_worse"
     if abs(after["signed_med"]) > abs(before["signed_med"]) + 0.45:
@@ -446,6 +476,10 @@ def _geometry_rejection(before: dict, after: dict) -> str | None:
 _MESH_KNOTS = 13
 _MESH_RIDGE = 1e-5
 _MESH_SMOOTH = 1e-4
+SPARSE_MIN_LINES = 6
+SPARSE_MIN_VERTICAL_SPREAD = 0.20
+_SPARSE_RIDGE_SCALE = 2.0
+_SPARSE_SMOOTH_SCALE = 1.5
 
 
 def _mesh_horizontal_bases(gx: np.ndarray, knots: int = _MESH_KNOTS) -> np.ndarray:
@@ -477,6 +511,7 @@ def baseline_mesh(
     side: str = "single",
     *,
     tilt_preserve: float = 0.0,
+    min_lines: int = 12,
 ) -> np.ndarray | None:
     """Smooth vertical displacement surface fitted across all detected baselines.
 
@@ -491,14 +526,16 @@ def baseline_mesh(
     """
     del side  # retained for API compatibility; the flexible basis needs no side prior
     h, w = shape
-    if len(lines) < 12 or h < 8 or w < 8:
+    if len(lines) < min_lines or h < 8 or w < 8:
         return None
+    sparse = len(lines) < 12
 
     # A cubic vertical mode captures pages bent differently at the top, middle
-    # and bottom (S-curves / lifted corners). Only enable it when baselines
-    # span enough of the page height to identify the mode safely.
+    # and bottom (S-curves / lifted corners). Only enable it when enough
+    # baselines span the page height to identify the mode safely; sparse pages
+    # stay quadratic with stronger regularization.
     y_values = [line.middle_y for line in lines]
-    use_cubic = bool(np.ptp(y_values) >= 0.35)
+    use_cubic = bool(np.ptp(y_values) >= 0.35 and not sparse)
     n_h = _MESH_KNOTS
     n_y = 4 if use_cubic else 3
     n_params = n_h * n_y
@@ -529,11 +566,13 @@ def baseline_mesh(
         return None
 
     total_w = max(1.0, float(sum(line_weights)))
+    ridge_scale = _SPARSE_RIDGE_SCALE if sparse else 1.0
+    smooth_scale = _SPARSE_SMOOTH_SCALE if sparse else 1.0
     ridge = np.zeros((n_params, n_params), dtype=np.float64)
     for k in range(n_h):
         for y in range(n_y):
             idx = k * n_y + y
-            ridge[idx, idx] += _MESH_RIDGE * (1.0 + 4.0 * y)
+            ridge[idx, idx] += _MESH_RIDGE * (1.0 + 4.0 * y) * ridge_scale
     smooth = np.zeros((n_params, n_params), dtype=np.float64)
     if _MESH_SMOOTH > 0.0 and n_h >= 4:
         for y in range(n_y):
@@ -542,7 +581,7 @@ def baseline_mesh(
                 second_diff[i, i * n_y + y] = 1.0
                 second_diff[i, (i + 1) * n_y + y] = -2.0
                 second_diff[i, (i + 2) * n_y + y] = 1.0
-            smooth += _MESH_SMOOTH * (second_diff.T @ second_diff)
+            smooth += _MESH_SMOOTH * smooth_scale * (second_diff.T @ second_diff)
     reg = (ridge + smooth) * total_w
     # Pin the fitted field at the left/right frame edges without suppressing
     # the basis functions near the margins (which would force huge coefficients
@@ -1233,6 +1272,51 @@ class SmartDewarpResult:
     metrics: dict = field(default_factory=dict)
 
 
+def _sparse_mesh_generalizes(
+    lines: list[TextLine], shape: tuple[int, int]
+) -> tuple[bool, dict]:
+    """Leave-one-line-out check for <12-baseline pages.
+
+    For each detected line, fit the mesh on the remaining lines and verify
+    that the held-out line's deviation from horizontal improves. Rejects
+    overfitted/noisy fits before any candidate can be warped.
+    """
+    h, w = shape
+    if len(lines) < SPARSE_MIN_LINES:
+        return False, {"sparse_loo_lines": 0}
+    ratios: list[float] = []
+    for index, line in enumerate(lines):
+        rest = [other for j, other in enumerate(lines) if j != index]
+        sub_mesh = baseline_mesh(
+            rest,
+            shape,
+            min_lines=SPARSE_MIN_LINES - 1,
+        )
+        if sub_mesh is None:
+            return False, {"sparse_loo_lines": len(ratios)}
+        coords_x = np.clip(np.rint(line.x).astype(np.int32), 0, w - 1)
+        coords_y = np.clip(np.rint(line.y).astype(np.int32), 0, h - 1)
+        dy = sub_mesh[coords_y, coords_x, 1].astype(np.float64)
+        centered = line.y - float(np.mean(line.y))
+        flattened = line.y - dy
+        flattened = flattened - float(np.mean(flattened))
+        rms_before = float(np.sqrt(np.mean(centered**2)))
+        rms_after = float(np.sqrt(np.mean(flattened**2)))
+        ratios.append(rms_after / max(rms_before, 0.35))
+    median_ratio = float(np.median(ratios))
+    worst_ratio = float(np.max(ratios))
+    improved_fraction = float(np.mean([ratio <= 0.98 for ratio in ratios]))
+    valid = bool(
+        median_ratio <= 0.90 and improved_fraction >= 0.70 and worst_ratio <= 1.75
+    )
+    return valid, {
+        "sparse_loo_lines": len(ratios),
+        "sparse_loo_median_ratio": round(median_ratio, 4),
+        "sparse_loo_worst_ratio": round(worst_ratio, 4),
+        "sparse_loo_improved_fraction": round(improved_fraction, 3),
+    }
+
+
 def smart_dewarp_page(
     image: np.ndarray,
     language: str = "deu",
@@ -1299,9 +1383,32 @@ def _smart_dewarp_core(
     gate = _geometry_gate(before)
     if gate is not None:
         return SmartDewarpResult(image, gate[0], gate[1], metrics)
-    mesh = baseline_mesh(before_lines, sample.shape[:2], side=side)
+    sparse = before["n"] < 12
+
+    def _not_accepted(reason: str) -> SmartDewarpResult:
+        if sparse:
+            return SmartDewarpResult(
+                image, "skipped", "insufficient_text_baselines", metrics
+            )
+        return SmartDewarpResult(image, "review", reason, metrics)
+
+    mesh = baseline_mesh(
+        before_lines,
+        sample.shape[:2],
+        side=side,
+        min_lines=SPARSE_MIN_LINES if sparse else 12,
+    )
     if mesh is None:
-        return SmartDewarpResult(image, "review", "no_restrained_mesh", metrics)
+        metrics["sparse_rejected"] = "no_restrained_mesh"
+        return _not_accepted("no_restrained_mesh")
+    if sparse:
+        generalizes, loo_metrics = _sparse_mesh_generalizes(
+            before_lines, sample.shape[:2]
+        )
+        metrics.update(loo_metrics)
+        if not generalizes:
+            metrics["sparse_rejected"] = "leave_one_out_not_generalizing"
+            return _not_accepted("no_candidate_passed_checks")
     scorer = scorer or readability_score
     trials: list[dict] = []
     geometry_approved: list[dict] = []
@@ -1341,7 +1448,7 @@ def _smart_dewarp_core(
         )
     metrics["trials"] = trials
     if not geometry_approved:
-        return SmartDewarpResult(image, "review", "no_candidate_passed_checks", metrics)
+        return _not_accepted("no_candidate_passed_checks")
     geometry_approved.sort(
         key=lambda item: (
             item["report"]["dev_mean"],
@@ -1446,7 +1553,7 @@ def _smart_dewarp_core(
             if analysis_passed_any
             else "no_candidate_passed_checks"
         )
-        return SmartDewarpResult(image, "review", reason, metrics)
+        return _not_accepted(reason)
     item, corrected = chosen
     report = item["report"]
     strength = item["strength"]

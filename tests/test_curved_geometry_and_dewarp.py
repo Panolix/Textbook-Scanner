@@ -468,6 +468,53 @@ class StrongerDewarpTests(unittest.TestCase):
             self.assertLessEqual(after_col["dev_p90"], before_col["dev_p90"] + 0.05)
             self.assertLessEqual(after_col["abs_med"], before_col["abs_med"] + 0.05)
 
+    def test_smart_dewarp_supports_sparse_letter_page_with_loo_validation(self):
+        from textbook_scanner.pipeline import smart_dewarp as sd
+
+        h, w = 1400, 1000
+        page = np.full((h, w, 3), 245, np.uint8)
+        for index, y in enumerate(range(260, 1000, 105)):
+            cv2.putText(
+                page,
+                f"Dear reader this is sparse letter line {index}",
+                (120, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.85,
+                (25, 25, 25),
+                2,
+                cv2.LINE_AA,
+            )
+        flat_lines = inclusive_text_lines(page)
+        self.assertGreaterEqual(len(flat_lines), sd.SPARSE_MIN_LINES)
+        self.assertLess(len(flat_lines), 12)
+
+        x = np.linspace(-1, 1, w)
+        y = np.linspace(-1, 1, h)
+        xx, yy = np.meshgrid(x, y)
+        field = np.zeros((h, w, 2), np.float32)
+        field[..., 1] = 14.0 * (xx**2 - 1.0) * (1.0 + 0.2 * yy)
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(page, field)
+        sample = analysis_image(curved)
+        lines = inclusive_text_lines(sample)
+        self.assertGreaterEqual(len(lines), sd.SPARSE_MIN_LINES)
+        self.assertLess(len(lines), 12)
+        before = _geometry_report(lines, w, h)
+
+        result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE)
+        self.assertEqual(result.status, "accepted", result.metrics)
+        self.assertLess(result.metrics["lines_before"], 12)
+        self.assertIn("sparse_loo_median_ratio", result.metrics)
+        after_sample = analysis_image(result.image)
+        after = _geometry_report(inclusive_text_lines(after_sample), w, h)
+        self.assertLess(after["dev_mean"], before["dev_mean"] * 0.6)
+        self.assertLess(after["tilt_p90"], before["tilt_p90"] * 0.7 + 0.1)
+
+        flat = smart_dewarp_page(page, scorer=lambda *_: PROFILE)
+        self.assertIn(flat.status, ("flat", "skipped"))
+        self.assertIs(flat.image, page)
+
     def test_geometry_guard_rejects_candidate_that_worsens_one_column(self):
         def report(cols):
             rows = []
@@ -497,6 +544,7 @@ class StrongerDewarpTests(unittest.TestCase):
                 "dev_mean": float(np.mean(devs)),
                 "dev_p90": float(np.percentile(devs, 90)),
                 "curv_p90": float(np.percentile(curvs, 90)),
+                "curv_deg_p90": 0.1,
                 "tilt_p90": float(np.percentile(np.abs(angs), 90)),
                 "signed_med": float(np.median(angs)),
             }
