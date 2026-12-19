@@ -191,7 +191,9 @@ class SmartDewarpTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(settings, "TESSDATA_DIR", Path(directory)),
-            patch.object(settings, "find_tesseract", return_value=Path("tesseract.exe")),
+            patch.object(
+                settings, "find_tesseract", return_value=Path("tesseract.exe")
+            ),
             patch(
                 "textbook_scanner.pipeline.smart_dewarp._rapid_readability",
                 return_value=PROFILE,
@@ -204,7 +206,9 @@ class SmartDewarpTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(settings, "DATA_DIR", Path(directory)),
-            patch.object(settings, "find_tesseract", return_value=Path("tesseract.exe")),
+            patch.object(
+                settings, "find_tesseract", return_value=Path("tesseract.exe")
+            ),
             patch("subprocess.run") as run_proc,
         ):
             run_proc.return_value.returncode = 1
@@ -213,6 +217,44 @@ class SmartDewarpTests(unittest.TestCase):
             self.assertIn("-c", command)
             self.assertIn("tessedit_create_tsv=1", command)
             self.assertNotIn("tsv", command)
+
+    def test_rapid_guard_caps_ocr_image_and_engine_resolution(self):
+        from textbook_scanner.pipeline import smart_dewarp as sd
+
+        captured = {}
+
+        class FakeResult:
+            txts = [f"word{i}" for i in range(30)]
+            scores = [0.99] * 30
+
+        class FakeEngine:
+            def __init__(self, params=None):
+                captured["params"] = params
+
+            def __call__(self, image):
+                captured["shape"] = image.shape
+                return FakeResult()
+
+        big = np.full((4800, 3600, 3), 255, np.uint8)
+        with (
+            patch.object(sd, "_rapid_models_available", return_value=True),
+            patch.object(sd, "bundled_rapidocr_rec_type", return_value="medium"),
+            patch.object(sd, "_RAPID_GUARD_ENGINE", None),
+            patch.object(sd, "_RAPID_GUARD_KEY", None),
+            patch("rapidocr.RapidOCR", FakeEngine),
+            patch.object(
+                sd.gpu, "onnx_providers", return_value=("CPUExecutionProvider",)
+            ),
+            patch.object(sd.gpu, "rapidocr_provider_params", return_value={}),
+        ):
+            result = sd._rapid_readability(big)
+        self.assertIsNotNone(result)
+        self.assertEqual(max(captured["shape"][:2]), sd.RAPID_GUARD_MAX_SIDE)
+        self.assertEqual(
+            captured["params"]["Global.max_side_len"], sd.RAPID_GUARD_MAX_SIDE
+        )
+        small = np.zeros((600, 500, 3), np.uint8)
+        self.assertIs(sd._guard_ocr_image(small), small)
 
     def test_smart_dewarp_locks_backend_between_before_and_after(self):
         rapid_profile = Readability(95, 1500, PROFILE.tokens, "rapidocr")
@@ -274,7 +316,9 @@ class SmartDewarpTests(unittest.TestCase):
         self.assertLess(float(np.abs(dy[:, int(w * 0.65) :]).max()), 8.0)
         result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE, side="right")
         self.assertEqual(result.status, "accepted", result.metrics)
-        self.assertLess(curl_score(text_lines(result.image)), curl_score(lines_before) * 0.7)
+        self.assertLess(
+            curl_score(text_lines(result.image)), curl_score(lines_before) * 0.7
+        )
 
 
 if __name__ == "__main__":

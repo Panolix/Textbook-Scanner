@@ -686,6 +686,24 @@ class Readability:
 _RAPID_GUARD_LOCK = gpu.execution_lock()
 _RAPID_GUARD_KEY: tuple | None = None
 _RAPID_GUARD_ENGINE = None
+# The readability guard only measures relative word retention/confidence at
+# analysis and full resolution. Capping native-resolution guard images keeps
+# large camera captures fast and avoids DirectML contention without changing
+# the decision the guard needs to make.
+RAPID_GUARD_MAX_SIDE = 2400
+
+
+def _guard_ocr_image(image: np.ndarray) -> np.ndarray:
+    h, w = image.shape[:2]
+    long_edge = max(h, w)
+    if long_edge <= RAPID_GUARD_MAX_SIDE:
+        return image
+    scale = RAPID_GUARD_MAX_SIDE / float(long_edge)
+    return cv2.resize(
+        image,
+        (max(1, round(w * scale)), max(1, round(h * scale))),
+        interpolation=cv2.INTER_AREA,
+    )
 
 
 def _rapid_models_available() -> bool:
@@ -702,22 +720,14 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
     try:
         import rapidocr
 
-        long_edge = max(image.shape[:2])
+        guard_image = _guard_ocr_image(image)
         providers = tuple(gpu.onnx_providers())
         with _RAPID_GUARD_LOCK:
-            key = _RAPID_GUARD_KEY
-            if (
-                _RAPID_GUARD_ENGINE is None
-                or key is None
-                or key[0] != directory
-                or long_edge > key[1]
-                or key[2] != providers
-                or (len(key) > 3 and key[3] != rec_type)
-            ):
-                next_max = max(4096, long_edge)
+            config_key = (directory, RAPID_GUARD_MAX_SIDE, providers, rec_type)
+            if _RAPID_GUARD_ENGINE is None or _RAPID_GUARD_KEY != config_key:
                 params = {
                     "Global.model_root_dir": str(directory),
-                    "Global.max_side_len": next_max,
+                    "Global.max_side_len": RAPID_GUARD_MAX_SIDE,
                     "Global.use_cls": False,
                     "Global.log_level": "error",
                     "Det.ocr_version": rapidocr.OCRVersion("PP-OCRv6"),
@@ -729,8 +739,8 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
                     **gpu.rapidocr_provider_params(),
                 }
                 _RAPID_GUARD_ENGINE = rapidocr.RapidOCR(params=params)
-                _RAPID_GUARD_KEY = (directory, next_max, providers, rec_type)
-            result = _RAPID_GUARD_ENGINE(image)
+                _RAPID_GUARD_KEY = config_key
+            result = _RAPID_GUARD_ENGINE(guard_image)
         texts = result.txts if result.txts is not None else []
         scores = result.scores if result.scores is not None else []
         weighted = 0.0
