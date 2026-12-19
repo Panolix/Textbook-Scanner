@@ -40,6 +40,13 @@ licenses and notices.
 - License: Apache License 2.0 — <https://www.apache.org/licenses/LICENSE-2.0>
 - Used only for live Camera-tab guidance/gating; absent models fall back to the heuristic hand guard and classical page segmentation.
 
+### SyntheticDoc high-resolution dewarping model
+- Upstream project: SyntheticDoc - <https://igl.ethz.ch/projects/SyntheticDoc/>
+- Upstream license: MIT License (project repository and checkpoint release as published by ETH Zurich / SyntheticDoc authors).
+- Bundled export: `SyntheticDoc_highres_121x177.onnx`, exported to ONNX from the MIT-licensed
+  `highres_121x177.ckpt` checkpoint for 2D backward-grid page unwarping. Pinned by SHA-256 in
+  `src/textbook_scanner/models.json` and distributed as a pinned model asset release.
+
 ### UVDoc / grid ONNX export
 - Upstream project: UVDoc — <https://github.com/tanguymagne/UVDoc>
 - Upstream license: MIT License — <https://github.com/tanguymagne/UVDoc/blob/main/LICENSE>

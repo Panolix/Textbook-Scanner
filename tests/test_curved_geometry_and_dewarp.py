@@ -98,9 +98,25 @@ def flat_text_page(h: int = 1400, w: int = 1000) -> np.ndarray:
     return image
 
 
-def rotated_note_page(h: int = 1400, w: int = 1000) -> np.ndarray:
-    """Flat page with two colored notes intentionally rotated in opposite directions."""
+def rotated_note_page(
+    h: int = 1400,
+    w: int = 1000,
+    angles: tuple[float, float] = (4.5, -4.5),
+    heading: bool = False,
+) -> np.ndarray:
+    """Flat page with two colored notes intentionally rotated by ``angles``."""
     page = np.full((h, w, 3), 245, np.uint8)
+    if heading:
+        cv2.putText(
+            page,
+            "Gewusst wie: Methode anwenden",
+            (60, 78),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.85,
+            (25, 25, 25),
+            2,
+            cv2.LINE_AA,
+        )
 
     def note(angle: float, label: str) -> np.ndarray:
         patch = np.full((380, 400, 3), 245, np.uint8)
@@ -126,8 +142,8 @@ def rotated_note_page(h: int = 1400, w: int = 1000) -> np.ndarray:
             borderValue=(245, 245, 245),
         )
 
-    page[150:530, 60:460] = note(4.5, "First")
-    page[700:1080, 520:920] = note(-4.5, "Second")
+    page[150:530, 60:460] = note(angles[0], "First")
+    page[700:1080, 520:920] = note(angles[1], "Second")
     return page
 
 
@@ -569,12 +585,115 @@ class StrongerDewarpTests(unittest.TestCase):
         self.assertEqual(result.reason, "intentional_rotated_layout")
         self.assertIs(result.image, page)
 
+        # When straight-edge evidence is supplied, opposing orientations need
+        # straight-chain corroboration so a smooth bowl curl is not mislabeled.
+        from textbook_scanner.pipeline.layout_guard import detect_straight_chains
+
+        chains = detect_straight_chains(page)
+        self.assertGreaterEqual(len(chains), 2)
+        self.assertFalse(_intentionally_rotated_layout(report, []))
+        self.assertFalse(_intentionally_rotated_layout(report, chains[:1]))
+        self.assertTrue(_intentionally_rotated_layout(report, chains))
+
         # The neural fallback must also refuse to reinterpret designed block
         # rotations as page curl.
         neural = neural_dewarp_page(page, "deu", scorer=lambda *_: PROFILE, force=True)
         self.assertEqual(neural.status, "flat")
         self.assertEqual(neural.reason, "intentional_rotated_layout")
         self.assertIs(neural.image, page)
+
+    def test_smart_dewarp_preserves_same_direction_and_single_tilted_boxes(self):
+        # Designed workbook layouts can tilt all notes the same way, or tilt
+        # only one callout. Flattening every baseline would rotate/warp the
+        # rigid boxes; the boxed rotated-text guard must leave them untouched.
+        for angles in ((4.0, 4.0), (4.0, 0.0)):
+            with self.subTest(angles=angles):
+                page = rotated_note_page(angles=angles, heading=True)
+                result = smart_dewarp_page(page, scorer=lambda *_: PROFILE)
+                self.assertEqual(result.status, "flat", result.metrics)
+                self.assertEqual(result.reason, "intentional_rotated_layout")
+                self.assertIs(result.image, page)
+        page = rotated_note_page(angles=(4.0, 4.0), heading=True)
+        neural = neural_dewarp_page(page, "deu", scorer=lambda *_: PROFILE, force=True)
+        self.assertEqual(neural.status, "flat")
+        self.assertEqual(neural.reason, "intentional_rotated_layout")
+        self.assertIs(neural.image, page)
+
+    def test_strong_bowl_curl_is_not_mistaken_for_rotated_layout(self):
+        # A pronounced bowl curl makes left/right columns lean in opposite
+        # directions. That smooth curl field must be flattened, not rejected as
+        # an intentionally rotated sticky-note layout.
+        from textbook_scanner.pipeline.smart_dewarp import _intentionally_rotated_layout
+
+        h, w = 1400, 1000
+        page = np.full((h, w, 3), 245, np.uint8)
+        for index, y in enumerate(range(90, 1320, 34)):
+            cv2.putText(
+                page,
+                f"Left column wording line {index:02d} content",
+                (38, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.54,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                page,
+                f"Right column wording line {index:02d} content",
+                (540, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.54,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+        x = np.linspace(-1, 1, w)
+        y = np.linspace(-1, 1, h)
+        xx, yy = np.meshgrid(x, y)
+        field = np.zeros((h, w, 2), np.float32)
+        field[..., 1] = 30.0 * (xx**2 - 1.0) * (1.0 + 0.25 * yy)
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(page, field)
+        sample = analysis_image(curved)
+        lines = inclusive_text_lines(sample)
+        report = _geometry_report(lines, sample.shape[1], sample.shape[0])
+        angles = sorted(row["ang"] for row in report["rows"])
+        # The angle distribution really has opposing +/-2 degree sides.
+        self.assertLess(float(np.median(angles[: len(angles) // 2])), -2.0)
+        self.assertGreater(float(np.median(angles[len(angles) // 2 :])), 2.0)
+        self.assertFalse(_intentionally_rotated_layout(report))
+        result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE)
+        self.assertEqual(result.status, "accepted", result.metrics)
+        self.assertLess(
+            result.metrics["dev_after_mean"], result.metrics["dev_before_mean"] * 0.6
+        )
+
+    def test_straight_graphic_edges_are_protected_from_mesh_bow(self):
+        from textbook_scanner.pipeline.layout_guard import (
+            chain_after_distortion,
+            detect_straight_chains,
+            graphic_integrity_violation,
+        )
+
+        # A perfectly straight printed rule is detected as a straight chain.
+        image = np.full((700, 1000, 3), 245, np.uint8)
+        cv2.line(image, (120, 260), (880, 260), (60, 60, 60), 3)
+        chains = detect_straight_chains(image)
+        self.assertTrue(chains)
+        self.assertTrue(any(abs(c["angle"]) < 1.0 for c in chains))
+        # Linear tilt/translation keeps it straight; a quadratic bow violates.
+        yy, xx = np.indices(image.shape[:2], dtype=np.float32)
+        linear = np.zeros((700, 1000, 2), np.float32)
+        linear[..., 1] = 0.05 * xx
+        self.assertIsNone(graphic_integrity_violation(chains, linear, 1.0))
+        bowed = np.zeros((700, 1000, 2), np.float32)
+        bowed[..., 1] = 0.00025 * (xx - 500.0) ** 2
+        violation = graphic_integrity_violation(chains, bowed, 1.0)
+        self.assertIsNotNone(violation)
+        rms_after, _ = chain_after_distortion(chains[0], bowed, 1.0)
+        self.assertGreater(rms_after, violation["rms_after"] - 0.01)
 
     def test_geometry_guard_rejects_candidate_that_worsens_one_column(self):
         def report(cols):

@@ -24,6 +24,7 @@ pywebview (BSD-3-Clause): https://github.com/r0x0r/pywebview
 Inter font (SIL OFL 1.1, © 2016 The Inter Project Authors): https://github.com/rsms/inter
 UVDoc (MIT): https://github.com/tanguymagne/UVDoc
 UVDoc ONNX export: https://huggingface.co/fredcallagan/uvdoc-grid-onnx
+SyntheticDoc (MIT): https://igl.ethz.ch/projects/SyntheticDoc/
 PP-DocLayoutV4 (Apache-2.0): https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx
 Tesseract language data (Apache-2.0): https://github.com/tesseract-ocr/tessdata_best
 English fast language data: https://github.com/tesseract-ocr/tessdata_fast

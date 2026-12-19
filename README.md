@@ -16,7 +16,7 @@ Textbook Scanner turns photos of textbook pages into clean, searchable PDFs offl
 - **Book workflow.** Setup (title, author, spread splitting, page size, DPI, cleanup options and an optional white-sheet light reference), process and review, then export a searchable PDF with clickable bookmarks, a plain-text sidecar (`book.txt`) and optional structured Markdown.
 - **Review tools.** Live progress and activity log, flagged-page filter, approve/rotate/compare shortcuts, draggable margin crop, four-corner re-crop, spread-split overrides and a side-by-side **Compare OCR** view.
 - **Built-in camera capture.** The **Camera** tab uses the bundled `fuji-tether` engine for **Create new book** / **Add to existing book** workflows, connection modes (Auto, HDMI + USB, USB, Wi-Fi with optional camera IP), live page-quad and spine overlays, readiness checks (Page, Focus, Light, Steady, Hands, Glare), Manual lens, auto-refocus, live analysis and auto-capture toggles (with bundled palm/handpose/corner live-vision models in packaged builds). Overlays and live checks appear only while a page is confidently detected in frame, so setting up or moving the camera stays clear. Single pages and two-page spreads are recognised automatically, so there is no Spread mode switch to set.
-- **Geometry and cleanup.** Curved-boundary cropping, spine/gutter splitting, Coons mesh rectification, curl flattening with guarded neural UVDoc unwarping, illumination leveling, glare reduction and orientation consensus.
+- **Geometry and cleanup.** Curved-boundary cropping, spine/gutter splitting, Coons mesh rectification, curl flattening with guarded SyntheticDoc neural page unwarping (legacy smart/UVDoc fallback), illumination leveling, glare reduction and orientation consensus.
 - **Offline OCR.** Bundled RapidOCR (PP-OCRv6) with DirectML on Windows, CoreML on Apple Silicon, optional CUDA where `onnxruntime-gpu` is installed, and CPU fallback, plus optional Tesseract 5 (`deu`, `eng`, `deu+eng`).
 - **Safe by default.** Original photos are never modified or deleted; cached pages survive restarts; failed pages block PDF replacement; the newest five PDFs stay in `history/pdf/`; ZIP backup/restore is checksum-verified.
 
@@ -95,7 +95,7 @@ Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEX
 
 ## Documentation
 
-- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.0.2](docs/RELEASE_1.0.2.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
+- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.1.0](docs/RELEASE_1.1.0.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
 - [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License

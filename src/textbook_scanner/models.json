@@ -26,6 +26,12 @@
       "url": "https://huggingface.co/fredcallagan/uvdoc-grid-onnx/resolve/39c8284d324446cfbbba3fd0695c2b3358fefaca/UVDoc_grid.onnx.data"
     },
     {
+      "folder": "syntheticdoc",
+      "name": "SyntheticDoc_highres_121x177.onnx",
+      "sha256": "8e64a29c1c7a8e027448059be809882bbc43e1f2b8bcf1568d372112c64d57ac",
+      "url": "https://github.com/Panolix/Textbook-Scanner/releases/download/syntheticdoc-onnx-v1/SyntheticDoc_highres_121x177.onnx"
+    },
+    {
       "folder": "layout",
       "name": "PP-DocLayoutV4.onnx",
       "sha256": "88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a",

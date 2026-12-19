@@ -47,6 +47,7 @@ from .page_geometry import (
     single_page_aspect,
 )
 from .smart_dewarp import neural_dewarp_page, smart_dewarp_page
+from .syntheticdoc import syntheticdoc_dewarp_page
 from .spread import (
     _quad_angles_ok,
     bright_page_box,
@@ -406,6 +407,11 @@ def fit_to_page(
 RIM_CLARITY_GAIN = 0.0
 RIM_CLARITY_SIGMA = 0.9
 RIM_CLARITY_SPAN = 0.22
+# Noise-cored Y-channel clarity for resampled pages. A slightly stronger value
+# than the old 0.22 recovers the edge acutance lost when warp-time sharpening
+# was consolidated here (about 2-3% on previously dewarped pages) without
+# raising paper noise, since the soft mask skips smooth low-contrast areas.
+CLARITY_AMOUNT = 0.36
 
 
 def restore_text_crispness(
@@ -835,9 +841,78 @@ def _preprocess_one_page(
         )
         before_dewarp_image = None
         geometry_flags = "page_rectified" in flags or "page_warped" in flags
+        syntheticdoc_done = False
         if use_curl and geometry_flags:
             try:
-                # Run curl correction before downsampling so remapping samples full camera detail.
+                # SyntheticDoc is the primary dewarp engine (round-1 and round-2
+                # comparison winner). It runs on the pre-tone raster so lighting
+                # leveling/clarity match the evaluated pipeline exactly.
+                synth = syntheticdoc_dewarp_page(
+                    tone_source,
+                    project["ocr_language"] or "deu",
+                    None,
+                    side,
+                    cancel_check=getattr(ctx, "check_cancelled", None),
+                )
+                logs.append(
+                    f"Page {page_no}: SyntheticDoc dewarp {synth.status} — {synth.reason.replace('_', ' ')}"
+                )
+                if synth.status == "accepted":
+                    edge_guard = (synth.metrics or {}).get("edge_guard") or {}
+                    if edge_guard.get("applied"):
+                        retry = edge_guard.get("retry") or {}
+                        sides = ", ".join(edge_guard.get("sides") or [])
+                        clipped = edge_guard.get("clipped_lines") or {}
+                        clipped_count = max(
+                            (
+                                int(clipped.get(side, 0))
+                                for side in edge_guard.get("sides") or []
+                            ),
+                            default=0,
+                        )
+                        logs.append(
+                            f"Page {page_no}: SyntheticDoc dewarp edge guard applied — "
+                            f"{clipped_count} clipped text line(s) on {sides or 'edge'}; "
+                            f"paper border {retry.get('border_px', '?')} px"
+                        )
+                    corrected = synth.image
+                    if "auto_wb" in flags:
+                        corrected = auto_white_balance(corrected)
+                    if "leveled_lighting" in flags:
+                        corrected = level_page_lighting(
+                            corrected, side=side, strength=light_strength
+                        )
+                    if "glare_reduced" in flags:
+                        corrected = reduce_glare(corrected)
+                    before_dewarp_image = image
+                    image = corrected
+                    flags.append("neural_dewarped")
+                    report = {
+                        "status": "accepted",
+                        "reason": synth.reason,
+                        "metrics": synth.metrics,
+                    }
+                    syntheticdoc_done = True
+                elif synth.status == "flat":
+                    # Intentionally rotated layout (e.g. sticky notes): keep
+                    # the page untouched rather than forcing a rectangle.
+                    report = {
+                        "status": "flat",
+                        "reason": synth.reason,
+                        "metrics": synth.metrics,
+                    }
+                    syntheticdoc_done = True
+                else:
+                    logs.append(
+                        f"Page {page_no}: SyntheticDoc dewarp unavailable ({synth.reason}); using guarded fallback"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logs.append(
+                    f"Page {page_no}: SyntheticDoc dewarp unavailable ({exc}); using guarded fallback"
+                )
+        if use_curl and geometry_flags and not syntheticdoc_done:
+            try:
+                # Fallback: run curl correction before downsampling so remapping samples full camera detail.
                 correction = smart_dewarp_page(
                     image, project["ocr_language"] or "deu", None, side
                 )
@@ -868,13 +943,18 @@ def _preprocess_one_page(
                 logs.append(
                     f"Page {page_no}: automatic curl check unavailable; keeping page ({exc})"
                 )
-        elif use_curl:
+        elif use_curl and not geometry_flags:
             report = {
                 "status": "skipped",
                 "reason": "page_geometry_uncertain",
                 "metrics": {},
             }
-        if geometry_flags and "dewarped" not in flags and curl_override != "off":
+        if (
+            not syntheticdoc_done
+            and geometry_flags
+            and "dewarped" not in flags
+            and curl_override != "off"
+        ):
             smart_metrics = report.get("metrics") or {}
             strong_curl_evidence = (
                 report.get("status") in ("skipped", "review")
@@ -968,7 +1048,7 @@ def _preprocess_one_page(
             # Dewarp helpers no longer sharpen during remapping, so every
             # resampled page gets the same single Y-channel, noise-cored clarity
             # pass here.
-            clarity_amount = 0.22
+            clarity_amount = CLARITY_AMOUNT
             image = restore_text_crispness(
                 image,
                 amount=clarity_amount,
@@ -985,7 +1065,9 @@ def _preprocess_one_page(
                 project["page_height_mm"],
             )
             if was_resampled:
-                before_fitted = restore_text_crispness(before_fitted, amount=0.22)
+                before_fitted = restore_text_crispness(
+                    before_fitted, amount=CLARITY_AMOUNT
+                )
             save_jpeg(before_fitted, before_dewarp, before_dpi)
             report["before_hash"] = file_hash(before_dewarp)
         if not dewarped:

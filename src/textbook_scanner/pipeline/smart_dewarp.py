@@ -22,6 +22,11 @@ import numpy as np
 
 from .. import gpu, settings
 from ..models import bundled_rapidocr_rec_type
+from .layout_guard import (
+    detect_straight_chains,
+    graphic_integrity_violation,
+    rotated_boxed_text_layout,
+)
 
 ANALYSIS_LONG_EDGE = 1600
 
@@ -35,6 +40,14 @@ class TextLine:
     middle_y: float
     curvature: float
     residual: float
+    # Glyph-component bounding box in analysis-image pixels. ``x``/``y`` are
+    # binned medians and can sit well inside the real line ends, so edge-clip
+    # checks use these exact extents instead.
+    x_min: float = 0.0
+    x_max: float = 0.0
+    y_min: float = 0.0
+    y_max: float = 0.0
+    members: int = 0
 
 
 def analysis_image(image: np.ndarray) -> np.ndarray:
@@ -177,6 +190,10 @@ def text_lines(
         curvature = float(np.max(np.abs(curve_y - chord)))
         if c3 == 0.0:
             polynomial = np.r_[0.0, poly2]
+        member_left = float(np.min(centres[members, 0] - widths[members] / 2.0))
+        member_right = float(np.max(centres[members, 0] + widths[members] / 2.0))
+        member_top = float(np.min(stats[members, cv2.CC_STAT_TOP]))
+        member_bottom = float(np.max(bottom))
         result.append(
             TextLine(
                 points[:, 0],
@@ -186,6 +203,11 @@ def text_lines(
                 float(np.median(yy) / h),
                 curvature,
                 residual,
+                member_left,
+                member_right,
+                member_top,
+                member_bottom,
+                int(len(members)),
             )
         )
     return result
@@ -273,6 +295,8 @@ def _line_geometry_rows(lines: list[TextLine], width: int) -> list[dict]:
         chord = np.interp(sample_gx, [gx0, gx1], [values[0], values[-1]])
         rows.append(
             {
+                "x0": x0 / page_w,
+                "x1": x1 / page_w,
                 "x_mid": (x0 + x1) * 0.5 / page_w,
                 "w": float(line.width),
                 "ang": math.degrees(math.atan2(float(values[-1] - values[0]), span)),
@@ -393,7 +417,9 @@ def _geometry_report(lines: list[TextLine], width: int, height: int) -> dict:
     }
 
 
-def _intentionally_rotated_layout(report: dict) -> bool:
+def _intentionally_rotated_layout(
+    report: dict, chains: list[dict] | None = None
+) -> bool:
     """Detect printed blocks placed at opposing angles (e.g., sticky notes).
 
     A flat page can contain collateral intentionally arranged at different
@@ -431,14 +457,72 @@ def _intentionally_rotated_layout(report: dict) -> bool:
     split = best[1]
     negative_med = float(np.median(angles[:split]))
     positive_med = float(np.median(angles[split:]))
-    return bool(negative_med <= -2.0 and positive_med >= 2.0)
+    if not (negative_med <= -2.0 and positive_med >= 2.0):
+        return False
+    rows = list(report.get("rows") or ())
+    # Rigidly rotated printed blocks have straight baselines, and their
+    # opposing orientations are discontinuous layout structure rather than a
+    # single smooth page-curl field. A strong bowl curl can also produce
+    # opposing column angles, so require both straight lines and a spatial
+    # angle pattern that a smooth quadratic field cannot explain.
+    curvatures = np.asarray(
+        [float(row.get("curv_deg", 0.0)) for row in rows], dtype=np.float64
+    )
+    if curvatures.size != n:
+        return False
+    curv_med = float(np.median(curvatures))
+    if curv_med > 0.22:
+        return False
+    straight_frac = float(np.mean(curvatures <= 0.25))
+    if straight_frac < 0.55:
+        return False
+    # Designed boxed/note layouts also contain straight printed rules or box
+    # borders (verified straight edges). Genuine bowl curl bends those edges,
+    # so a page with fewer than two verified straight chains is left for the
+    # flattening path (or its normal guards) instead of being waved off.
+    if chains is not None and len(chains) < 2:
+        return False
+    # Extremely straight, high-precision baselines are already unambiguous
+    # rigid printed blocks (e.g. two clean notes with no other text).
+    if curv_med <= 0.08 and straight_frac >= 0.60:
+        return True
+    xs = np.asarray([float(row["x_mid"]) for row in rows], dtype=np.float64)
+    ys = np.asarray([float(row["mean_y"]) for row in rows], dtype=np.float64)
+    angle_arr = np.asarray([float(row["ang"]) for row in rows], dtype=np.float64)
+    weights = np.asarray(
+        [max(0.15, float(row.get("w", 0.0))) for row in rows], dtype=np.float64
+    )
+    design = np.column_stack(
+        [
+            np.ones(n),
+            xs,
+            ys,
+            xs * xs,
+            xs * ys,
+            ys * ys,
+        ]
+    )
+    try:
+        coef, *_ = np.linalg.lstsq(
+            design * weights[:, None], angle_arr * weights, rcond=None
+        )
+    except np.linalg.LinAlgError:
+        return False
+    residual = angle_arr - design @ coef
+    rms_xy = float(np.sqrt(np.mean(residual * residual)))
+    tilt90 = float(np.percentile(np.abs(angle_arr), 90))
+    if tilt90 <= 1e-6 or rms_xy < 0.14 * tilt90:
+        return False
+    return True
 
 
-def _geometry_gate(before: dict) -> tuple[str, str] | None:
+def _geometry_gate(
+    before: dict, chains: list[dict] | None = None
+) -> tuple[str, str] | None:
     """Early exit states shared by smart and verification paths."""
     if before["n"] < SPARSE_MIN_LINES:
         return "skipped", "insufficient_text_baselines"
-    if _intentionally_rotated_layout(before):
+    if _intentionally_rotated_layout(before, chains):
         return "flat", "intentional_rotated_layout"
     if before["n"] < 12:
         # Sparse pages (letters, large-print books) need baselines spread
@@ -519,6 +603,7 @@ def _geometry_rejection(before: dict, after: dict) -> str | None:
 _MESH_KNOTS = 13
 _MESH_RIDGE = 1e-5
 _MESH_SMOOTH = 1e-4
+_CHAIN_WEIGHT = 8.0
 SPARSE_MIN_LINES = 6
 SPARSE_MIN_VERTICAL_SPREAD = 0.20
 _SPARSE_RIDGE_SCALE = 2.0
@@ -555,6 +640,8 @@ def baseline_mesh(
     *,
     tilt_preserve: float = 0.0,
     min_lines: int = 12,
+    straight_chains: list[dict] | None = None,
+    chain_weight: float = _CHAIN_WEIGHT,
 ) -> np.ndarray | None:
     """Smooth vertical displacement surface fitted across all detected baselines.
 
@@ -565,7 +652,10 @@ def baseline_mesh(
     (``1`` reproduces a curvature-only chord-preserving fit); the default fully
     flattens baselines so no column is left tilted relative to its neighbours.
     IRLS down-weights outlier baselines and ridge/smoothness penalties keep the
-    field regular and the frame edges fixed.
+    field regular and the frame edges fixed. When ``straight_chains`` are
+    supplied, any long straight rule/border that the unconstrained fit would
+    visibly bow is additionally constrained to stay straight (tilt/translation
+    remain free), which prevents wavy graphics on otherwise well-behaved pages.
     """
     del side  # retained for API compatibility; the flexible basis needs no side prior
     h, w = shape
@@ -625,7 +715,7 @@ def baseline_mesh(
                 second_diff[i, (i + 1) * n_y + y] = -2.0
                 second_diff[i, (i + 2) * n_y + y] = 1.0
             smooth += _MESH_SMOOTH * smooth_scale * (second_diff.T @ second_diff)
-    reg = (ridge + smooth) * total_w
+    reg_base = (ridge + smooth) * total_w
     # Pin the fitted field at the left/right frame edges without suppressing
     # the basis functions near the margins (which would force huge coefficients
     # and steep gradients under edge columns of text).
@@ -636,14 +726,47 @@ def baseline_mesh(
             if edge_penalty[i].any():
                 for j in range(n_h):
                     if edge_penalty[i, j]:
-                        reg[i * n_y + y, j * n_y + y] += (
+                        reg_base[i * n_y + y, j * n_y + y] += (
                             100.0 * total_w * edge_penalty[i, j]
                         )
+
+    # Candidate straight structural lines (rules, borders, photo edges). Each
+    # term penalises the non-affine part of the displacement along the chain so
+    # the line can translate/tilt freely but cannot bow.
+    chain_terms: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
+    if straight_chains and chain_weight > 0.0:
+        for chain in straight_chains:
+            xs_c = np.asarray(chain["xs"], dtype=np.float64)
+            ys_c = np.asarray(chain["ys"], dtype=np.float64)
+            if len(xs_c) < 8:
+                continue
+            angle = float(chain.get("angle", 0.0))
+            cos_abs = abs(float(np.cos(np.radians(angle))))
+            if cos_abs < 0.25:
+                continue
+            stride = max(1, len(xs_c) // 64)
+            xn = xs_c[::stride]
+            yn = ys_c[::stride]
+            m = len(xn)
+            if m < 6:
+                continue
+            gx_c = xn / max(w - 1, 1) * 2.0 - 1.0
+            gy_c = yn / max(h - 1, 1) * 2.0 - 1.0
+            hb_c = _mesh_horizontal_bases(gx_c)
+            yb_c = np.stack([np.ones(m), gy_c, gy_c * gy_c, gy_c**3], axis=0)[:n_y]
+            xc = np.einsum("mk,ym->mky", hb_c, yb_c).reshape(m, n_params) / np.sqrt(m)
+            t = np.linspace(-1.0, 1.0, m)
+            p_aff = np.column_stack([np.ones(m), t])
+            q_aff, _ = np.linalg.qr(p_aff)
+            cc = xc - q_aff @ (q_aff.T @ xc)
+            length_scale = min(1.5, max(0.5, float(chain.get("length", 200.0)) / 250.0))
+            wmat = chain_weight * length_scale * (cos_abs**2) * (cc.T @ cc)
+            chain_terms.append((wmat, xs_c, ys_c, float(chain.get("rms", 0.0))))
 
     weights = np.array(line_weights, dtype=np.float64)
     theta = np.zeros(n_params, dtype=np.float64)
     for _ in range(4):
-        gram = reg.copy()
+        gram = reg_base.copy()
         rhs = np.zeros(n_params, dtype=np.float64)
         for x_i, y_i, wi in zip(blocks, rhss, weights):
             gram += wi * (x_i.T @ x_i)
@@ -667,38 +790,101 @@ def baseline_mesh(
     gy_grid = np.linspace(-1.0, 1.0, gh)
     gx_grid = np.linspace(-1.0, 1.0, gw)
     hb_grid = _mesh_horizontal_bases(gx_grid)
-    theta_m = theta.reshape(n_h, n_y)
-    gy_grid_arr = gy_grid[None, :]
-    vertical = theta_m[:, 0:1] + theta_m[:, 1:2] * gy_grid_arr
-    if n_y >= 3:
-        vertical = vertical + theta_m[:, 2:3] * (gy_grid_arr**2)
-    if n_y >= 4:
-        vertical = vertical + theta_m[:, 3:4] * (gy_grid_arr**3)
-    dy_small = (hb_grid @ vertical).T.astype(np.float32)
-
-    # Smoothly preserve all four frame edges without a steep interior pincushion
-    # pinch. Strong warps need a longer vertical taper so the taper itself does
-    # not exceed the mesh safety gradient limit.
-    protected = max(2, round(min(w, h) * 0.0125))
-    raw = dy_small
     ys = np.linspace(0.0, h - 1.0, gh)
+    protected = max(2, round(min(w, h) * 0.0125))
     edge_rows = max(2, gh // 20)
-    top_disp = float(np.max(np.abs(raw[:edge_rows, :])))
-    bottom_disp = float(np.max(np.abs(raw[-edge_rows:, :])))
 
     def _vertical_taper(dist: np.ndarray, edge_disp: float) -> np.ndarray:
         depth = max(h * 0.04, 2.2 * edge_disp / 0.30, 12.0)
         factor = np.clip((dist - protected) / depth, 0.0, 1.0)
         return factor * factor * (3.0 - 2.0 * factor)
 
-    taper = _vertical_taper(ys, top_disp) * _vertical_taper((h - 1.0) - ys, bottom_disp)
-    dy_small = (raw * taper[:, None]).astype(np.float32)
-    # The boundary penalty keeps these columns near zero; pin every frame edge
-    # exactly so remapping never moves the canvas boundary.
-    dy_small[0, :] = 0.0
-    dy_small[-1, :] = 0.0
-    dy_small[:, 0] = 0.0
-    dy_small[:, -1] = 0.0
+    def _render(theta_vec: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        theta_m = theta_vec.reshape(n_h, n_y)
+        gy_grid_arr = gy_grid[None, :]
+        vertical = theta_m[:, 0:1] + theta_m[:, 1:2] * gy_grid_arr
+        if n_y >= 3:
+            vertical = vertical + theta_m[:, 2:3] * (gy_grid_arr**2)
+        if n_y >= 4:
+            vertical = vertical + theta_m[:, 3:4] * (gy_grid_arr**3)
+        raw = (hb_grid @ vertical).T.astype(np.float32)
+        # Smoothly preserve all four frame edges without a steep interior
+        # pincushion pinch. Strong warps need a longer vertical taper so the
+        # taper itself does not exceed the mesh safety gradient limit.
+        top_disp = float(np.max(np.abs(raw[:edge_rows, :])))
+        bottom_disp = float(np.max(np.abs(raw[-edge_rows:, :])))
+        taper = _vertical_taper(ys, top_disp) * _vertical_taper(
+            (h - 1.0) - ys, bottom_disp
+        )
+        out = (raw * taper[:, None]).astype(np.float32)
+        # The boundary penalty keeps these columns near zero; pin every frame
+        # edge exactly so remapping never moves the canvas boundary.
+        out[0, :] = 0.0
+        out[-1, :] = 0.0
+        out[:, 0] = 0.0
+        out[:, -1] = 0.0
+        return out, raw
+
+    def _chain_bow(raw_field: np.ndarray, xs: np.ndarray, ys_c: np.ndarray):
+        gh_, gw_ = raw_field.shape
+        fx = xs / max(w - 1, 1) * (gw_ - 1)
+        fy = ys_c / max(h - 1, 1) * (gh_ - 1)
+        x0 = np.clip(np.floor(fx).astype(int), 0, gw_ - 1)
+        y0 = np.clip(np.floor(fy).astype(int), 0, gh_ - 1)
+        x1 = np.minimum(x0 + 1, gw_ - 1)
+        y1 = np.minimum(y0 + 1, gh_ - 1)
+        wa = fx - x0
+        wb = fy - y0
+        dyv = (
+            raw_field[y0, x0] * (1.0 - wa) * (1.0 - wb)
+            + raw_field[y0, x1] * wa * (1.0 - wb)
+            + raw_field[y1, x0] * (1.0 - wa) * wb
+            + raw_field[y1, x1] * wa * wb
+        )
+        t = np.linspace(-1.0, 1.0, len(xs))
+        p = np.column_stack([np.ones(len(xs)), t])
+        coef, *_ = np.linalg.lstsq(p, dyv, rcond=None)
+        residual = dyv - p @ coef
+        return (
+            float(np.sqrt(np.mean(residual * residual))),
+            float(np.max(np.abs(residual))),
+        )
+
+    theta_final = theta
+    dy_small, raw_small = _render(theta)
+    if chain_terms:
+        # Only constrain chains that the unconstrained fit would visibly bow;
+        # pages whose rules already stay straight keep the baseline solution.
+        selected = []
+        for wmat, xs_c, ys_c, before_rms in chain_terms:
+            rms_after, max_after = _chain_bow(raw_small, xs_c, ys_c)
+            if rms_after > max(0.50, 0.20 + 1.5 * before_rms) and max_after > 1.15:
+                selected.append(wmat)
+        if selected:
+            w_cur = weights.copy()
+            for _ in range(3):
+                gram = reg_base.copy()
+                for wmat in selected:
+                    gram += wmat
+                rhs = np.zeros(n_params, dtype=np.float64)
+                for x_i, y_i, wi in zip(blocks, rhss, w_cur):
+                    gram += wi * (x_i.T @ x_i)
+                    rhs += wi * (x_i.T @ y_i)
+                try:
+                    theta_final = np.linalg.solve(gram, rhs)
+                except np.linalg.LinAlgError:
+                    return None
+                errors = np.array(
+                    [
+                        float(np.median(np.abs(y_i - x_i @ theta_final)))
+                        for x_i, y_i in zip(blocks, rhss)
+                    ]
+                )
+                scale = max(0.3, float(np.median(errors)) * 1.5)
+                w_cur = np.array(line_weights, dtype=np.float64) / np.maximum(
+                    1.0, errors / (scale * 2.0)
+                )
+            dy_small, _raw_final = _render(theta_final)
 
     dy = cv2.resize(dy_small, (w, h), interpolation=cv2.INTER_LINEAR)
     # This is only a sanity cap for the fitted model. Every candidate actually
@@ -1123,7 +1309,17 @@ def neural_dewarp_page(
     sample = analysis_image(image)
     layout_lines = inclusive_text_lines(sample)
     layout_report = _geometry_report(layout_lines, sample.shape[1], sample.shape[0])
-    if _intentionally_rotated_layout(layout_report):
+    layout_chains = detect_straight_chains(sample)
+    if _intentionally_rotated_layout(layout_report, layout_chains):
+        return SmartDewarpResult(
+            image,
+            "flat",
+            "intentional_rotated_layout",
+            {"mode": "neural", "lines_before": layout_report["n"]},
+        )
+    if rotated_boxed_text_layout(
+        layout_report, layout_chains, sample.shape[1], sample.shape[0]
+    ):
         return SmartDewarpResult(
             image,
             "flat",
@@ -1185,6 +1381,12 @@ def neural_dewarp_page(
             or after_align["tilt_med"] > before_align["tilt_med"] + 0.40
         ):
             trial["rejected"] = "line_alignment_worse"
+            trials.append(trial)
+            continue
+        violation = graphic_integrity_violation(layout_chains, displacement, 1.0)
+        if violation is not None:
+            trial["rejected"] = "graphic_edges_worsened"
+            trial["graphic_violation"] = violation
             trials.append(trial)
             continue
         if needs_vertical_gain:
@@ -1257,6 +1459,16 @@ def neural_dewarp_page(
                 {"strength": strength, "rejected": "unsafe_full_resolution_geometry"}
             )
             continue
+        violation = graphic_integrity_violation(layout_chains, native_displacement, 1.0)
+        if violation is not None:
+            native_trials.append(
+                {
+                    "strength": strength,
+                    "rejected": "full_resolution_graphic_edges_worsened",
+                    "graphic_violation": violation,
+                }
+            )
+            continue
         corrected = _remap_displacement(image, *native_displacement)
         if native_before is not None:
             native_after = (
@@ -1325,7 +1537,9 @@ class SmartDewarpResult:
 
 
 def _sparse_mesh_generalizes(
-    lines: list[TextLine], shape: tuple[int, int]
+    lines: list[TextLine],
+    shape: tuple[int, int],
+    straight_chains: list[dict] | None = None,
 ) -> tuple[bool, dict]:
     """Leave-one-line-out check for <12-baseline pages.
 
@@ -1343,6 +1557,7 @@ def _sparse_mesh_generalizes(
             rest,
             shape,
             min_lines=SPARSE_MIN_LINES - 1,
+            straight_chains=straight_chains,
         )
         if sub_mesh is None:
             return False, {"sparse_loo_lines": len(ratios)}
@@ -1432,9 +1647,16 @@ def _smart_dewarp_core(
         "signed_tilt_before_med": round(before["signed_med"], 4),
         "side": side,
     }
-    gate = _geometry_gate(before)
+    # Long straight graphic edges are protected by the mesh fit and candidate
+    # guard. They also distinguish rigid tilted note/callout layouts (aligned
+    # straight borders + straight text blocks) from smooth page curl.
+    graphic_chains = detect_straight_chains(sample)
+    gate = _geometry_gate(before, graphic_chains)
     if gate is not None:
         return SmartDewarpResult(image, gate[0], gate[1], metrics)
+    if rotated_boxed_text_layout(before, graphic_chains, w, h):
+        return SmartDewarpResult(image, "flat", "intentional_rotated_layout", metrics)
+    metrics["graphic_chains"] = len(graphic_chains)
     sparse = before["n"] < 12
 
     def _not_accepted(reason: str) -> SmartDewarpResult:
@@ -1449,13 +1671,14 @@ def _smart_dewarp_core(
         sample.shape[:2],
         side=side,
         min_lines=SPARSE_MIN_LINES if sparse else 12,
+        straight_chains=graphic_chains,
     )
     if mesh is None:
         metrics["sparse_rejected"] = "no_restrained_mesh"
         return _not_accepted("no_restrained_mesh")
     if sparse:
         generalizes, loo_metrics = _sparse_mesh_generalizes(
-            before_lines, sample.shape[:2]
+            before_lines, sample.shape[:2], graphic_chains
         )
         metrics.update(loo_metrics)
         if not generalizes:
@@ -1468,6 +1691,12 @@ def _smart_dewarp_core(
         trial: dict = {"strength": strength}
         if not mesh_is_safe(mesh * strength):
             trial["rejected"] = "unsafe_geometry"
+            trials.append(trial)
+            continue
+        violation = graphic_integrity_violation(graphic_chains, mesh, strength)
+        if violation is not None:
+            trial["rejected"] = "graphic_edges_worsened"
+            trial["graphic_violation"] = violation
             trials.append(trial)
             continue
         candidate = warp_with_mesh(sample, mesh, strength)

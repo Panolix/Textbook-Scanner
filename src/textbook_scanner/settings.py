@@ -136,6 +136,11 @@ LAYOUT_DIR = (
     if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "layout").is_dir()
     else MODEL_ROOT / "layout"
 )
+SYNTHETICDOC_DIR = (
+    BUNDLED_DATA_DIR / "syntheticdoc"
+    if BUNDLED_DATA_DIR is not None and (BUNDLED_DATA_DIR / "syntheticdoc").is_dir()
+    else MODEL_ROOT / "syntheticdoc"
+)
 FUJI_TETHER_DIR = _bundled_fuji_tether_dir(_MEIPASS, MODEL_ROOT)
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -181,6 +186,7 @@ def ensure_dirs() -> None:
         RAPIDOCR_DIR,
         UVDOC_DIR,
         LAYOUT_DIR,
+        SYNTHETICDOC_DIR,
         FUJI_TETHER_DIR,
         LOG_DIR,
     ):
@@ -189,9 +195,7 @@ def ensure_dirs() -> None:
         except OSError:
             # Read-only bundled model folders inside _MEIPASS must not abort
             # startup; missing models are reported by doctor/OCR fallback.
-            if _MEIPASS is not None and (
-                path == _MEIPASS or _MEIPASS in path.parents
-            ):
+            if _MEIPASS is not None and (path == _MEIPASS or _MEIPASS in path.parents):
                 continue
             raise
 

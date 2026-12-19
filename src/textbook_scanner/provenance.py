@@ -177,6 +177,7 @@ def prep_key(project, page, *, calibration_hash=...) -> str:
     if use_curl:
         # Accepted pages now need a verified copy of the pre-curl raster for OCR.
         processing["curl_revision"] = 1
+        processing["syntheticdoc_renderer"] = 2
     if project["dewarp"]:
         processing["uvdoc_renderer"] = 1
     return fingerprint(
