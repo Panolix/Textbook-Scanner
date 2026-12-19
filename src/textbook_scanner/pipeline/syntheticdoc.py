@@ -254,10 +254,20 @@ def _line_bbox_raw(
     Production ``TextLine`` objects carry exact component bounds; fall back to
     their sampled points for lightweight test doubles.
     """
-    fields = ("x_min", "x_max", "y_min", "y_max")
-    values = [getattr(line, name, None) for name in fields]
-    if all(value is not None for value in values):
-        x_min, x_max, y_min, y_max = (float(value) for value in values)
+    raw_x_min = getattr(line, "x_min", None)
+    raw_x_max = getattr(line, "x_max", None)
+    raw_y_min = getattr(line, "y_min", None)
+    raw_y_max = getattr(line, "y_max", None)
+    if (
+        raw_x_min is not None
+        and raw_x_max is not None
+        and raw_y_min is not None
+        and raw_y_max is not None
+    ):
+        x_min = float(raw_x_min)
+        x_max = float(raw_x_max)
+        y_min = float(raw_y_min)
+        y_max = float(raw_y_max)
         if x_max > x_min and y_max >= y_min:
             return (
                 x_min * scale_x,

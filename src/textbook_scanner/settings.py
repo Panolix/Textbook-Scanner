@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,7 +25,7 @@ def _is_writable_dir(path: Path) -> bool:
 
 def _platform_user_data_dir(
     platform: str | None = None,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path:
     """Per-user application data folder for Windows, macOS and Linux."""
@@ -269,8 +270,10 @@ def tesseract_version() -> str | None:
 
 @lru_cache(maxsize=8)
 def _tesseract_languages_cached(
-    tesseract: str, tessdata_dir: str, tessdata_stamp: int
+    tesseract: str, _tessdata_dir: str, _tessdata_stamp: int
 ) -> tuple[str, ...]:
+    # The directory and timestamp arguments are intentional lru_cache key
+    # components: changing TESSDATA_DIR or its contents invalidates results.
     env = tesseract_env()
     try:
         out = subprocess.run(

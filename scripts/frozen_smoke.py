@@ -8,7 +8,8 @@ import requests
 base = os.environ.get("UI_BASE", "http://127.0.0.1:8124")
 sample = Path(
     os.environ.get(
-        "SOURCE_DIR", str(Path(__file__).resolve().parent.parent / "testdata" / "spread")
+        "SOURCE_DIR",
+        str(Path(__file__).resolve().parent.parent / "testdata" / "spread"),
     )
 )
 
@@ -62,6 +63,7 @@ match = re.search(r'id="job-panel"[^>]*data-job-id="([^"]+)"', page.text)
 if not match:
     raise SystemExit("no import job id")
 job = match.group(1)
+data: dict = {}
 for _ in range(240):
     data = requests.get(f"{base}/api/jobs/{job}", timeout=5).json()
     print("import", data["status"], data["progress"], data["message"][:80])

@@ -851,6 +851,7 @@ def analyze_pdf(
     edge_text_pages = []
     for idx, pg in enumerate(reader.pages):
         rec: dict = {"page_no": idx + 1}
+        mb = None
         try:
             mb = pg.mediabox
             rec["pdf_w_pt"] = round(float(mb.width), 2)
@@ -885,6 +886,8 @@ def analyze_pdf(
             plain = pg.extract_text(visitor_text=visitor) or ""
             rec["text_chars"] = len(plain)
             if chunks:
+                if mb is None:
+                    raise ValueError("page media box unavailable")
                 xs = [c[1][0] for c in chunks]
                 ys = [c[1][1] for c in chunks]
                 width = float(mb.width)
@@ -1856,7 +1859,7 @@ def _detail_crops(image: np.ndarray) -> dict[str, np.ndarray]:
     return {
         "inner": image[
             cy : cy + ch,
-            max(0, w - cw) if False else int(w * 0.70) : int(w * 0.70) + cw,
+            int(w * 0.70) : int(w * 0.70) + cw,
         ].copy(),
         "outer": image[cy : cy + ch, 0:cw].copy(),
         "center": image[

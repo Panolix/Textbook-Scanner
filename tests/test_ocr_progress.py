@@ -19,6 +19,17 @@ class ProgressTests(unittest.TestCase):
                 progress.update(1)
                 self.assertIn('"current": 2', path.read_text(encoding="utf-8"))
 
+    def test_disabled_progress_does_not_write_snapshots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "progress.json"
+            with patch.dict(os.environ, {"TEXTBOOK_SCANNER_OCR_PROGRESS": str(path)}):
+                progress = FileProgress(
+                    total=100, desc="OCR", unit="page", disable=True
+                )
+                progress.update(1)
+                progress.update(completed=50)
+            self.assertFalse(path.exists())
+
     def test_out_of_order_completed_counts_stay_monotonic(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "progress.json"

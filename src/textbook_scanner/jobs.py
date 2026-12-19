@@ -70,6 +70,7 @@ class StageContext(JobContext):
         self.metrics = base.metrics
         self._start = start
         self._end = end
+        self.use_archived = False
 
     def check_cancelled(self) -> None:
         self.base.check_cancelled()
@@ -228,9 +229,8 @@ class JobManager:
 
                 if not save_manifest_safe(project_id, log_file):
                     final_message = (
-                        (final_message or "Job finished")
-                        + " (project metadata was not updated)"
-                    )
+                        final_message or "Job finished"
+                    ) + " (project metadata was not updated)"
                 # Publish the terminal job state only after provenance is saved,
                 # so wait_idle() cannot release the app lock while this thread
                 # is still writing manifests or project files.

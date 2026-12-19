@@ -10,6 +10,7 @@ from .provenance import write_json
 class FileProgress:
     def __init__(self, *, total=None, desc=None, unit=None, disable=False, **kwargs):
         self.total, self.desc, self.unit, self.current = total, desc, unit, 0
+        self.disable = bool(disable)
         self._lock = threading.Lock()
 
     def __enter__(self):
@@ -19,6 +20,8 @@ class FileProgress:
         return False
 
     def update(self, n=1, *, completed=None):
+        if self.disable:
+            return
         # Parallel OCR sub-tasks can complete out of order; keep the displayed
         # counter monotonic and the written snapshot ordered so the UI never
         # jumps backwards.
