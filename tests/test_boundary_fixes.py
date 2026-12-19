@@ -133,6 +133,38 @@ class BoundaryFixTests(unittest.TestCase):
         self.assertLess(_count_color(right_image[-8:], (105, 135, 170), tol=45), 80)
         self.assertLess(_count_color(right_image[:, -8:], (105, 135, 170), tol=45), 60)
 
+    def test_dark_full_bleed_edges_on_dark_neutral_mats_keep_full_page(self):
+        # On black/very dark neutral mats the chromatic desk model is inactive;
+        # neutral dark photo content (clearly brighter than the mat) reaching
+        # the page's bottom edge must still keep the full page box instead of
+        # stopping at a brighter band inside the photo.
+        h, w = 800, 1200
+        for label, mat, dark in (
+            ("black mat", (30, 30, 32), (58, 56, 54)),
+            ("gray mat with coloured photo", (128, 128, 128), (72, 46, 34)),
+        ):
+            with self.subTest(mat=label):
+                rng = np.random.default_rng(17)
+                bg = np.array(mat, np.float32)
+                scene = np.clip(
+                    bg[None, None, :] + rng.integers(-3, 4, (h, w, 3)), 0, 255
+                ).astype(np.uint8)
+                x0, y0, x1, y1 = 50, 45, 1150, 755
+                cv2.rectangle(scene, (x0, y0), (x1, y1), PAPER, -1)
+                cv2.rectangle(scene, (x0, 420), (600, y1), dark, -1)
+                cv2.rectangle(scene, (600, 520), (x1, y1), dark, -1)
+                cv2.rectangle(scene, (x0 + 20, 350), (560, 420), (190, 175, 150), -1)
+                cv2.line(scene, (600, y0 + 4), (600, y1 - 4), (70, 70, 70), 3)
+
+                boundaries = pb.detect_spread_boundaries(scene)
+                self.assertIsNotNone(boundaries)
+                left, right = boundaries
+                tol = 12.0
+                self.assertLess(abs(float(left.quad[3, 1]) - y1), tol)
+                self.assertLess(abs(float(right.quad[2, 1]) - y1), tol)
+                left_image = pb.warp_boundary_image(scene, left, None)
+                self.assertGreater(_count_color(left_image, dark, tol=45), 5000)
+
     def test_spread_detection_across_aspect_ratios_and_backgrounds(self):
         for pw, ph in ((170, 240), (210, 210), (250, 180), (135, 250)):
             for bg in ((55, 55, 55), (105, 135, 170), (190, 190, 190)):
@@ -212,6 +244,33 @@ class BoundaryFixTests(unittest.TestCase):
                     + _count_color(left_image, upper, tol=45)
                 )
                 self.assertGreater(kept, 10000)
+
+    def test_outward_profile_refinement_stops_at_first_clear_edge(self):
+        # A nibbled mask boundary inside bright paper must snap outward to the
+        # first clear silhouette edge (the paper edge) rather than to a much
+        # stronger desk/object edge farther out in the search radius.
+        h, w = 300, 600
+        image = np.zeros((h, w, 3), np.uint8)
+        image[:, :95] = (25, 25, 25)  # dark desk object beyond the paper
+        image[:, 95:115] = (195, 195, 190)  # low-contrast desk gap
+        image[:, 115:] = (238, 236, 232)  # bright paper
+        ex, ey = pb._edge_maps(image)
+        profiles = {
+            "x": 0,
+            "y": 0,
+            "w": w,
+            "h": h,
+            "rows": np.arange(30, h - 30),
+            "cols": np.arange(30, w - 30),
+            "left": np.full(h, 160.0, np.float32),
+            "right": np.full(h, float(w - 1), np.float32),
+            "top": np.zeros(w, np.float32),
+            "bottom": np.full(w, float(h - 1), np.float32),
+        }
+        refined = pb._refine_profiles_outward(image, profiles, ex, ey)
+        self.assertLess(
+            abs(float(np.median(refined["left"][30 : h - 30])) - 114.0), 2.0
+        )
 
     def test_raw_candidate_fit_rejects_bimodal_cover_edge_jump(self):
         y = np.arange(0, 100, 1.0)

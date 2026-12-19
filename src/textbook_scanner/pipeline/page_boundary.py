@@ -502,14 +502,23 @@ def _refine_profiles_outward(
         if outside_luma < max(120.0, inside_luma * 0.82):
             return None
         distance = max(5, int(round(limit * 0.03)))
-        available = min(limit, len(edge_values) - distance)
-        if available <= distance + 3:
+        # Search the full outward radius (indices up to and including limit).
+        window = np.asarray(
+            edge_values[distance : min(len(edge_values), limit + 1)],
+            dtype=np.float64,
+        )
+        if window.size <= 3:
             return None
-        window = edge_values[distance:available]
-        if float(window.max()) < threshold:
+        above = np.flatnonzero(window >= threshold)
+        if above.size == 0:
             return None
-        best = distance + int(np.argmax(window))
-        return origin + best * step
+        # Stop at the first clear silhouette peak outward, not the strongest
+        # edge anywhere in the radius (which could be a desk/cradle edge
+        # farther out than the paper edge).
+        best = int(above[0])
+        while best + 1 < window.size and window[best + 1] >= window[best]:
+            best += 1
+        return origin + (distance + best) * step
 
     rows = profiles["rows"]
     for r in rows:
@@ -955,12 +964,18 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
             ):
                 return snap(idx), dark_edge
             if dark_edge is None and inward_luma >= 24.0 and inward_nonbg >= 0.90:
-                # Dark page content is only credible when its chromaticity is
+                # Dark page content is credible when its chromaticity is
                 # clearly not the background (rejects lit desk patches, bright
-                # wood grain and neutral dark clamps).
+                # wood grain and neutral dark clamps on chromatic desks). On
+                # neutral gray/black mats, neutral dark photo content is still
+                # credible when its luminance clearly differs from the mat.
                 in_a = float(np.median(profile[inward, 1])) - 128.0
                 in_b = float(np.median(profile[inward, 2])) - 128.0
-                if float(np.hypot(in_a - bg_chroma[0], in_b - bg_chroma[1])) >= 18.0:
+                chroma_gap = float(np.hypot(in_a - bg_chroma[0], in_b - bg_chroma[1]))
+                neutral_bg = float(np.hypot(bg_chroma[0], bg_chroma[1])) < 12.0
+                if chroma_gap >= 18.0 or (
+                    neutral_bg and abs(inward_luma - float(bg[0])) >= 12.0
+                ):
                     dark_edge = snap(idx)
         return None, dark_edge
 

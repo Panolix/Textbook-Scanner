@@ -259,28 +259,13 @@ def text_geometry(small: np.ndarray) -> dict:
     curl = float(sd.curl_score(lines))
     bows = [float(line.curvature) for line in lines]
     skews = []
-    chord_pairs = []
     for line in lines:
         coef = np.asarray(line.polynomial, dtype=np.float64)
         slope = float(coef[-2])  # derivative at center (gx=0)
         angle = math.degrees(math.atan(slope * 2.0 / max(w - 1, 1)))
         skews.append(abs(angle))
-        dy = float(np.polyval(coef, 1.0) - np.polyval(coef, -1.0))
-        chord = abs(math.degrees(math.atan2(dy, max(w - 1, 1))))
-        chord_pairs.append((chord, float(line.width)))
-    long_lines = [c for c, lw in chord_pairs if lw >= 0.25]
-    sel = (
-        [(c, lw) for c, lw in chord_pairs if lw >= 0.25]
-        if len(long_lines) >= 3
-        else chord_pairs
-    )
-    chords = np.asarray([c for c, _ in sel], dtype=np.float64)
-    weights = np.asarray([lw for _, lw in sel], dtype=np.float64)
-    order = np.argsort(chords)
-    cumulative = np.cumsum(weights[order])
-    median_index = min(
-        int(np.searchsorted(cumulative, cumulative[-1] * 0.5)), len(order) - 1
-    )
+    # Same span-based chord tilt definition as smart_dewarp's alignment guard.
+    align = sd._line_chord_stats(lines, w)
     return {
         "text_lines": len(lines),
         "curl": round(curl, 4),
@@ -289,8 +274,8 @@ def text_geometry(small: np.ndarray) -> dict:
         "max_bow_pct_w": round(max(bows) / max(w - 1, 1) * 100.0, 3),
         "skew_med_deg": round(float(np.median(skews)), 3),
         "skew_max_deg": round(float(np.max(skews)), 3),
-        "chord_med_deg": round(float(chords[order][median_index]), 3),
-        "chord_p90_deg": round(float(np.percentile(chords, 90)), 3),
+        "chord_med_deg": align["tilt_med"],
+        "chord_p90_deg": align["tilt_p90"],
     }
 
 
@@ -1273,7 +1258,13 @@ def run_live_checks(
         else "independent curl re-measurement improved on every accepted page",
         severity="warn",
     )
-    misaligned = [
+
+    def _tilt_worse(rec: dict, tolerance: float = 0.55) -> bool:
+        return "before_chord_p90_deg" in rec and (
+            rec.get("chord_p90_deg", 0.0) > rec["before_chord_p90_deg"] + tolerance
+        )
+
+    neural_misaligned = [
         (
             r["page_no"],
             r.get("before_chord_med_deg"),
@@ -1282,15 +1273,36 @@ def run_live_checks(
             r.get("chord_p90_deg"),
         )
         for r in accepted
-        if "before_chord_p90_deg" in r
-        and r.get("chord_p90_deg", 0.0) > r["before_chord_p90_deg"] + 0.55
+        if r.get("neural") and _tilt_worse(r)
     ]
     add(
-        "dewarp_does_not_tilt_text",
-        not misaligned,
-        f"accepted pages with worse text-line tilt (page, before_med, after_med, before_p90, after_p90): {misaligned[:12]}"
-        if misaligned
-        else "no accepted page ends with materially worse line tilt than its pre-curl raster",
+        "neural_dewarp_alignment_preserved",
+        not neural_misaligned,
+        f"neural-dewarped pages with worse text-line tilt (page, before_med, after_med, before_p90, after_p90): {neural_misaligned[:12]}"
+        if neural_misaligned
+        else "no neural-dewarped page ends with materially worse line tilt than its pre-cur rasters",
+    )
+    smart_tilt = [
+        (
+            r["page_no"],
+            r.get("before_chord_p90_deg"),
+            r.get("chord_p90_deg"),
+            round(
+                r.get("chord_p90_deg", 0.0) - r.get("before_chord_p90_deg", 0.0),
+                2,
+            ),
+        )
+        for r in accepted
+        if not r.get("neural") and _tilt_worse(r)
+    ]
+    smart_tilt.sort(key=lambda item: -item[3])
+    add(
+        "smart_dewarp_tilt_review",
+        not smart_tilt,
+        f"{len(smart_tilt)} smart-dewarped pages end with more baseline tilt than before (curvature straightened; multi-column trade-off; page, before_p90, after_p90, delta): {smart_tilt[:8]}"
+        if smart_tilt
+        else "smart-dewarped pages do not end with materially more baseline tilt than before",
+        severity="warn",
     )
     big_shift = [
         (

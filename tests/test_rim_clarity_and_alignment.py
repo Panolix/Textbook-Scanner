@@ -1,7 +1,8 @@
-"""Tests for outer-rim text clarity and text-line alignment statistics."""
+"""Tests for outer-rim text clarity, span-based chord tilt statistics and warp clarity consolidation."""
 
 from __future__ import annotations
 
+import math
 import unittest
 from types import SimpleNamespace
 
@@ -9,7 +10,11 @@ import cv2
 import numpy as np
 
 from textbook_scanner.pipeline.preprocess import restore_text_crispness
-from textbook_scanner.pipeline.smart_dewarp import _line_chord_stats
+from textbook_scanner.pipeline.smart_dewarp import (
+    _line_chord_stats,
+    _remap_displacement,
+    warp_with_mesh,
+)
 
 
 def _blurred_text_canvas() -> np.ndarray:
@@ -77,28 +82,67 @@ class RimClarityTests(unittest.TestCase):
         )
 
 
+def _line(poly, x0, x1, page_w=1000.0, width=None):
+    x = np.linspace(x0, x1, 14) if x1 > x0 else np.array([x0, x1], dtype=float)
+    return SimpleNamespace(
+        polynomial=np.asarray(poly, dtype=np.float64),
+        width=float((x1 - x0) / page_w if width is None else width),
+        x=x,
+    )
+
+
 class LineChordStatsTests(unittest.TestCase):
-    def test_chord_stats_measure_baseline_tilt(self):
-        width = 1601  # dy over gx in [-1, 1] of 28 px -> atan(28 / 1600) deg
-        slope = 14.0  # poly [quad, linear, const]: dy = 2 * slope
-        straight = SimpleNamespace(polynomial=np.array([0.0, 0.0, 400.0]), width=0.8)
-        tilted = SimpleNamespace(polynomial=np.array([0.0, slope, 400.0]), width=0.8)
-        short_noise = SimpleNamespace(
-            polynomial=np.array([0.0, 200.0, 100.0]), width=0.10
+    def test_chord_stats_use_actual_line_span_not_full_page_extrapolation(self):
+        page_w = 1000  # gx = x / (page_w - 1) * 2 - 1
+        denom = page_w - 1
+
+        def gx(x: float) -> float:
+            return x / denom * 2.0 - 1.0
+
+        # Quadratic fitted over x in [500, 1000]: extrapolating to [-1, 1]
+        # would give a flat chord (0 deg), but the true chord over the sampled
+        # span drops 30 px over 500 px.
+        short = _line([30.0, 0.0, 100.0], 500.0, 1000.0, page_w=page_w, width=0.8)
+        stats = _line_chord_stats([short, short, short], page_w)
+        dy = 30.0 * (gx(1000.0) ** 2 - gx(500.0) ** 2)
+        expected = math.degrees(math.atan2(dy, 500.0))
+        self.assertAlmostEqual(stats["tilt_med"], expected, places=2)
+        self.assertAlmostEqual(stats["tilt_p90"], expected, places=2)
+        self.assertGreater(expected, 3.0)
+
+        # A straight tilted line has the same chord angle on any span.
+        tilted = _line([0.0, 20.0, 100.0], 0.0, 500.0, page_w=page_w, width=0.8)
+        stats2 = _line_chord_stats([tilted, tilted, tilted], page_w)
+        dy2 = 20.0 * (gx(500.0) - gx(0.0))
+        self.assertAlmostEqual(
+            stats2["tilt_med"], math.degrees(math.atan2(dy2, 500.0)), places=2
         )
-        tilted_block = _line_chord_stats([straight, tilted, tilted], width)
-        expected = float(np.degrees(np.arctan2(28.0, 1600.0)))
-        self.assertAlmostEqual(tilted_block["tilt_med"], expected, places=2)
-        self.assertAlmostEqual(tilted_block["tilt_p90"], expected, places=2)
-        # Short label lines are de-emphasized when enough long lines exist.
-        with_short = _line_chord_stats(
-            [straight, straight, straight, tilted, short_noise], width
+
+        # Level lines report zero tilt; short label lines are de-emphasized when
+        # enough long lines exist.
+        level = _line([0.0, 0.0, 400.0], 100.0, 900.0, page_w=page_w, width=0.8)
+        noisy_short = _line([0.0, 120.0, 100.0], 100.0, 200.0, page_w=page_w, width=0.1)
+        mixed = _line_chord_stats([level, level, level, noisy_short], page_w)
+        self.assertEqual(mixed["tilt_med"], 0.0)
+        self.assertLess(mixed["tilt_p90"], 5.0)
+
+
+class NoInWarpSharpeningTests(unittest.TestCase):
+    def test_warp_helpers_do_not_apply_hidden_unsharp_masks(self):
+        rng = np.random.default_rng(11)
+        image = rng.integers(20, 235, (1400, 1000, 3), dtype=np.uint8)
+        h, w = image.shape[:2]
+        yy, xx = np.indices((h, w), dtype=np.float32)
+        expected = cv2.remap(
+            image, xx, yy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
         )
-        self.assertLess(with_short["tilt_p90"], expected * 1.25)
-        # A level block reports (near) zero tilt.
-        level = _line_chord_stats([straight, straight, straight], width)
-        self.assertEqual(level["tilt_med"], 0.0)
-        self.assertEqual(level["tilt_p90"], 0.0)
+        zeros = np.zeros((h, w, 2), np.float32)
+        # Identity displacements must equal the plain cubic remap: clarity is
+        # consolidated in restore_text_crispness, not duplicated inside warps.
+        np.testing.assert_array_equal(warp_with_mesh(image, zeros, 1.0), expected)
+        dx = np.zeros((h, w), np.float32)
+        dy = np.zeros((h, w), np.float32)
+        np.testing.assert_array_equal(_remap_displacement(image, dx, dy), expected)
 
 
 if __name__ == "__main__":

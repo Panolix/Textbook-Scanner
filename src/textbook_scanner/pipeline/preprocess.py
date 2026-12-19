@@ -361,11 +361,14 @@ def fit_to_page(
     return image, dpi_meta
 
 
-# Gentle extra clarity toward the camera-facing outer page edge, where lens
-# sharpness drops toward the frame rim. Ramps smoothly over the outer 22% of
-# the page width on the outer side only (left of a left page, right of a
-# right page, both sides of a single page); the gutter side is never boosted.
-RIM_CLARITY_GAIN = 0.55
+# Optional extra clarity toward the camera-facing outer page edge. Disabled by
+# default: lens rim softness depends on the lens, aperture and framing (a
+# centered single page in a wide frame sits in the sharp centre), so an
+# unconditional boost is not lens-agnostic. Per-page center-vs-rim acutance
+# gating was evaluated and is too content-confounded (sidebars, captions and
+# multi-column layouts) to steer this reliably. The rim term remains available
+# as an explicit opt-in parameter / constant for testing.
+RIM_CLARITY_GAIN = 0.0
 RIM_CLARITY_SIGMA = 0.9
 RIM_CLARITY_SPAN = 0.22
 
@@ -927,7 +930,10 @@ def _preprocess_one_page(
             or any(f.startswith("deskewed:") for f in flags)
         )
         if was_resampled:
-            clarity_amount = 0.08 if dewarped else 0.22
+            # Dewarp helpers no longer sharpen during remapping, so every
+            # resampled page gets the same single Y-channel, noise-cored clarity
+            # pass here.
+            clarity_amount = 0.22
             image = restore_text_crispness(
                 image,
                 amount=clarity_amount,

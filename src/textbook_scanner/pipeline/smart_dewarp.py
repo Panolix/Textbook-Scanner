@@ -312,18 +312,15 @@ def warp_with_mesh(
     field[..., 0] *= (w - 1) / max(dw - 1, 1) * strength
     field[..., 1] *= (h - 1) / max(dh - 1, 1) * strength
     yy, xx = np.indices((h, w), dtype=np.float32)
-    warped = cv2.remap(
+    # No sharpening here: post-resample clarity is applied once, consolidated
+    # in preprocess.restore_text_crispness (Y-channel only, noise-cored).
+    return cv2.remap(
         image,
         xx + field[..., 0],
         yy + field[..., 1],
         cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
-    if strength > 0.0 and min(h, w) >= 1200:
-        # Counteract mild bicubic softening on full-resolution camera text strokes.
-        blurred = cv2.GaussianBlur(warped, (0, 0), sigmaX=0.75, sigmaY=0.75)
-        warped = cv2.addWeighted(warped, 1.24, blurred, -0.24, 0)
-    return warped
 
 
 def mesh_is_safe(displacement: np.ndarray) -> bool:
@@ -621,34 +618,49 @@ def _remap_displacement(
 ) -> np.ndarray:
     h, w = image.shape[:2]
     yy, xx = np.indices((h, w), dtype=np.float32)
-    warped = cv2.remap(
+    # No sharpening here: post-resample clarity is applied once, consolidated
+    # in preprocess.restore_text_crispness (Y-channel only, noise-cored).
+    return cv2.remap(
         image,
         xx + dx,
         yy + dy,
         cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
-    if min(h, w) >= 1200 and float(np.abs(dx).max()) + float(np.abs(dy).max()) > 0.25:
-        blurred = cv2.GaussianBlur(warped, (0, 0), sigmaX=0.75, sigmaY=0.75)
-        warped = cv2.addWeighted(warped, 1.24, blurred, -0.24, 0)
-    return warped
 
 
 def _line_chord_stats(lines: list[TextLine], width: int) -> dict:
     """Text-baseline tilt statistics (degrees) for alignment guards.
 
-    Each line's chord angle is the angle of the straight chord between its
-    polynomial's endpoints. ``tilt_med`` is the width-weighted median absolute
-    chord angle of the dominant (long) lines; ``tilt_p90`` is the 90th
-    percentile absolute chord angle. A neural unwarp that reduces curvature
-    while rotating or shearing the text block raises these values.
+    Each line's chord angle is the angle of the straight chord between the
+    polynomial's values at the line's actual sampled horizontal endpoints
+    (``line.x.min()`` .. ``line.x.max()``), divided by that pixel span, so
+    narrow multi-column lines are not extrapolated across the full page.
+    ``tilt_med`` is the width-weighted median absolute chord angle of the
+    dominant (long) lines; ``tilt_p90`` is the 90th percentile absolute chord
+    angle. A neural unwarp that reduces curvature while rotating or shearing
+    the text block raises these values.
     """
+    page_w = max(int(width) - 1, 1)
     angles: list[float] = []
     weights: list[float] = []
     for line in lines:
         coef = np.asarray(line.polynomial, dtype=np.float64)
-        dy = float(np.polyval(coef, 1.0) - np.polyval(coef, -1.0))
-        angles.append(abs(math.degrees(math.atan2(dy, max(int(width) - 1, 1)))))
+        # Evaluate the fitted polynomial only over the line's actual sampled
+        # horizontal span; extrapolating narrow multi-column lines across the
+        # full page width exaggerates tilt angles.
+        xs = np.asarray(getattr(line, "x", ()), dtype=np.float64).ravel()
+        if xs.size >= 2:
+            x0, x1 = float(xs.min()), float(xs.max())
+        else:
+            x0, x1 = 0.0, float(page_w)
+        span = x1 - x0
+        if not np.isfinite(span) or span < 1.0:
+            continue
+        gx0 = x0 / page_w * 2.0 - 1.0
+        gx1 = x1 / page_w * 2.0 - 1.0
+        dy = float(np.polyval(coef, gx1) - np.polyval(coef, gx0))
+        angles.append(abs(math.degrees(math.atan2(dy, span))))
         weights.append(float(line.width))
     if not angles:
         return {"tilt_med": 0.0, "tilt_p90": 0.0}

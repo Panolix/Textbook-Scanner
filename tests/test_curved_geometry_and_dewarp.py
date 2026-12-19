@@ -291,39 +291,53 @@ class StrongerDewarpTests(unittest.TestCase):
         self.assertEqual(rejected.status, "review")
         self.assertIs(rejected.image, warped)
 
-    def test_neural_dewarp_rejects_straightening_that_tilts_text(self):
-        # A grid that flattens curl but rotates the text block must be rejected
-        # by the line-alignment guard instead of trading curl for tilted lines.
+    def test_neural_dewarp_rejects_rotation_that_tilts_level_text(self):
+        # Forced neural candidates that rotate an already-level text block must
+        # be rejected by the line-alignment guard at every strength, while an
+        # identity grid on the same page is still accepted.
         page = flat_text_page()
-        warped, grid = warped_page_and_grid(page)
-        rows, cols = grid.shape[:2]
-        base = grid.reshape(rows, cols, 2)
-        angle = np.radians(4.0)
-        cos_a, sin_a = np.cos(angle), np.sin(angle)
-        tilt = np.zeros_like(base)
-        for iy, yn in enumerate(np.linspace(-1.0, 1.0, rows)):
-            for ix, xn in enumerate(np.linspace(-1.0, 1.0, cols)):
-                rx = cos_a * xn - sin_a * yn
-                ry = sin_a * xn + cos_a * yn
-                fx = (rx + 1.0) * 0.5 * (cols - 1)
-                fy = (ry + 1.0) * 0.5 * (rows - 1)
-                x0 = int(np.clip(np.floor(fx), 0, cols - 2))
-                y0 = int(np.clip(np.floor(fy), 0, rows - 2))
-                tx = float(np.clip(fx - x0, 0.0, 1.0))
-                ty = float(np.clip(fy - y0, 0.0, 1.0))
-                top = base[y0, x0] * (1 - tx) + base[y0, x0 + 1] * tx
-                bottom = base[y0 + 1, x0] * (1 - tx) + base[y0 + 1, x0 + 1] * tx
-                tilt[iy, ix] = top * (1 - ty) + bottom * ty
-        result = neural_dewarp_page(warped, "deu", scorer=lambda *_: PROFILE, grid=tilt)
-        self.assertEqual(result.status, "review")
-        self.assertIs(result.image, warped)
-        rejected = {trial.get("rejected") for trial in result.metrics["trials"]}
-        self.assertIn("line_alignment_worse", rejected)
-        # The same warped page without the tilt is still accepted.
-        accepted = neural_dewarp_page(
-            warped, "deu", scorer=lambda *_: PROFILE, grid=grid
+        rows, cols = 45, 31
+
+        def rotation_grid(degrees: float) -> np.ndarray:
+            grid = np.zeros((rows, cols, 2), np.float32)
+            angle = np.radians(degrees)
+            cos_a, sin_a = np.cos(angle), np.sin(angle)
+            for iy, yn in enumerate(np.linspace(-1.0, 1.0, rows)):
+                for ix, xn in enumerate(np.linspace(-1.0, 1.0, cols)):
+                    grid[iy, ix, 0] = np.clip(cos_a * xn - sin_a * yn, -1.0, 1.0)
+                    grid[iy, ix, 1] = np.clip(sin_a * xn + cos_a * yn, -1.0, 1.0)
+            return grid
+
+        result = neural_dewarp_page(
+            page,
+            "deu",
+            scorer=lambda *_: PROFILE,
+            grid=rotation_grid(2.0),
+            force=True,
         )
-        self.assertEqual(accepted.status, "accepted")
+        self.assertEqual(result.status, "review")
+        self.assertEqual(result.reason, "no_candidate_passed_checks")
+        self.assertIs(result.image, page)
+        trials = result.metrics["trials"]
+        self.assertEqual(len(trials), 4)
+        self.assertTrue(
+            all(trial.get("rejected") == "line_alignment_worse" for trial in trials),
+            trials,
+        )
+        self.assertTrue(
+            all(
+                trial["tilt_after_p90"] > result.metrics["tilt_before_p90"] + 0.35
+                for trial in trials
+            )
+        )
+        accepted = neural_dewarp_page(
+            page,
+            "deu",
+            scorer=lambda *_: PROFILE,
+            grid=rotation_grid(0.0),
+            force=True,
+        )
+        self.assertEqual(accepted.status, "accepted", accepted.metrics)
 
     def test_neural_dewarp_native_resolution_guard_and_geometry_checks(self):
         page = flat_text_page()
