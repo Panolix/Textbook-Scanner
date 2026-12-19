@@ -113,6 +113,35 @@ def auto_white_balance(image: np.ndarray) -> np.ndarray:
     return np.clip(corrected, 0, 255).astype(np.uint8)
 
 
+_LEVEL_HIGHLIGHT_KNEE = 232.0
+_LEVEL_HIGHLIGHT_CEILING = 248.0
+
+
+def _soft_highlight_shoulder(
+    scaled: np.ndarray,
+    threshold: float = _LEVEL_HIGHLIGHT_KNEE,
+    ceiling: float = _LEVEL_HIGHLIGHT_CEILING,
+) -> np.ndarray:
+    """Compress bright values with a C1 soft knee instead of hard clipping.
+
+    Luminance at or below ``threshold`` is unchanged; above it, values roll off
+    smoothly toward ``ceiling`` while preserving hue/channel ratios. This keeps
+    paper bright (~236-242) but retains highlight detail in bright photos and
+    white backgrounds instead of clipping them to 255 after leveling gain.
+    """
+    if scaled.dtype != np.float32:
+        scaled = scaled.astype(np.float32)
+    luminance = 0.114 * scaled[..., 0] + 0.587 * scaled[..., 1] + 0.299 * scaled[..., 2]
+    over = luminance > threshold
+    if np.any(over):
+        span = max(float(ceiling) - float(threshold), 1.0)
+        values = luminance[over]
+        mapped = threshold + span * (1.0 - np.exp(-(values - threshold) / span))
+        factor = mapped / np.maximum(values, 1e-3)
+        scaled[over] *= factor[:, None]
+    return scaled
+
+
 def level_page_lighting(
     image: np.ndarray,
     *,
@@ -121,7 +150,12 @@ def level_page_lighting(
     target_white: float = 242.0,
     neutralize_cast: float = 0.70,
 ) -> np.ndarray:
-    """Soft flatbed lighting leveling + 1D inner-spine shadow recovery without artwork halos."""
+    """Soft flatbed lighting leveling + 1D inner-spine shadow recovery without artwork halos.
+
+    Bright values use a luminance soft-knee shoulder so leveled paper stays
+    bright while bright photos/white backgrounds retain highlight detail
+    instead of clipping after the illumination gain.
+    """
     h, w = image.shape[:2]
     if min(h, w) < 32:
         return image
@@ -211,7 +245,8 @@ def level_page_lighting(
     gain_cap = 1.48 + max(0.0, float(strength) - 0.75) * 1.4
     gain = np.clip(target_rgb / bg, 0.88, gain_cap)
     blended_gain = (1.0 - strength) + gain * strength
-    return np.clip(image.astype(np.float32) * blended_gain, 0, 255).astype(np.uint8)
+    scaled = _soft_highlight_shoulder(image.astype(np.float32) * blended_gain)
+    return np.clip(scaled, 0, 255).astype(np.uint8)
 
 
 def reduce_glare(image: np.ndarray) -> np.ndarray:

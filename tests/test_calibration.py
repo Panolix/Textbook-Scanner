@@ -463,6 +463,18 @@ class LightCorrectionTests(unittest.TestCase):
         dark = np.zeros((120, 100, 3), np.uint8)
         np.testing.assert_array_equal(level_page_lighting(dark), dark)
 
+    def test_level_page_lighting_soft_shoulder_prevents_highlight_clipping(self):
+        h, w = 500, 400
+        x = np.linspace(0.70, 1.0, w, dtype=np.float32)[None, :, None]
+        page = np.broadcast_to(x * 250.0, (h, w, 3)).astype(np.uint8).copy()
+        page[80:140, 120:220] = (255, 255, 255)
+        page[220:280, 120:220] = (20, 25, 30)
+        leveled = level_page_lighting(page)
+        self.assertLessEqual(int(leveled.max()), 250)
+        gray = cv2.cvtColor(leveled, cv2.COLOR_BGR2GRAY)
+        self.assertGreaterEqual(float(np.percentile(gray, 85)), 230.0)
+        self.assertLess(float(np.mean(gray[220:280, 120:220])), 80.0)
+
 
 class LevelLightingSettingTests(unittest.TestCase):
     def setUp(self):
@@ -483,7 +495,9 @@ class LevelLightingSettingTests(unittest.TestCase):
         self.source = self.root / "camera"
         self.source.mkdir()
         (self.source / "page.jpg").write_bytes(image_bytes(colour=(210, 205, 195)))
-        self.pid = db.create_project("Level test", "", str(self.source), page_size="auto")
+        self.pid = db.create_project(
+            "Level test", "", str(self.source), page_size="auto"
+        )
         db.update_project(self.pid, auto_rotate=0, smart_dewarp=0)
 
     def test_level_lighting_defaults_on_toggles_and_skips_after_flatfield(self):
