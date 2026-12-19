@@ -393,10 +393,53 @@ def _geometry_report(lines: list[TextLine], width: int, height: int) -> dict:
     }
 
 
+def _intentionally_rotated_layout(report: dict) -> bool:
+    """Detect printed blocks placed at opposing angles (e.g., sticky notes).
+
+    A flat page can contain collateral intentionally arranged at different
+    orientations. Flattening every baseline to horizontal would then rotate
+    text inside those blocks and bend their straight borders. When the
+    baseline angles split into two substantial clusters on opposite sides of
+    horizontal (at least 4 lines each, medians <= -2 and >= +2 degrees), the
+    orientation difference is layout content rather than page curl.
+    """
+    angles = sorted(float(row["ang"]) for row in report.get("rows", ()))
+    n = len(angles)
+    if n < 8:
+        return False
+    prefix = 0.0
+    prefix_sq = 0.0
+    total = sum(angles)
+    total_sq = sum(value * value for value in angles)
+    best: tuple[float, int] | None = None
+    for index in range(1, n):
+        value = angles[index - 1]
+        prefix += value
+        prefix_sq += value * value
+        left_n = index
+        right_n = n - index
+        if left_n < 4 or right_n < 4:
+            continue
+        right_sum = total - prefix
+        left_sse = prefix_sq - prefix * prefix / left_n
+        right_sse = total_sq - prefix_sq - right_sum * right_sum / right_n
+        sse = left_sse + right_sse
+        if best is None or sse < best[0]:
+            best = (sse, index)
+    if best is None:
+        return False
+    split = best[1]
+    negative_med = float(np.median(angles[:split]))
+    positive_med = float(np.median(angles[split:]))
+    return bool(negative_med <= -2.0 and positive_med >= 2.0)
+
+
 def _geometry_gate(before: dict) -> tuple[str, str] | None:
     """Early exit states shared by smart and verification paths."""
     if before["n"] < SPARSE_MIN_LINES:
         return "skipped", "insufficient_text_baselines"
+    if _intentionally_rotated_layout(before):
+        return "flat", "intentional_rotated_layout"
     if before["n"] < 12:
         # Sparse pages (letters, large-print books) need baselines spread
         # vertically and are validated with leave-one-line-out generalization.
@@ -1078,6 +1121,15 @@ def neural_dewarp_page(
     """
     del side
     sample = analysis_image(image)
+    layout_lines = inclusive_text_lines(sample)
+    layout_report = _geometry_report(layout_lines, sample.shape[1], sample.shape[0])
+    if _intentionally_rotated_layout(layout_report):
+        return SmartDewarpResult(
+            image,
+            "flat",
+            "intentional_rotated_layout",
+            {"mode": "neural", "lines_before": layout_report["n"]},
+        )
     before_lines = text_lines(sample)
     before_score = curl_score(before_lines)
     before_align = _line_chord_stats(before_lines, sample.shape[1])

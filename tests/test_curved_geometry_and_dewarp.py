@@ -98,6 +98,39 @@ def flat_text_page(h: int = 1400, w: int = 1000) -> np.ndarray:
     return image
 
 
+def rotated_note_page(h: int = 1400, w: int = 1000) -> np.ndarray:
+    """Flat page with two colored notes intentionally rotated in opposite directions."""
+    page = np.full((h, w, 3), 245, np.uint8)
+
+    def note(angle: float, label: str) -> np.ndarray:
+        patch = np.full((380, 400, 3), 245, np.uint8)
+        cv2.rectangle(patch, (6, 6), (393, 373), (180, 225, 250), -1)
+        cv2.rectangle(patch, (6, 6), (393, 373), (190, 150, 240), 3)
+        for index in range(8):
+            cv2.putText(
+                patch,
+                f"{label} printed note line {index:02d} content",
+                (16, 45 + index * 42),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.52,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+        rotation = cv2.getRotationMatrix2D((200, 190), angle, 1.0)
+        return cv2.warpAffine(
+            patch,
+            rotation,
+            (400, 380),
+            flags=cv2.INTER_LINEAR,
+            borderValue=(245, 245, 245),
+        )
+
+    page[150:530, 60:460] = note(4.5, "First")
+    page[700:1080, 520:920] = note(-4.5, "Second")
+    return page
+
+
 def _neural_field(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
     h, w = shape[:2]
     x = np.linspace(-1, 1, w)
@@ -514,6 +547,34 @@ class StrongerDewarpTests(unittest.TestCase):
         flat = smart_dewarp_page(page, scorer=lambda *_: PROFILE)
         self.assertIn(flat.status, ("flat", "skipped"))
         self.assertIs(flat.image, page)
+
+    def test_smart_dewarp_preserves_intentionally_rotated_sticky_notes(self):
+        from textbook_scanner.pipeline.smart_dewarp import (
+            _intentionally_rotated_layout,
+        )
+
+        page = rotated_note_page()
+        report = _geometry_report(
+            inclusive_text_lines(page), page.shape[1], page.shape[0]
+        )
+        # The two notes produce opposing, multi-line orientation clusters.
+        angles = sorted(row["ang"] for row in report["rows"])
+        self.assertGreaterEqual(len(angles), 8)
+        self.assertLess(min(angles), -3.0)
+        self.assertGreater(max(angles), 3.0)
+        self.assertTrue(_intentionally_rotated_layout(report))
+
+        result = smart_dewarp_page(page, scorer=lambda *_: PROFILE)
+        self.assertEqual(result.status, "flat", result.metrics)
+        self.assertEqual(result.reason, "intentional_rotated_layout")
+        self.assertIs(result.image, page)
+
+        # The neural fallback must also refuse to reinterpret designed block
+        # rotations as page curl.
+        neural = neural_dewarp_page(page, "deu", scorer=lambda *_: PROFILE, force=True)
+        self.assertEqual(neural.status, "flat")
+        self.assertEqual(neural.reason, "intentional_rotated_layout")
+        self.assertIs(neural.image, page)
 
     def test_geometry_guard_rejects_candidate_that_worsens_one_column(self):
         def report(cols):
