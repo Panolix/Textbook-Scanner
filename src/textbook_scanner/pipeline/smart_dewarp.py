@@ -47,8 +47,21 @@ def analysis_image(image: np.ndarray) -> np.ndarray:
     )
 
 
-def text_lines(image: np.ndarray) -> list[TextLine]:
-    """Group small glyph-like components; reject large figures and short labels."""
+def text_lines(
+    image: np.ndarray,
+    *,
+    min_width_frac: float = 0.28,
+    min_members: int = 18,
+    adaptive_bins: bool = False,
+) -> list[TextLine]:
+    """Group small glyph-like components; reject large figures and short labels.
+
+    Default thresholds target long full-width textbook lines. The keyword-only
+    arguments expose a narrower-line mode (``min_width_frac=0.15``,
+    ``min_members=10``, ``adaptive_bins=True``) used by
+    ``inclusive_text_lines`` to add multi-column and sidebar baselines without
+    discarding the conservative fits for long lines.
+    """
     h, w = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     ink = cv2.adaptiveThreshold(
@@ -88,8 +101,8 @@ def text_lines(image: np.ndarray) -> list[TextLine]:
         x0, y0, line_width, line_height, _ = line_stats[label]
         members = indices[groups == label]
         if (
-            len(members) < 18
-            or line_width < w * 0.28
+            len(members) < min_members
+            or line_width < w * min_width_frac
             # A strongly curled single line has a tall bounding box; merged
             # adjacent lines are rejected later by the baseline residual test.
             or line_height > max(glyph_height * 8, h * 0.10)
@@ -100,7 +113,16 @@ def text_lines(image: np.ndarray) -> list[TextLine]:
         bottom = stats[members, cv2.CC_STAT_TOP] + stats[members, cv2.CC_STAT_HEIGHT]
         # Median character bottoms in bins suppress ascenders/descenders and
         # avoid letting a single letter dictate an entire line's bend.
-        edges = np.linspace(x.min(), x.max() + 0.01, 14)
+        if adaptive_bins:
+            n_bins = int(np.clip(len(members) // 2, 7, 14))
+            min_points = max(5, min(8, n_bins - 3))
+            good_min = None
+        else:
+            # Original default detector: 14 bin edges (13 bins).
+            n_bins = 13
+            min_points = 8
+            good_min = 7
+        edges = np.linspace(x.min(), x.max() + 0.01, n_bins + 1)
         points = [
             (
                 float(np.median(x[(x >= a) & (x < b)])),
@@ -109,7 +131,7 @@ def text_lines(image: np.ndarray) -> list[TextLine]:
             for a, b in zip(edges[:-1], edges[1:])
             if int(((x >= a) & (x < b)).sum()) >= 2
         ]
-        if len(points) < 8:
+        if len(points) < min_points:
             continue
         points = np.asarray(points)
         gx = points[:, 0] / max(w - 1, 1) * 2 - 1
@@ -118,7 +140,8 @@ def text_lines(image: np.ndarray) -> list[TextLine]:
         for _ in range(2):
             errors = yy - np.polyval(poly2, gx)
             good = np.abs(errors) <= max(1.5, float(np.median(np.abs(errors))) * 2.5)
-            if int(good.sum()) < 7:
+            threshold = max(5, len(points) - 2) if good_min is None else good_min
+            if int(good.sum()) < threshold:
                 break
             poly2 = np.polyfit(gx[good], yy[good], 2)
         res2 = float(np.median(np.abs(yy - np.polyval(poly2, gx))))
@@ -168,6 +191,57 @@ def text_lines(image: np.ndarray) -> list[TextLine]:
     return result
 
 
+def _relaxed_text_lines(image: np.ndarray) -> list[TextLine]:
+    """Narrow-column/sparse-page detector used by the inclusive line set."""
+    return text_lines(image, min_width_frac=0.15, min_members=10, adaptive_bins=True)
+
+
+def _line_x_span(line: TextLine) -> tuple[float, float]:
+    xs = np.asarray(getattr(line, "x", ()), dtype=np.float64).ravel()
+    if xs.size >= 2:
+        return float(xs.min()), float(xs.max())
+    return 0.0, 1.0
+
+
+def _same_physical_line(a: TextLine, b: TextLine, height: int) -> bool:
+    ax0, ax1 = _line_x_span(a)
+    bx0, bx1 = _line_x_span(b)
+    overlap = min(ax1, bx1) - max(ax0, bx0)
+    if overlap <= 0.0:
+        return False
+    span_a = max(ax1 - ax0, 1.0)
+    span_b = max(bx1 - bx0, 1.0)
+    if overlap / min(span_a, span_b) < 0.5:
+        return False
+    return abs(float(a.middle_y) - float(b.middle_y)) * height <= max(
+        4.0, height * 0.004
+    )
+
+
+def inclusive_text_lines(image: np.ndarray) -> list[TextLine]:
+    """All usable text baselines, including narrow columns and sidebars.
+
+    Long full-width lines keep the conservative default detector's fits; extra
+    lines from the relaxed narrow-column detector are appended only when they
+    do not duplicate an already detected physical line (same vertical position
+    and overlapping horizontal span). This prevents narrow columns from being
+    invisible to mesh fitting and to the independent geometry guards.
+    """
+    strict = text_lines(image)
+    relaxed = _relaxed_text_lines(image)
+    if not strict:
+        return relaxed
+    if not relaxed:
+        return strict
+    height = image.shape[0]
+    extras = [
+        line
+        for line in relaxed
+        if not any(_same_physical_line(line, s, height) for s in strict)
+    ]
+    return strict + extras
+
+
 def curl_score(lines: list[TextLine]) -> float:
     if not lines:
         return 0.0
@@ -177,26 +251,245 @@ def curl_score(lines: list[TextLine]) -> float:
     return float(np.median(values[max(0, len(values) * 3 // 4) :]))
 
 
-def _horizontal_bases(gx: np.ndarray) -> np.ndarray:
-    """Unit-peak horizontal basis functions anchored to 0 at gx = -1 and gx = +1."""
-    u = (gx + 1.0) * 0.5
-    b0 = gx * gx - 1.0
-    b1 = (gx * gx * gx - gx) * (3.0 * np.sqrt(3.0) / 2.0)
-    b2 = u * ((1.0 - u) ** 3) * (64.0 / 27.0)
-    b3 = (1.0 - u) * (u**3) * (64.0 / 27.0)
-    return np.column_stack([b0, b1, b2, b3])
+def _line_geometry_rows(lines: list[TextLine], width: int) -> list[dict]:
+    """Per-line horizontal deviation metrics in degrees, normalized by span."""
+    page_w = max(int(width) - 1, 1)
+    rows: list[dict] = []
+    for line in lines:
+        coef = np.asarray(line.polynomial, dtype=np.float64)
+        xs = np.asarray(getattr(line, "x", ()), dtype=np.float64).ravel()
+        if xs.size >= 2:
+            x0, x1 = float(xs.min()), float(xs.max())
+        else:
+            x0, x1 = 0.0, float(page_w)
+        span = x1 - x0
+        if not np.isfinite(span) or span < 1.0:
+            continue
+        gx0 = x0 / page_w * 2.0 - 1.0
+        gx1 = x1 / page_w * 2.0 - 1.0
+        sample_gx = np.linspace(gx0, gx1, 21)
+        values = np.polyval(coef, sample_gx)
+        rms = float(np.sqrt(np.mean((values - float(np.mean(values))) ** 2)))
+        chord = np.interp(sample_gx, [gx0, gx1], [values[0], values[-1]])
+        rows.append(
+            {
+                "x_mid": (x0 + x1) * 0.5 / page_w,
+                "w": float(line.width),
+                "ang": math.degrees(math.atan2(float(values[-1] - values[0]), span)),
+                "dev": math.degrees(rms / span),
+                "curv": float(line.curvature),
+                "curv_deg": math.degrees(float(np.max(np.abs(values - chord))) / span),
+                "mean_y": float(line.middle_y),
+            }
+        )
+    return rows
+
+
+def _derive_columns(rows: list[dict], gap_frac: float = 0.35) -> list[dict]:
+    """Group line midpoints into columns separated by horizontal gaps."""
+    if not rows:
+        return []
+    median_width = float(np.median([row["w"] for row in rows]))
+    gap = max(0.05, gap_frac * median_width)
+    ordered = sorted(rows, key=lambda row: row["x_mid"])
+    groups = [[ordered[0]]]
+    for row in ordered[1:]:
+        if row["x_mid"] - groups[-1][-1]["x_mid"] > gap:
+            groups.append([row])
+        else:
+            groups[-1].append(row)
+    columns = []
+    for group in groups:
+        xs = np.asarray([row["x_mid"] for row in group], dtype=np.float64)
+        columns.append(
+            {
+                "lo": float(xs.min()),
+                "hi": float(xs.max()),
+                "center": float(np.median(xs)),
+                "n": len(group),
+            }
+        )
+    return columns
+
+
+def _column_geometry(rows: list[dict], columns: list[dict]) -> list[dict]:
+    stats: list[dict] = []
+    for column in columns:
+        lo = column["lo"] - 0.04
+        hi = column["hi"] + 0.04
+        subset = [row for row in rows if lo <= row["x_mid"] <= hi]
+        if not subset:
+            stats.append({"n": 0})
+            continue
+        angles = np.asarray([row["ang"] for row in subset], dtype=np.float64)
+        devs = np.asarray([row["dev"] for row in subset], dtype=np.float64)
+        curvs = np.asarray([row["curv"] for row in subset], dtype=np.float64)
+        stats.append(
+            {
+                "n": len(subset),
+                "signed_med": float(np.median(angles)),
+                "abs_med": float(np.median(np.abs(angles))),
+                "abs_p90": float(np.percentile(np.abs(angles), 90)),
+                "dev_mean": float(np.mean(devs)),
+                "dev_p90": float(np.percentile(devs, 90)),
+                "curv_p90": float(np.percentile(curvs, 90)),
+            }
+        )
+    return stats
+
+
+def _geometry_report(lines: list[TextLine], width: int, height: int) -> dict:
+    """Whole-page and per-column baseline geometry on all detected lines."""
+    rows = _line_geometry_rows(lines, width)
+    if not rows:
+        return {
+            "n": 0,
+            "rows": [],
+            "columns": [],
+            "col_stats": [],
+            "dev_mean": 0.0,
+            "dev_p90": 0.0,
+            "tilt_p90": 0.0,
+            "signed_med": 0.0,
+            "curv_med": 0.0,
+            "curv_p90": 0.0,
+            "curv_score": 0.0,
+            "curved_lines": 0,
+            "curved_lines_deg": 0,
+            "ptp_y": 0.0,
+            "worst_col_dev": 0.0,
+        }
+    del height
+    angles = np.asarray([row["ang"] for row in rows], dtype=np.float64)
+    abs_angles = np.abs(angles)
+    devs = np.asarray([row["dev"] for row in rows], dtype=np.float64)
+    curvs = np.asarray([row["curv"] for row in rows], dtype=np.float64)
+    curv_degrees = np.asarray([row["curv_deg"] for row in rows], dtype=np.float64)
+    columns = _derive_columns(rows)
+    col_stats = _column_geometry(rows, columns)
+    multi_line_cols = [stat["dev_p90"] for stat in col_stats if stat.get("n", 0) >= 3]
+    return {
+        "n": len(rows),
+        "rows": rows,
+        "columns": columns,
+        "col_stats": col_stats,
+        "dev_mean": float(np.mean(devs)),
+        "dev_p90": float(np.percentile(devs, 90)),
+        "tilt_p90": float(np.percentile(abs_angles, 90)),
+        "signed_med": float(np.median(angles)),
+        "curv_med": float(np.median(curvs)),
+        "curv_p90": float(np.percentile(curvs, 90)),
+        "curv_score": float(curl_score(lines)),
+        "curved_lines": int(sum(1 for value in curvs if value >= 1.2)),
+        "curved_lines_deg": int(sum(1 for value in curv_degrees if value >= 0.05)),
+        "ptp_y": float(np.ptp([row["mean_y"] for row in rows])),
+        "worst_col_dev": (
+            float(max(multi_line_cols))
+            if multi_line_cols
+            else float(np.percentile(devs, 90))
+        ),
+    }
+
+
+def _geometry_gate(before: dict) -> tuple[str, str] | None:
+    """Early exit states shared by smart and verification paths."""
+    if before["n"] < 12:
+        return "skipped", "insufficient_text_baselines"
+    if (
+        before["curv_score"] < 1.2
+        and before["dev_mean"] < 0.075
+        and before["dev_p90"] < 0.17
+        and before["tilt_p90"] < 0.65
+    ):
+        return "flat", "no_meaningful_curl"
+    if before["curved_lines_deg"] < 6 or before["ptp_y"] < 0.25:
+        return "review", "curl_evidence_too_local"
+    return None
+
+
+def _geometry_rejection(before: dict, after: dict) -> str | None:
+    """Reject a candidate that worsens any detected region or loses lines.
+
+    Thresholds are in baseline-angle degrees (normalized by each line's true
+    horizontal span) so narrow columns and short baselines count as much as
+    full-width text. Every pre-existing multi-line column must keep its lines,
+    its deviation tail and its median alignment.
+    """
+    if after["n"] < max(12, int(before["n"] * 0.85)):
+        return "text_lines_lost"
+    if not (
+        after["dev_mean"] <= before["dev_mean"] * 0.92
+        and before["dev_mean"] - after["dev_mean"] >= 0.015
+    ):
+        return "no_stable_straightness_improvement"
+    if after["dev_p90"] > before["dev_p90"] + 0.10:
+        return "line_deviation_worse"
+    if after["curv_p90"] > before["curv_p90"] + 0.35:
+        return "curvature_worse"
+    if after["tilt_p90"] > before["tilt_p90"] + 0.35:
+        return "line_alignment_worse"
+    if abs(after["signed_med"]) > abs(before["signed_med"]) + 0.45:
+        return "line_alignment_worse"
+    after_cols = _column_geometry(after["rows"], before["columns"])
+    for before_col, after_col in zip(before["col_stats"], after_cols):
+        if before_col.get("n", 0) < 3:
+            continue
+        if after_col.get("n", 0) < max(2, int(before_col["n"] * 0.55)):
+            return "column_lines_lost"
+        if after_col.get("dev_p90", 99.0) > before_col["dev_p90"] + 0.15:
+            return "column_deviation_worse"
+        if after_col.get("abs_med", 99.0) > before_col["abs_med"] + 0.30:
+            return "column_alignment_worse"
+    return None
+
+
+_MESH_KNOTS = 13
+_MESH_RIDGE = 1e-5
+_MESH_SMOOTH = 1e-4
+
+
+def _mesh_horizontal_bases(gx: np.ndarray, knots: int = _MESH_KNOTS) -> np.ndarray:
+    """Localized smooth horizontal cubic B-spline basis functions.
+
+    Knots span ``[-1, 1]`` with compact support (about one sixth of the page
+    width), so the fitted vertical field can follow curvature and tilt
+    independently on multi-column pages right up to text columns near the page
+    margins. Frame edges are fixed by an explicit boundary penalty in the fit
+    (plus the border taper), which keeps the field smooth all the way to the
+    margin instead of starving edge columns of displacement.
+    """
+    gx = np.asarray(gx, dtype=np.float64).ravel()
+    spacing = 2.0 / (knots - 1)
+    centers = np.linspace(-1.0, 1.0, knots)
+    u = (gx[:, None] - centers[None, :]) / spacing
+    au = np.abs(u)
+    basis = np.zeros_like(u)
+    inner = au <= 1.0
+    basis[inner] = (2.0 / 3.0) - au[inner] ** 2 + 0.5 * au[inner] ** 3
+    outer = (au > 1.0) & (au < 2.0)
+    basis[outer] = ((2.0 - au[outer]) ** 3) / 6.0
+    return basis
 
 
 def baseline_mesh(
-    lines: list[TextLine], shape: tuple[int, int], side: str = "single"
+    lines: list[TextLine],
+    shape: tuple[int, int],
+    side: str = "single",
+    *,
+    tilt_preserve: float = 0.0,
 ) -> np.ndarray | None:
-    """Smooth joint displacement surface fitted across all column text lines.
+    """Smooth vertical displacement surface fitted across all detected baselines.
 
-    Solves directly for a smooth global 2D vertical warp by projecting out each
-    line's linear chord/tilt rather than extrapolating narrow-column quadratic
-    coefficients across the full width, preventing pincushion distortion on
-    multi-column and binding-folded textbook pages.
+    Each baseline is fitted toward the horizontal (its own mean height), so the
+    localized 13-knot cubic B-spline surface flattens curl and residual local
+    tilt jointly across every column, including narrow ones. ``tilt_preserve``
+    in ``[0, 1]`` optionally retains that fraction of each line's chord tilt
+    (``1`` reproduces a curvature-only chord-preserving fit); the default fully
+    flattens baselines so no column is left tilted relative to its neighbours.
+    IRLS down-weights outlier baselines and ridge/smoothness penalties keep the
+    field regular and the frame edges fixed.
     """
+    del side  # retained for API compatibility; the flexible basis needs no side prior
     h, w = shape
     if len(lines) < 12 or h < 8 or w < 8:
         return None
@@ -206,55 +499,77 @@ def baseline_mesh(
     # span enough of the page height to identify the mode safely.
     y_values = [line.middle_y for line in lines]
     use_cubic = bool(np.ptp(y_values) >= 0.35)
-    n_h, n_y = 4, (4 if use_cubic else 3)
+    n_h = _MESH_KNOTS
+    n_y = 4 if use_cubic else 3
     n_params = n_h * n_y
     blocks = []
     rhss = []
     line_weights = []
+    preserve = float(np.clip(tilt_preserve, 0.0, 1.0))
     for line in lines:
         gx = line.x / max(w - 1, 1) * 2.0 - 1.0
         if len(gx) < 3 or float(np.ptp(gx)) < 1e-4:
             continue
         gy = line.middle_y * 2.0 - 1.0
         yy = line.y
+        hb = _mesh_horizontal_bases(gx)
         basis_lin = np.column_stack([np.ones_like(gx), gx])
         q_orth, _ = np.linalg.qr(basis_lin)
-        hb = _horizontal_bases(gx)
-        hb_proj = hb - q_orth @ (q_orth.T @ hb)
-        yy_proj = yy - q_orth @ (q_orth.T @ yy)
+        baseline = q_orth @ (q_orth.T @ yy)
+        const_part = float(np.mean(baseline))
+        slope_part = baseline - const_part
+        target = (yy - const_part) - preserve * slope_part
         scale_pts = 1.0 / max(1.0, len(gx) ** 0.5)
         yb = np.array([1.0, gy, gy * gy, gy**3][:n_y], dtype=np.float64)
-        x_i = np.einsum("kh,y->khy", hb_proj, yb).reshape(len(gx), n_params) * scale_pts
+        x_i = np.einsum("kh,y->khy", hb, yb).reshape(len(gx), n_params) * scale_pts
         blocks.append(x_i)
-        rhss.append(yy_proj * scale_pts)
+        rhss.append(target * scale_pts)
         line_weights.append(max(0.2, float(line.width)))
-
     if not blocks:
         return None
 
     total_w = max(1.0, float(sum(line_weights)))
-    r_left = 4e-4 if side == "right" else 2.5e-3
-    r_right = 4e-4 if side == "left" else 2.5e-3
-    base_reg = [
-        4e-4,
-        6e-4,
-        r_left,
-        r_right,
-    ]
-    reg_diag = []
-    for h_reg in base_reg:
-        reg_diag.extend([h_reg, h_reg * 3.5, h_reg * 11.0, h_reg * 16.0][:n_y])
-    reg_diag = np.asarray(reg_diag, dtype=np.float64) * total_w
+    ridge = np.zeros((n_params, n_params), dtype=np.float64)
+    for k in range(n_h):
+        for y in range(n_y):
+            idx = k * n_y + y
+            ridge[idx, idx] += _MESH_RIDGE * (1.0 + 4.0 * y)
+    smooth = np.zeros((n_params, n_params), dtype=np.float64)
+    if _MESH_SMOOTH > 0.0 and n_h >= 4:
+        for y in range(n_y):
+            second_diff = np.zeros((n_h - 2, n_params), dtype=np.float64)
+            for i in range(n_h - 2):
+                second_diff[i, i * n_y + y] = 1.0
+                second_diff[i, (i + 1) * n_y + y] = -2.0
+                second_diff[i, (i + 2) * n_y + y] = 1.0
+            smooth += _MESH_SMOOTH * (second_diff.T @ second_diff)
+    reg = (ridge + smooth) * total_w
+    # Pin the fitted field at the left/right frame edges without suppressing
+    # the basis functions near the margins (which would force huge coefficients
+    # and steep gradients under edge columns of text).
+    edge_basis = _mesh_horizontal_bases(np.array([-1.0, 1.0]))
+    edge_penalty = edge_basis.T @ edge_basis
+    for y in range(n_y):
+        for i in range(n_h):
+            if edge_penalty[i].any():
+                for j in range(n_h):
+                    if edge_penalty[i, j]:
+                        reg[i * n_y + y, j * n_y + y] += (
+                            100.0 * total_w * edge_penalty[i, j]
+                        )
 
     weights = np.array(line_weights, dtype=np.float64)
     theta = np.zeros(n_params, dtype=np.float64)
     for _ in range(4):
-        gram = np.diag(reg_diag)
+        gram = reg.copy()
         rhs = np.zeros(n_params, dtype=np.float64)
         for x_i, y_i, wi in zip(blocks, rhss, weights):
             gram += wi * (x_i.T @ x_i)
             rhs += wi * (x_i.T @ y_i)
-        theta = np.linalg.solve(gram, rhs)
+        try:
+            theta = np.linalg.solve(gram, rhs)
+        except np.linalg.LinAlgError:
+            return None
         errors = np.array(
             [
                 float(np.median(np.abs(y_i - x_i @ theta)))
@@ -269,7 +584,7 @@ def baseline_mesh(
     gh, gw = max(64, h // 8), max(48, w // 8)
     gy_grid = np.linspace(-1.0, 1.0, gh)
     gx_grid = np.linspace(-1.0, 1.0, gw)
-    hb_grid = _horizontal_bases(gx_grid)
+    hb_grid = _mesh_horizontal_bases(gx_grid)
     theta_m = theta.reshape(n_h, n_y)
     gy_grid_arr = gy_grid[None, :]
     vertical = theta_m[:, 0:1] + theta_m[:, 1:2] * gy_grid_arr
@@ -279,20 +594,29 @@ def baseline_mesh(
         vertical = vertical + theta_m[:, 3:4] * (gy_grid_arr**3)
     dy_small = (hb_grid @ vertical).T.astype(np.float32)
 
-    # Smoothly preserve all four frame edges without a steep interior pincushion pinch.
-    protected = max(2, round(min(h, w) * 0.0125))
-    edge_depth = max(h * 0.04, 12.0)
-    dist_y = np.minimum(
-        np.linspace(0.0, h - 1.0, gh), (h - 1.0) - np.linspace(0.0, h - 1.0, gh)
-    )
-    edge = np.clip((dist_y - protected) / edge_depth, 0.0, 1.0)
-    dy_small *= (edge * edge * (3.0 - 2.0 * edge))[:, None]
+    # Smoothly preserve all four frame edges without a steep interior pincushion
+    # pinch. Strong warps need a longer vertical taper so the taper itself does
+    # not exceed the mesh safety gradient limit.
+    protected = max(2, round(min(w, h) * 0.0125))
+    raw = dy_small
+    ys = np.linspace(0.0, h - 1.0, gh)
+    edge_rows = max(2, gh // 20)
+    top_disp = float(np.max(np.abs(raw[:edge_rows, :])))
+    bottom_disp = float(np.max(np.abs(raw[-edge_rows:, :])))
 
-    dist_x = np.minimum(
-        np.linspace(0.0, w - 1.0, gw), (w - 1.0) - np.linspace(0.0, w - 1.0, gw)
-    )
-    side_taper = np.clip((dist_x - protected) / max(8.0, w * 0.02), 0.0, 1.0)
-    dy_small *= (side_taper * side_taper * (3.0 - 2.0 * side_taper))[None, :]
+    def _vertical_taper(dist: np.ndarray, edge_disp: float) -> np.ndarray:
+        depth = max(h * 0.04, 2.2 * edge_disp / 0.30, 12.0)
+        factor = np.clip((dist - protected) / depth, 0.0, 1.0)
+        return factor * factor * (3.0 - 2.0 * factor)
+
+    taper = _vertical_taper(ys, top_disp) * _vertical_taper((h - 1.0) - ys, bottom_disp)
+    dy_small = (raw * taper[:, None]).astype(np.float32)
+    # The boundary penalty keeps these columns near zero; pin every frame edge
+    # exactly so remapping never moves the canvas boundary.
+    dy_small[0, :] = 0.0
+    dy_small[-1, :] = 0.0
+    dy_small[:, 0] = 0.0
+    dy_small[:, -1] = 0.0
 
     dy = cv2.resize(dy_small, (w, h), interpolation=cv2.INTER_LINEAR)
     # This is only a sanity cap for the fitted model. Every candidate actually
@@ -908,51 +1232,124 @@ def smart_dewarp_page(
     backend: str | None = None,
     passes_left: int = 2,
 ) -> SmartDewarpResult:
-    """Try a smooth baseline warp; accept only regular, measurable, readable results."""
+    """Try a smooth baseline-flattening warp; accept only regular, verified results.
+
+    Baselines from both the conservative long-line detector and the relaxed
+    narrow-column detector feed mesh fitting and every guard, so narrow
+    multi-column or sidebar text cannot be overlooked. The localized 13-knot
+    spline mesh flattens each baseline toward horizontal; candidates must
+    reduce overall baseline deviation, keep every multi-line column's
+    deviation, alignment and line retention intact, have regular safe geometry
+    and preserve independently measured readability at analysis and native
+    resolution. Pages without enough baselines are left untouched.
+    """
     sample = analysis_image(image)
-    before_lines = text_lines(sample)
-    before_score = curl_score(before_lines)
+    lines = inclusive_text_lines(sample)
+    return _smart_dewarp_core(
+        image,
+        language,
+        scorer,
+        side,
+        backend=backend,
+        passes_left=passes_left,
+        detector=inclusive_text_lines,
+        sample=sample,
+        before_lines=lines,
+    )
+
+
+def _smart_dewarp_core(
+    image: np.ndarray,
+    language: str,
+    scorer: Callable[[np.ndarray, str], Readability | None] | None,
+    side: str,
+    *,
+    backend: str | None,
+    passes_left: int,
+    detector: Callable[[np.ndarray], list[TextLine]],
+    sample: np.ndarray,
+    before_lines: list[TextLine],
+) -> SmartDewarpResult:
+    h, w = sample.shape[:2]
+    before = _geometry_report(before_lines, w, h)
+    before_score = before["curv_score"]
+    before_align = _line_chord_stats(before_lines, w)
     metrics = {
         "analysis_long_edge": max(sample.shape[:2]),
         "lines_before": len(before_lines),
         "curl_before": round(before_score, 4),
+        "tilt_before_med": before_align["tilt_med"],
+        "tilt_before_p90": before_align["tilt_p90"],
+        "dev_before_mean": round(before["dev_mean"], 4),
+        "dev_before_p90": round(before["dev_p90"], 4),
+        "worst_column_dev_before": round(before["worst_col_dev"], 4),
+        "signed_tilt_before_med": round(before["signed_med"], 4),
         "side": side,
     }
-    if len(before_lines) < 12:
-        return SmartDewarpResult(
-            image, "skipped", "insufficient_text_baselines", metrics
-        )
-    if before_score < 1.2:
-        return SmartDewarpResult(image, "flat", "no_meaningful_curl", metrics)
-    curved = [line for line in before_lines if line.curvature >= 1.2]
-    if len(curved) < 6 or np.ptp([line.middle_y for line in before_lines]) < 0.30:
-        return SmartDewarpResult(image, "review", "curl_evidence_too_local", metrics)
+    gate = _geometry_gate(before)
+    if gate is not None:
+        return SmartDewarpResult(image, gate[0], gate[1], metrics)
     mesh = baseline_mesh(before_lines, sample.shape[:2], side=side)
     if mesh is None:
         return SmartDewarpResult(image, "review", "no_restrained_mesh", metrics)
     scorer = scorer or readability_score
-    before_readability = None
-    approved = []
-    trials = []
+    trials: list[dict] = []
+    geometry_approved: list[dict] = []
     for strength in (1.0, 0.75, 0.5, 0.4):
-        trial = {"strength": strength}
-        scaled = mesh * strength
-        if not mesh_is_safe(scaled):
+        trial: dict = {"strength": strength}
+        if not mesh_is_safe(mesh * strength):
             trial["rejected"] = "unsafe_geometry"
             trials.append(trial)
             continue
         candidate = warp_with_mesh(sample, mesh, strength)
-        after_lines = text_lines(candidate)
-        after_score = curl_score(after_lines)
-        trial.update(curl_after=round(after_score, 4), lines_after=len(after_lines))
-        if (
-            len(after_lines) < len(before_lines) * 0.85
-            or after_score > before_score * 0.80
-            or before_score - after_score < 0.5
-        ):
-            trial["rejected"] = "no_stable_straightness_improvement"
+        after_lines = detector(candidate)
+        after = _geometry_report(after_lines, w, h)
+        after_align = _line_chord_stats(after_lines, w)
+        trial.update(
+            lines_after=after["n"],
+            curl_after=round(after["curv_score"], 4),
+            tilt_after_med=after_align["tilt_med"],
+            tilt_after_p90=after_align["tilt_p90"],
+            dev_after_mean=round(after["dev_mean"], 4),
+            dev_after_p90=round(after["dev_p90"], 4),
+            worst_column_dev_after=round(after["worst_col_dev"], 4),
+            signed_tilt_after_med=round(after["signed_med"], 4),
+        )
+        rejected = _geometry_rejection(before, after)
+        if rejected is not None:
+            trial["rejected"] = rejected
             trials.append(trial)
             continue
+        trials.append(trial)
+        geometry_approved.append(
+            {
+                "strength": strength,
+                "report": after,
+                "trial": trial,
+                "candidate": candidate,
+            }
+        )
+    metrics["trials"] = trials
+    if not geometry_approved:
+        return SmartDewarpResult(image, "review", "no_candidate_passed_checks", metrics)
+    geometry_approved.sort(
+        key=lambda item: (
+            item["report"]["dev_mean"],
+            item["report"]["curv_p90"],
+            -item["strength"],
+        )
+    )
+    native_trials: list[dict] = []
+    native_needed = image.shape != sample.shape
+    native_before = None
+    native_reference_checked = False
+    before_readability = None
+    analysis_passed_any = False
+    chosen: tuple[dict, np.ndarray] | None = None
+    for item in geometry_approved:
+        trial = item["trial"]
+        strength = item["strength"]
+        after = item["report"]
         if before_readability is None:
             before_readability = (
                 readability_score(sample, language, backend=backend)
@@ -961,51 +1358,50 @@ def smart_dewarp_page(
             )
         if before_readability is None:
             trial["rejected"] = "readability_guard_unavailable"
-            trials.append(trial)
             break
         after_readability = (
-            readability_score(candidate, language, backend=before_readability.backend)
+            readability_score(
+                item["candidate"], language, backend=before_readability.backend
+            )
             if scorer is readability_score
-            else scorer(candidate, language)
+            else scorer(item["candidate"], language)
         )
         if after_readability is None or not readability_not_worse(
             before_readability, after_readability
         ):
             trial["rejected"] = "readability_or_word_coverage_worse"
-            trials.append(trial)
             continue
         trial.update(
             confidence_before=round(before_readability.confidence, 3),
             confidence_after=round(after_readability.confidence, 3),
             retained_tokens=round(
                 len(before_readability.tokens & after_readability.tokens)
-                / len(before_readability.tokens),
+                / max(len(before_readability.tokens), 1),
                 4,
             ),
         )
-        trials.append(trial)
-        approved.append((after_score, strength))
-    metrics["trials"] = trials
-    if not approved:
-        return SmartDewarpResult(image, "review", "no_candidate_passed_checks", metrics)
-    native_trials = []
-    native_before = None
-    if image.shape != sample.shape:
-        native_before = (
-            readability_score(image, language, backend=before_readability.backend)
-            if scorer is readability_score
-            else scorer(image, language)
-        )
-        if native_before is None:
-            metrics["native_trials"] = [
-                {"rejected": "full_resolution_reference_unavailable"}
-            ]
-            return SmartDewarpResult(
-                image, "review", "full_resolution_guard_rejected_candidates", metrics
-            )
-    for after_score, strength in sorted(approved):
+        analysis_passed_any = True
         corrected = warp_with_mesh(image, mesh, strength)
-        if native_before is not None:
+        if native_needed:
+            if not native_reference_checked:
+                native_reference_checked = True
+                native_before = (
+                    readability_score(
+                        image, language, backend=before_readability.backend
+                    )
+                    if scorer is readability_score
+                    else scorer(image, language)
+                )
+                if native_before is None:
+                    metrics["native_trials"] = [
+                        {"rejected": "full_resolution_reference_unavailable"}
+                    ]
+                    return SmartDewarpResult(
+                        image,
+                        "review",
+                        "full_resolution_guard_rejected_candidates",
+                        metrics,
+                    )
             native_after = (
                 readability_score(corrected, language, backend=native_before.backend)
                 if scorer is readability_score
@@ -1025,73 +1421,119 @@ def smart_dewarp_page(
                     "confidence_after": round(native_after.confidence, 3),
                     "retained_tokens": round(
                         len(native_before.tokens & native_after.tokens)
-                        / len(native_before.tokens),
+                        / max(len(native_before.tokens), 1),
                         4,
                     ),
                     "backend": native_before.backend,
                 }
             )
-        metrics.update(
-            strength=strength,
-            curl_after=round(after_score, 4),
-            curl_reduction=round(1 - after_score / before_score, 4),
-            max_displacement_fraction=round(
-                float(np.abs(mesh[..., 1]).max()) / sample.shape[0] * strength, 5
-            ),
-            native_trials=native_trials,
-        )
-        if passes_left > 1:
-            residual_sample = analysis_image(corrected)
-            residual_lines = text_lines(residual_sample)
-            residual_score = curl_score(residual_lines)
-            if len(residual_lines) >= 12 and residual_score >= max(
-                1.5, before_score * 0.40
-            ):
-                follow = smart_dewarp_page(
-                    corrected,
-                    language,
-                    scorer,
-                    side,
-                    backend=(
-                        before_readability.backend
-                        if before_readability is not None
-                        else backend
-                    ),
-                    passes_left=passes_left - 1,
-                )
-                if follow.status == "accepted":
-                    metrics["passes"] = [
-                        {
-                            "strength": strength,
-                            "curl_before": round(before_score, 4),
-                            "curl_after": round(after_score, 4),
-                        },
-                        {
-                            **follow.metrics,
-                            "strength": follow.metrics.get("strength"),
-                        },
-                    ]
-                    metrics.update(
-                        strength=strength,
-                        curl_after=follow.metrics.get("curl_after", after_score),
-                        curl_reduction=round(
-                            1.0
-                            - float(follow.metrics.get("curl_after", after_score))
-                            / before_score,
-                            4,
-                        ),
-                        passes=2,
-                    )
-                    return SmartDewarpResult(
-                        follow.image,
-                        "accepted",
-                        "straightness_improved_readability_retained",
-                        metrics,
-                    )
-        return SmartDewarpResult(
-            corrected, "accepted", "straightness_improved_readability_retained", metrics
-        )
+        chosen = (item, corrected)
+        break
     metrics["native_trials"] = native_trials
+    if chosen is None:
+        reason = (
+            "full_resolution_guard_rejected_candidates"
+            if analysis_passed_any
+            else "no_candidate_passed_checks"
+        )
+        return SmartDewarpResult(image, "review", reason, metrics)
+    item, corrected = chosen
+    report = item["report"]
+    strength = item["strength"]
+    after_score = report["curv_score"]
+    metrics.update(
+        strength=strength,
+        curl_after=round(after_score, 4),
+        curl_reduction=round(1 - after_score / before_score, 4)
+        if before_score > 0
+        else 0.0,
+        tilt_after_p90=item["trial"]["tilt_after_p90"],
+        tilt_after_med=item["trial"]["tilt_after_med"],
+        dev_after_mean=round(report["dev_mean"], 4),
+        dev_after_p90=round(report["dev_p90"], 4),
+        dev_reduction=round(1 - report["dev_mean"] / before["dev_mean"], 4)
+        if before["dev_mean"] > 0
+        else 0.0,
+        worst_column_dev_after=round(report["worst_col_dev"], 4),
+        signed_tilt_after_med=round(report["signed_med"], 4),
+        max_displacement_fraction=round(
+            float(np.abs(mesh[..., 1]).max()) / sample.shape[0] * strength, 5
+        ),
+        native_trials=native_trials,
+    )
+    if passes_left > 1:
+        residual_sample = analysis_image(corrected)
+        residual_lines = detector(residual_sample)
+        residual_score = curl_score(residual_lines)
+        if len(residual_lines) >= 12 and residual_score >= max(
+            1.5, before_score * 0.40
+        ):
+            follow = _smart_dewarp_core(
+                corrected,
+                language,
+                scorer,
+                side,
+                backend=(
+                    before_readability.backend
+                    if before_readability is not None
+                    else backend
+                ),
+                passes_left=passes_left - 1,
+                detector=detector,
+                sample=residual_sample,
+                before_lines=residual_lines,
+            )
+            if follow.status == "accepted":
+                metrics["passes"] = [
+                    {
+                        "strength": strength,
+                        "curl_before": round(before_score, 4),
+                        "curl_after": round(after_score, 4),
+                    },
+                    {
+                        **follow.metrics,
+                        "strength": follow.metrics.get("strength"),
+                    },
+                ]
+                final_dev = float(
+                    follow.metrics.get("dev_after_mean", round(report["dev_mean"], 4))
+                )
+                metrics.update(
+                    strength=strength,
+                    curl_after=follow.metrics.get("curl_after", after_score),
+                    curl_reduction=round(
+                        1.0
+                        - float(follow.metrics.get("curl_after", after_score))
+                        / before_score,
+                        4,
+                    ),
+                    tilt_after_p90=follow.metrics.get(
+                        "tilt_after_p90", item["trial"]["tilt_after_p90"]
+                    ),
+                    tilt_after_med=follow.metrics.get(
+                        "tilt_after_med", item["trial"]["tilt_after_med"]
+                    ),
+                    dev_after_mean=final_dev,
+                    dev_after_p90=follow.metrics.get(
+                        "dev_after_p90", round(report["dev_p90"], 4)
+                    ),
+                    dev_reduction=round(1.0 - final_dev / before["dev_mean"], 4)
+                    if before["dev_mean"] > 0
+                    else 0.0,
+                    worst_column_dev_after=follow.metrics.get(
+                        "worst_column_dev_after", round(report["worst_col_dev"], 4)
+                    ),
+                    signed_tilt_after_med=follow.metrics.get(
+                        "signed_tilt_after_med", round(report["signed_med"], 4)
+                    ),
+                    passes=2,
+                )
+                return SmartDewarpResult(
+                    follow.image,
+                    "accepted",
+                    "straightness_improved_readability_retained",
+                    metrics,
+                )
     return SmartDewarpResult(
-        image, "review", "full_resolution_guard_rejected_candidates", metrics
+        corrected, "accepted", "straightness_improved_readability_retained", metrics
     )

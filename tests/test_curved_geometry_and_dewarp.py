@@ -26,8 +26,15 @@ from textbook_scanner.pipeline.page_geometry import normalize_quad_fraction
 from textbook_scanner.pipeline.preprocess import preprocess_project
 from textbook_scanner.pipeline.smart_dewarp import (
     Readability,
+    _column_geometry,
+    _derive_columns,
+    _geometry_rejection,
+    _geometry_report,
+    _line_chord_stats,
+    _relaxed_text_lines,
     analysis_image,
     curl_score,
+    inclusive_text_lines,
     neural_dewarp_page,
     neural_mesh_is_safe,
     smart_dewarp_page,
@@ -244,10 +251,10 @@ class StrongerDewarpTests(unittest.TestCase):
         y = np.linspace(-1, 1, h)
         xx, yy = np.meshgrid(x, y)
         field = np.zeros((h, w, 2), np.float32)
-        field[..., 1] = 56.0 * (xx**2 - 1.0) * (1.0 + 0.25 * yy)
+        field[..., 1] = 90.0 * (xx**2 - 1.0) * (1.0 + 0.25 * yy)
         edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
         field[..., 1] *= edge[:, None]
-        self.assertGreater(float(np.abs(field[..., 1]).max()), h * 0.035)
+        self.assertGreater(float(np.abs(field[..., 1]).max()), h * 0.07)
         curved = warp_with_mesh(flat_text_page(h, w), field)
         before = curl_score(text_lines(curved))
         self.assertGreater(before, 8.0)
@@ -255,8 +262,260 @@ class StrongerDewarpTests(unittest.TestCase):
         self.assertEqual(result.status, "accepted", result.metrics)
         self.assertEqual(result.metrics.get("passes"), 2)
         after = curl_score(text_lines(result.image))
-        self.assertLess(after, 1.5)
+        # Full-baseline flattening spreads the residual differently from the
+        # old chord-only objective; verify via both pixel bow and angle metrics.
+        self.assertLess(after, 2.0)
         self.assertLess(after, before * 0.2)
+        after_geom = _geometry_report(
+            inclusive_text_lines(analysis_image(result.image)), w, h
+        )
+        self.assertLess(after_geom["dev_mean"], 0.25)
+        self.assertLess(after_geom["tilt_p90"], 0.9)
+
+    def test_smart_dewarp_flattens_columns_without_tilting_baselines(self):
+        # Localized spline mesh with full-baseline flattening: a multi-column
+        # curled page is straightened per column, lowering both global and
+        # worst-column baseline deviation and tilt without losing lines.
+        h, w = 1400, 1000
+        page = np.full((h, w, 3), 245, np.uint8)
+        for index, y in enumerate(range(95, 1320, 28)):
+            cv2.putText(
+                page,
+                f"Spine column wording paragraph line {index:02d}",
+                (28, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.60,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                page,
+                f"Outer flat wording paragraph line {index:02d}",
+                (518, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.60,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+        x = np.linspace(-1, 1, w)
+        y = np.linspace(-1, 1, h)
+        xx, yy = np.meshgrid(x, y)
+        field = np.zeros((h, w, 2), np.float32)
+        field[..., 1] = 20.0 * (xx**2 - 1.0) * (1.0 + 0.25 * yy) + 12.0 * np.exp(
+            -((xx + 0.50) ** 2) / 0.16
+        ) * (xx**2 - 1.0) * (0.7 + 0.3 * yy)
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(page, field)
+
+        sample = analysis_image(curved)
+        lines_before = inclusive_text_lines(sample)
+        before = _line_chord_stats(lines_before, sample.shape[1])
+        before_geom = _geometry_report(lines_before, sample.shape[1], sample.shape[0])
+        before_curl = curl_score(lines_before)
+        self.assertGreater(before_curl, 2.0)
+        self.assertGreaterEqual(len(lines_before), 40)
+
+        result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE)
+        self.assertEqual(result.status, "accepted", result.metrics)
+        after_sample = analysis_image(result.image)
+        lines_after = inclusive_text_lines(after_sample)
+        after = _line_chord_stats(lines_after, after_sample.shape[1])
+        after_geom = _geometry_report(
+            lines_after, after_sample.shape[1], after_sample.shape[0]
+        )
+        after_curl = curl_score(lines_after)
+        # Flattening collapses full-baseline deviation and tilt; pixel bow is
+        # kept in check without demanding the old chord-only reduction ratio.
+        self.assertLess(after_geom["dev_mean"], before_geom["dev_mean"] * 0.35)
+        self.assertLess(
+            after_geom["worst_col_dev"], before_geom["worst_col_dev"] * 0.45
+        )
+        self.assertLess(after_curl, before_curl + 0.35)
+        self.assertGreaterEqual(len(lines_after), len(lines_before) * 0.9)
+        self.assertLessEqual(after["tilt_p90"], before["tilt_p90"] * 0.5 + 0.5)
+        self.assertLessEqual(after["tilt_med"], before["tilt_med"] + 0.55)
+        self.assertIn("tilt_before_p90", result.metrics)
+        self.assertIn("tilt_after_p90", result.metrics)
+        self.assertIn("dev_before_mean", result.metrics)
+        self.assertIn("dev_after_mean", result.metrics)
+
+    def test_relaxed_detector_handles_narrow_three_column_page(self):
+        # Narrow three-column text defeats the default full-width line detector
+        # on its own; inclusive_text_lines combines strict and relaxed lines so
+        # every column is measured and flattened. A flat page is recognized as
+        # flat (not resampled) instead of being mistaken for a blank page.
+        h, w = 1400, 1000
+        page = np.full((h, w, 3), 245, np.uint8)
+        for label, x in (("First", 26), ("Second", 352), ("Third", 678)):
+            for index, y in enumerate(range(95, 1320, 28)):
+                cv2.putText(
+                    page,
+                    f"{label} column wording line {index:02d}",
+                    (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.44,
+                    (25, 25, 25),
+                    1,
+                    cv2.LINE_AA,
+                )
+        self.assertEqual(len(text_lines(page)), 0)
+        self.assertGreaterEqual(len(_relaxed_text_lines(page)), 12)
+        self.assertGreaterEqual(len(inclusive_text_lines(page)), 12)
+
+        x = np.linspace(-1, 1, w)
+        y = np.linspace(-1, 1, h)
+        xx, yy = np.meshgrid(x, y)
+        field = np.zeros((h, w, 2), np.float32)
+        field[..., 1] = 8.0 * (xx**2 - 1.0) * (1.0 + 0.25 * yy)
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(page, field)
+        sample = analysis_image(curved)
+        self.assertEqual(len(text_lines(sample)), 0)
+        before_lines = inclusive_text_lines(sample)
+        before_geom = _geometry_report(before_lines, w, h)
+        before_tilt = _line_chord_stats(before_lines, w)
+
+        result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE)
+        self.assertEqual(result.status, "accepted", result.metrics)
+        self.assertGreaterEqual(result.metrics["lines_before"], 12)
+        after_sample = analysis_image(result.image)
+        after_lines = inclusive_text_lines(after_sample)
+        after_geom = _geometry_report(after_lines, w, h)
+        after_tilt = _line_chord_stats(after_lines, w)
+        self.assertGreaterEqual(len(after_lines), len(before_lines) * 0.9)
+        self.assertLess(after_geom["dev_mean"], before_geom["dev_mean"] * 0.7)
+        self.assertLess(after_geom["worst_col_dev"], before_geom["worst_col_dev"] * 0.8)
+        self.assertLessEqual(
+            after_tilt["tilt_p90"], before_tilt["tilt_p90"] * 0.75 + 0.2
+        )
+
+        flat = smart_dewarp_page(page, scorer=lambda *_: PROFILE)
+        self.assertEqual(flat.status, "flat")
+        self.assertEqual(flat.reason, "no_meaningful_curl")
+        self.assertIs(flat.image, page)
+        self.assertGreaterEqual(flat.metrics["lines_before"], 12)
+
+    def test_narrow_middle_column_is_detected_fitted_and_guarded(self):
+        # Regression guard for the three-column textbook case where the middle
+        # column is too narrow for the strict detector: the strict detector sees
+        # only outer columns, while inclusive_text_lines sees all three. The
+        # middle column must be present before/after and every column must
+        # improve or stay intact after flattening.
+        h, w = 1400, 1000
+        page = np.full((h, w, 3), 245, np.uint8)
+        for index, y0 in enumerate(range(95, 1320, 28)):
+            cv2.putText(
+                page,
+                f"Outer left column paragraph wording line {index:02d}",
+                (14, y0),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.46,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                page,
+                f"Middle column wording {index:02d}",
+                (360, y0),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.46,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                page,
+                f"Outer right column paragraph wording line {index:02d}",
+                (610, y0),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.46,
+                (25, 25, 25),
+                1,
+                cv2.LINE_AA,
+            )
+        x = np.linspace(-1, 1, w)
+        y = np.linspace(-1, 1, h)
+        xx, yy = np.meshgrid(x, y)
+        field = np.zeros((h, w, 2), np.float32)
+        field[..., 1] = 10.0 * (xx**2 - 1.0) * (1.0 + 0.25 * yy)
+        edge = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / 100, 0, 1)
+        field[..., 1] *= edge[:, None]
+        curved = warp_with_mesh(page, field)
+        sample = analysis_image(curved)
+        strict_lines = text_lines(sample)
+        inclusive_lines = inclusive_text_lines(sample)
+        self.assertLess(len(strict_lines), len(inclusive_lines) * 0.7)
+        strict_geom = _geometry_report(strict_lines, w, h)
+        before_geom = _geometry_report(inclusive_lines, w, h)
+        self.assertEqual(len(strict_geom["columns"]), 2)
+        self.assertEqual(len(before_geom["columns"]), 3)
+        result = smart_dewarp_page(curved, scorer=lambda *_: PROFILE)
+        self.assertEqual(result.status, "accepted", result.metrics)
+        after_sample = analysis_image(result.image)
+        after_lines = inclusive_text_lines(after_sample)
+        after_geom = _geometry_report(after_lines, w, h)
+        self.assertEqual(len(after_geom["columns"]), 3)
+        self.assertLess(after_geom["worst_col_dev"], before_geom["worst_col_dev"] * 0.8)
+        for before_col, after_col in zip(
+            before_geom["col_stats"], after_geom["col_stats"]
+        ):
+            self.assertGreaterEqual(after_col["n"], max(2, int(before_col["n"] * 0.55)))
+            self.assertLessEqual(after_col["dev_p90"], before_col["dev_p90"] + 0.05)
+            self.assertLessEqual(after_col["abs_med"], before_col["abs_med"] + 0.05)
+
+    def test_geometry_guard_rejects_candidate_that_worsens_one_column(self):
+        def report(cols):
+            rows = []
+            for x_mid, n, ang, dev in cols:
+                for i in range(n):
+                    rows.append(
+                        {
+                            "x_mid": x_mid,
+                            "w": 0.2,
+                            "ang": ang,
+                            "dev": dev,
+                            "curv": 1.0,
+                            "curv_deg": 0.1,
+                            "mean_y": 0.1 + 0.01 * i,
+                        }
+                    )
+            columns = _derive_columns(rows)
+            col_stats = _column_geometry(rows, columns)
+            angs = np.asarray([r["ang"] for r in rows])
+            devs = np.asarray([r["dev"] for r in rows])
+            curvs = np.asarray([r["curv"] for r in rows])
+            return {
+                "n": len(rows),
+                "rows": rows,
+                "columns": columns,
+                "col_stats": col_stats,
+                "dev_mean": float(np.mean(devs)),
+                "dev_p90": float(np.percentile(devs, 90)),
+                "curv_p90": float(np.percentile(curvs, 90)),
+                "tilt_p90": float(np.percentile(np.abs(angs), 90)),
+                "signed_med": float(np.median(angs)),
+            }
+
+        before = report(
+            [(0.1, 10, 1.0, 0.5), (0.5, 10, 1.0, 0.5), (0.85, 10, 1.0, 0.5)]
+        )
+        good = report([(0.1, 10, 0.0, 0.1), (0.5, 10, 0.0, 0.1), (0.85, 10, 0.0, 0.1)])
+        self.assertIsNone(_geometry_rejection(before, good))
+        aligned_worse = report(
+            [(0.1, 10, 0.0, 0.1), (0.5, 10, 1.33, 0.1), (0.85, 10, 0.0, 0.1)]
+        )
+        self.assertEqual(
+            _geometry_rejection(before, aligned_worse), "column_alignment_worse"
+        )
+        lines_lost = report(
+            [(0.1, 14, 0.0, 0.1), (0.5, 4, 0.0, 0.1), (0.85, 12, 0.0, 0.1)]
+        )
+        self.assertEqual(_geometry_rejection(before, lines_lost), "column_lines_lost")
 
     def test_neural_dewarp_accepts_improving_grid_and_keeps_guards(self):
         page = flat_text_page()

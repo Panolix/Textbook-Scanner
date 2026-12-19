@@ -237,26 +237,42 @@ def edge_metrics(small: np.ndarray, paper_L: float) -> dict:
     return out
 
 
+def _empty_geometry() -> dict:
+    return {
+        "text_lines": 0,
+        "curl": 0.0,
+        "curved_lines": 0,
+        "max_bow_px": 0.0,
+        "max_bow_pct_w": 0.0,
+        "skew_med_deg": 0.0,
+        "skew_max_deg": 0.0,
+        "chord_med_deg": 0.0,
+        "chord_p90_deg": 0.0,
+        "dev_mean_deg": 0.0,
+        "dev_p90_deg": 0.0,
+        "worst_col_dev_p90_deg": 0.0,
+        "worst_col_tilt_p90_deg": 0.0,
+        "worst_col_abs_med_deg": 0.0,
+        "text_columns": 0,
+        "columns_json": "[]",
+    }
+
+
 def text_geometry(small: np.ndarray) -> dict:
-    """Text-line straightness / curl / skew using the pipeline's own analyzer."""
+    """All-line, all-column text geometry using the pipeline's own analyzer.
+
+    Uses ``inclusive_text_lines`` (strict long lines plus relaxed narrow-column
+    baselines) and span-normalized angle metrics so narrow/sidebar columns
+    cannot be silently missed by the old strict detector blind spot.
+    """
     from textbook_scanner.pipeline import smart_dewarp as sd
 
     sample = sd.analysis_image(small)
-    lines = sd.text_lines(sample)
+    lines = sd.inclusive_text_lines(sample)
     if not lines:
-        return {
-            "text_lines": 0,
-            "curl": 0.0,
-            "curved_lines": 0,
-            "max_bow_px": 0.0,
-            "max_bow_pct_w": 0.0,
-            "skew_med_deg": 0.0,
-            "skew_max_deg": 0.0,
-            "chord_med_deg": 0.0,
-            "chord_p90_deg": 0.0,
-        }
+        return _empty_geometry()
     h, w = sample.shape[:2]
-    curl = float(sd.curl_score(lines))
+    report = sd._geometry_report(lines, w, h)
     bows = [float(line.curvature) for line in lines]
     skews = []
     for line in lines:
@@ -264,18 +280,50 @@ def text_geometry(small: np.ndarray) -> dict:
         slope = float(coef[-2])  # derivative at center (gx=0)
         angle = math.degrees(math.atan(slope * 2.0 / max(w - 1, 1)))
         skews.append(abs(angle))
-    # Same span-based chord tilt definition as smart_dewarp's alignment guard.
     align = sd._line_chord_stats(lines, w)
+    columns = []
+    worst_dev = 0.0
+    worst_tilt = 0.0
+    worst_abs_med = 0.0
+    for column, stat in zip(report["columns"], report["col_stats"]):
+        if stat.get("n", 0) < 3:
+            continue
+        columns.append(
+            {
+                "n": int(stat["n"]),
+                "center": round(float(column["center"]), 3),
+                "signed_tilt_deg": round(float(stat["signed_med"]), 3),
+                "abs_tilt_med_deg": round(float(stat["abs_med"]), 3),
+                "abs_tilt_p90_deg": round(float(stat["abs_p90"]), 3),
+                "dev_mean_deg": round(float(stat["dev_mean"]), 3),
+                "dev_p90_deg": round(float(stat["dev_p90"]), 3),
+                "curv_p90_px": round(float(stat["curv_p90"]), 3),
+            }
+        )
+        worst_dev = max(worst_dev, float(stat["dev_p90"]))
+        worst_tilt = max(worst_tilt, float(stat["abs_p90"]))
+        worst_abs_med = max(worst_abs_med, float(stat["abs_med"]))
+    if not columns:
+        worst_dev = float(report["dev_p90"])
+        worst_tilt = float(report["tilt_p90"])
+        worst_abs_med = float(np.median(np.abs([s["ang"] for s in report["rows"]])))
     return {
         "text_lines": len(lines),
-        "curl": round(curl, 4),
-        "curved_lines": int(sum(1 for v in bows if v >= 1.2)),
+        "curl": round(float(report["curv_score"]), 4),
+        "curved_lines": int(report["curved_lines"]),
         "max_bow_px": round(max(bows), 3),
         "max_bow_pct_w": round(max(bows) / max(w - 1, 1) * 100.0, 3),
         "skew_med_deg": round(float(np.median(skews)), 3),
         "skew_max_deg": round(float(np.max(skews)), 3),
         "chord_med_deg": align["tilt_med"],
         "chord_p90_deg": align["tilt_p90"],
+        "dev_mean_deg": round(float(report["dev_mean"]), 3),
+        "dev_p90_deg": round(float(report["dev_p90"]), 3),
+        "worst_col_dev_p90_deg": round(worst_dev, 3),
+        "worst_col_tilt_p90_deg": round(worst_tilt, 3),
+        "worst_col_abs_med_deg": round(worst_abs_med, 3),
+        "text_columns": len(columns),
+        "columns_json": json.dumps(columns, separators=(",", ":")),
     }
 
 
@@ -310,7 +358,11 @@ def gutter_metrics(small: np.ndarray, side: str, paper_L: float) -> dict:
     }
 
 
-def before_after_metrics(before_img: np.ndarray, after_small: np.ndarray) -> dict:
+def before_after_metrics(
+    before_img: np.ndarray,
+    after_small: np.ndarray,
+    after_metrics: dict | None = None,
+) -> dict:
     """Compare the pre-curl raster with the published page at 1600 px height."""
     h, w = after_small.shape[:2]
     before = cv2.resize(before_img, (w, h), interpolation=cv2.INTER_AREA)
@@ -330,10 +382,39 @@ def before_after_metrics(before_img: np.ndarray, after_small: np.ndarray) -> dic
             eg[f"inset_{side}_pct"] - ea[f"inset_{side}_pct"], 3
         )
     tg = text_geometry(before)
+    after = after_metrics if after_metrics is not None else text_geometry(after_small)
     out["before_curl"] = tg["curl"]
     out["before_text_lines"] = tg["text_lines"]
     out["before_chord_med_deg"] = tg["chord_med_deg"]
     out["before_chord_p90_deg"] = tg["chord_p90_deg"]
+    out["before_dev_mean_deg"] = tg["dev_mean_deg"]
+    out["before_dev_p90_deg"] = tg["dev_p90_deg"]
+    out["before_worst_col_dev_p90_deg"] = tg["worst_col_dev_p90_deg"]
+    out["before_worst_col_tilt_p90_deg"] = tg["worst_col_tilt_p90_deg"]
+    out["dewarp_dev_delta_mean_deg"] = round(
+        float(after.get("dev_mean_deg", 0.0)) - tg["dev_mean_deg"], 3
+    )
+    out["dewarp_dev_delta_p90_deg"] = round(
+        float(after.get("dev_p90_deg", 0.0)) - tg["dev_p90_deg"], 3
+    )
+    out["dewarp_worst_col_dev_delta_deg"] = round(
+        float(after.get("worst_col_dev_p90_deg", 0.0)) - tg["worst_col_dev_p90_deg"],
+        3,
+    )
+    out["dewarp_worst_col_tilt_delta_deg"] = round(
+        float(after.get("worst_col_tilt_p90_deg", 0.0)) - tg["worst_col_tilt_p90_deg"],
+        3,
+    )
+    out["dewarp_dev_reduction_pct"] = (
+        round(
+            (tg["dev_mean_deg"] - float(after.get("dev_mean_deg", 0.0)))
+            / max(tg["dev_mean_deg"], 1e-6)
+            * 100.0,
+            1,
+        )
+        if tg["dev_mean_deg"] > 0
+        else 0.0
+    )
     ga = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY).astype(np.float32)
     gb = cv2.cvtColor(after_small, cv2.COLOR_BGR2GRAY).astype(np.float32)
     try:
@@ -571,7 +652,7 @@ def analyze_page(root: Path, page: dict) -> dict:
     if before_path is not None:
         before_img = cv2.imread(str(before_path))
         if before_img is not None:
-            rec.update(before_after_metrics(before_img, small))
+            rec.update(before_after_metrics(before_img, small, rec))
     return rec
 
 
@@ -1245,17 +1326,29 @@ def run_live_checks(
         if no_before
         else f"{len(accepted)} accepted pages all carry pre-curl rasters",
     )
+    # Flattening trades residual pixel bow for lower full-line deviation/tilt, so
+    # independently require improvement in pixel bow OR all-line deviation from
+    # horizontal (and no worse-column warning below).
     worse = [
-        (r["page_no"], r.get("before_curl"), r.get("curl"))
+        (
+            r["page_no"],
+            r.get("before_curl"),
+            r.get("curl"),
+            r.get("before_dev_mean_deg"),
+            r.get("dev_mean_deg"),
+            r.get("dewarp_dev_delta_mean_deg"),
+        )
         for r in accepted
-        if "before_curl" in r and r["curl"] > r["before_curl"] * 1.05 + 0.05
+        if "before_curl" in r
+        and r["curl"] > r["before_curl"] * 1.05 + 0.05
+        and r.get("dewarp_dev_delta_mean_deg", 0.0) > 0.0
     ]
     add(
         "dewarp_accepted_reduces_curl",
         not worse,
-        f"independent re-measure did not confirm improvement: {worse[:10]}"
+        f"independent re-measure did not confirm improvement in pixel bow or all-line deviation (page, before/after curl, before/after dev, dev delta): {worse[:10]}"
         if worse
-        else "independent curl re-measurement improved on every accepted page",
+        else "independent re-measurement improved pixel bow or all-line horizontal deviation on every accepted page",
         severity="warn",
     )
 
@@ -1302,6 +1395,52 @@ def run_live_checks(
         f"{len(smart_tilt)} smart-dewarped pages end with more baseline tilt than before (curvature straightened; multi-column trade-off; page, before_p90, after_p90, delta): {smart_tilt[:8]}"
         if smart_tilt
         else "smart-dewarped pages do not end with materially more baseline tilt than before",
+        severity="warn",
+    )
+    # Multi-column blind-spot checks: all-line deviation and worst-column
+    # deviation/tilt, using inclusive baselines rather than only long lines.
+    dev_worse = [
+        (
+            r["page_no"],
+            r.get("before_dev_mean_deg"),
+            r.get("dev_mean_deg"),
+            r.get("dewarp_dev_delta_mean_deg"),
+        )
+        for r in accepted
+        if r.get("dewarp_dev_delta_mean_deg", 0.0) > 0.02
+    ]
+    dev_worse.sort(key=lambda item: -float(item[3] or 0.0))
+    add(
+        "dewarp_accepted_reduces_line_deviation",
+        not dev_worse,
+        f"{len(dev_worse)} accepted pages have worse all-line deviation from horizontal (page, before_mean_deg, after_mean_deg, delta): {dev_worse[:10]}"
+        if dev_worse
+        else "all accepted pages reduce all-line deviation from horizontal",
+        severity="warn",
+    )
+    column_worse = [
+        (
+            r["page_no"],
+            r.get("before_worst_col_dev_p90_deg"),
+            r.get("worst_col_dev_p90_deg"),
+            r.get("dewarp_worst_col_dev_delta_deg"),
+            r.get("before_worst_col_tilt_p90_deg"),
+            r.get("worst_col_tilt_p90_deg"),
+            r.get("dewarp_worst_col_tilt_delta_deg"),
+        )
+        for r in accepted
+        if not r.get("neural")
+        and (
+            r.get("dewarp_worst_col_dev_delta_deg", 0.0) > 0.15
+            or r.get("dewarp_worst_col_tilt_delta_deg", 0.0) > 0.35
+        )
+    ]
+    add(
+        "smart_dewarp_columns_not_worse",
+        not column_worse,
+        f"{len(column_worse)} smart-dewarped pages worsen their worst column (page, b_dev90, a_dev90, d_dev, b_tilt90, a_tilt90, d_tilt): {column_worse[:10]}"
+        if column_worse
+        else "every smart-dewarped page keeps all detected columns at or below pre-warp worst-column deviation/tilt",
         severity="warn",
     )
     big_shift = [
@@ -1508,6 +1647,19 @@ def aggregate(page_list: list[dict], photo_rows: list[dict]) -> dict:
         "text_lines",
         "skew_med_deg",
         "skew_max_deg",
+        "dev_mean_deg",
+        "dev_p90_deg",
+        "worst_col_dev_p90_deg",
+        "worst_col_tilt_p90_deg",
+        "worst_col_abs_med_deg",
+        "text_columns",
+        "before_dev_mean_deg",
+        "before_worst_col_dev_p90_deg",
+        "dewarp_dev_delta_mean_deg",
+        "dewarp_dev_delta_p90_deg",
+        "dewarp_worst_col_dev_delta_deg",
+        "dewarp_worst_col_tilt_delta_deg",
+        "dewarp_dev_reduction_pct",
         "lap_var",
         "sharp_ratio",
         "inset_left_pct",

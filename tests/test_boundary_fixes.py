@@ -30,6 +30,17 @@ def _wood_scene(h: int = 800, w: int = 1200) -> np.ndarray:
     return scene
 
 
+def _mat_scene(mat: tuple[int, int, int], h: int = 800, w: int = 1200) -> np.ndarray:
+    rng = np.random.default_rng(17)
+    bg = np.array(mat, np.float32)
+    scene = np.clip(bg[None, None, :] + rng.integers(-3, 4, (h, w, 3)), 0, 255).astype(
+        np.uint8
+    )
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    light = 1.0 - 0.06 * ((xx / w - 0.5) ** 2 + (yy / h - 0.5) ** 2) * 4.0
+    return np.clip(scene.astype(np.float32) * light[..., None], 0, 255).astype(np.uint8)
+
+
 class BoundaryFixTests(unittest.TestCase):
     def test_spiral_note_block_edge_does_not_capture_middle_spine(self):
         scene = _wood_scene()
@@ -164,6 +175,174 @@ class BoundaryFixTests(unittest.TestCase):
                 self.assertLess(abs(float(right.quad[2, 1]) - y1), tol)
                 left_image = pb.warp_boundary_image(scene, left, None)
                 self.assertGreater(_count_color(left_image, dark, tol=45), 5000)
+
+    def test_neutral_and_light_mats_keep_dark_full_bleed_edges_and_sidebars(self):
+        # Without a chromatic desk model, neutral gray/light/dark mats fall
+        # back to bright-paper segmentation. Deep dark page content (full-bleed
+        # photos, dark sidebars or fully dark spreads) is distinguished from
+        # cast shadow by sustained depth, sharpness and staying within the page
+        # extents, so the full page box is retained instead of cropping at an
+        # inner bright band or including the mat.
+        h, w = 800, 1200
+        x0, y0, x1, y1 = 50, 45, 1150, 755
+        spine = 600
+        dark = (62, 60, 58)
+        for label, mat, kind in (
+            ("gray mat banded dark photo", (128, 128, 128), "banded"),
+            ("dark gray mat banded dark photo", (90, 90, 90), "banded"),
+            ("light gray mat banded dark photo", (190, 190, 190), "banded"),
+            ("gray mat dark sidebars", (128, 128, 128), "sidebar"),
+            ("light gray mat coloured dark bottom", (190, 190, 190), "colored"),
+            ("dark gray mat fully dark spread", (90, 90, 90), "full"),
+        ):
+            with self.subTest(case=label):
+                scene = _mat_scene(mat, h, w)
+                if kind == "full":
+                    cv2.rectangle(scene, (x0, y0), (x1, y1), dark, -1)
+                    cv2.rectangle(
+                        scene,
+                        (x0 + 40, y0 + 60),
+                        (spine - 50, y0 + 320),
+                        (90, 80, 70),
+                        -1,
+                    )
+                    cv2.rectangle(
+                        scene,
+                        (spine + 40, y0 + 250),
+                        (x1 - 40, y1 - 60),
+                        (48, 46, 46),
+                        -1,
+                    )
+                    cv2.line(
+                        scene, (spine, y0 + 4), (spine, y1 - 4), (120, 120, 120), 3
+                    )
+                else:
+                    cv2.rectangle(scene, (x0, y0), (x1, y1), PAPER, -1)
+                    if kind == "banded":
+                        cv2.rectangle(scene, (x0, 420), (spine, y1), dark, -1)
+                        cv2.rectangle(scene, (spine, 520), (x1, y1), dark, -1)
+                        cv2.rectangle(
+                            scene,
+                            (x0 + 20, 350),
+                            (spine - 40, 420),
+                            (190, 175, 150),
+                            -1,
+                        )
+                        cv2.rectangle(
+                            scene,
+                            (spine + 30, 300),
+                            (x1 - 30, 520),
+                            (190, 175, 150),
+                            -1,
+                        )
+                    elif kind == "sidebar":
+                        cv2.rectangle(scene, (x0, y0), (x0 + 130, y1), dark, -1)
+                        cv2.rectangle(scene, (x1 - 130, y0), (x1, y1), dark, -1)
+                        for row in range(8):
+                            line_y = 220 + row * 55
+                            cv2.line(
+                                scene,
+                                (x0 + 180, line_y),
+                                (spine - 40, line_y),
+                                (70, 70, 75),
+                                3,
+                            )
+                            cv2.line(
+                                scene,
+                                (spine + 40, line_y),
+                                (x1 - 180, line_y),
+                                (70, 70, 75),
+                                3,
+                            )
+                    else:  # colored dark bottom
+                        cv2.rectangle(scene, (x0, 420), (spine, y1), (72, 46, 34), -1)
+                        cv2.rectangle(scene, (spine, 520), (x1, y1), (72, 46, 34), -1)
+                        cv2.rectangle(
+                            scene,
+                            (x0 + 20, 350),
+                            (spine - 40, 420),
+                            (190, 175, 150),
+                            -1,
+                        )
+                        cv2.rectangle(
+                            scene,
+                            (spine + 30, 300),
+                            (x1 - 30, 520),
+                            (190, 175, 150),
+                            -1,
+                        )
+                    cv2.line(scene, (spine, y0 + 4), (spine, y1 - 4), (78, 78, 78), 3)
+
+                boundaries = pb.detect_spread_boundaries(scene)
+                self.assertIsNotNone(boundaries, label)
+                left, right = boundaries
+                lq, rq = np.asarray(left.quad), np.asarray(right.quad)
+                tol = 12.0
+                self.assertLess(abs(float(0.5 * (lq[0, 0] + lq[3, 0])) - x0), tol)
+                self.assertLess(abs(float(0.5 * (rq[1, 0] + rq[2, 0])) - x1), tol)
+                self.assertLess(abs(float(0.5 * (lq[0, 1] + lq[1, 1])) - y0), tol)
+                self.assertLess(abs(float(0.5 * (lq[2, 1] + lq[3, 1])) - y1), tol)
+                self.assertLess(abs(float(0.5 * (rq[2, 1] + rq[3, 1])) - y1), tol)
+                if kind in ("banded", "sidebar", "colored"):
+                    color = (72, 46, 34) if kind == "colored" else dark
+                    warped = pb.warp_boundary_image(scene, left, None)
+                    self.assertGreater(_count_color(warped, color, tol=45), 5000)
+
+    def test_wide_cast_shadows_on_neutral_mats_are_not_included(self):
+        # A wide, soft or spilling cast shadow behind the book must not be
+        # mistaken for dark page content: the page edge stays at the true
+        # page boundary even when the shadow band is far deeper than 8% of the
+        # frame and extends beyond the page sides.
+        h, w = 800, 1200
+        x0, y0, x1, y1 = 160, 90, 1040, 610
+        spine = 600
+        for label, mat, band, sigma, spill in (
+            ("spilled hard shadow", (128, 128, 128), 110, 2.0, True),
+            ("spilled soft shadow", (128, 128, 128), 130, 12.0, True),
+            ("aligned soft shadow on light mat", (190, 190, 190), 120, 14.0, False),
+            ("spilled very soft shadow on dark mat", (90, 90, 90), 160, 20.0, True),
+        ):
+            with self.subTest(case=label):
+                scene = _mat_scene(mat, h, w)
+                cv2.rectangle(scene, (x0, y0), (x1, y1), PAPER, -1)
+                cv2.rectangle(
+                    scene,
+                    (x0 + 25, y0 + 30),
+                    (spine - 30, y0 + 130),
+                    (150, 170, 190),
+                    -1,
+                )
+                for row in range(8):
+                    line_y = 220 + row * 55
+                    cv2.line(
+                        scene, (x0 + 35, line_y), (spine - 40, line_y), (70, 70, 75), 3
+                    )
+                    cv2.line(
+                        scene, (spine + 40, line_y), (x1 - 35, line_y), (70, 70, 75), 3
+                    )
+                cv2.line(scene, (spine, y0 + 4), (spine, y1 - 4), (78, 78, 78), 3)
+                sx0 = x0 - 15 if spill else x0 + 10
+                sx1 = x1 + 20 if spill else x1 - 10
+                mask = np.zeros((h, w), np.float32)
+                mask[y1 + 1 : y1 + band + 1, sx0 : sx1 + 1] = 1.0
+                mask = cv2.GaussianBlur(mask, (0, 0), sigma)
+                inside = np.zeros((h, w), np.float32)
+                inside[y0 + 2 : y1 - 1, x0 + 2 : x1 - 1] = 1.0
+                mask = np.clip(mask, 0.0, 1.0) * (1.0 - inside)
+                factor = 1.0 - 0.38 * mask
+                scene = np.clip(
+                    scene.astype(np.float32) * factor[..., None], 0, 255
+                ).astype(np.uint8)
+
+                boundaries = pb.detect_spread_boundaries(scene)
+                self.assertIsNotNone(boundaries, label)
+                left, right = boundaries
+                lq, rq = np.asarray(left.quad), np.asarray(right.quad)
+                self.assertLess(abs(float(0.5 * (lq[0, 0] + lq[3, 0])) - x0), 12.0)
+                self.assertLess(abs(float(0.5 * (rq[1, 0] + rq[2, 0])) - x1), 12.0)
+                self.assertLess(abs(float(0.5 * (lq[0, 1] + lq[1, 1])) - y0), 12.0)
+                self.assertLess(abs(float(0.5 * (lq[2, 1] + lq[3, 1])) - y1), 15.0)
+                self.assertLess(abs(float(0.5 * (rq[2, 1] + rq[3, 1])) - y1), 15.0)
 
     def test_spread_detection_across_aspect_ratios_and_backgrounds(self):
         for pw, ph in ((170, 240), (210, 210), (250, 180), (135, 250)):
