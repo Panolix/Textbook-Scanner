@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -972,9 +973,17 @@ class ImprovementTests(unittest.TestCase):
                     progress=lambda *_: None,
                     check_cancelled=lambda: None,
                 )
-                with patch(
-                    "textbook_scanner.pipeline.import_images.detect_rotation",
-                    side_effect=mock_orient,
+                with (
+                    patch(
+                        "textbook_scanner.pipeline.import_images._orientation_executor",
+                        side_effect=lambda max_workers: ThreadPoolExecutor(
+                            max_workers=max_workers
+                        ),
+                    ),
+                    patch(
+                        "textbook_scanner.pipeline.import_images.detect_rotation",
+                        side_effect=mock_orient,
+                    ),
                 ):
                     import_images(pid, ctx)
 
@@ -1115,6 +1124,12 @@ class ImprovementTests(unittest.TestCase):
                     check_cancelled=lambda: None,
                 )
                 with (
+                    patch(
+                        "textbook_scanner.pipeline.import_images._orientation_executor",
+                        side_effect=lambda max_workers: ThreadPoolExecutor(
+                            max_workers=max_workers
+                        ),
+                    ),
                     patch(
                         "textbook_scanner.pipeline.import_images.detect_rotation",
                         side_effect=fake_full,

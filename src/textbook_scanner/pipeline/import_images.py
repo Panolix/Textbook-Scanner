@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import re
 import shutil
+import sys
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import cv2
@@ -50,6 +52,35 @@ def natural_key(path: Path) -> list[object]:
         int(part) if part.isdigit() else part.lower()
         for part in re.split(r"(\d+)", path.name)
     ]
+
+
+# Orientation verification OCR is serialized behind one shared CoreML engine
+# lock when run in threads. On macOS each worker process owns its engine and
+# verifies photos concurrently (measured 1.73x on 12 real photos, 2.87 s/photo
+# vs 4.98 s/photo, with identical results). Three workers is the safe default
+# for 16 GB Apple Silicon; other platforms keep the threaded pool.
+ORIENTATION_PROCESS_WORKERS = 3
+
+
+def _orientation_executor(max_workers: int):
+    """Separate CoreML engine per process on macOS; threads elsewhere."""
+    if sys.platform == "darwin" and max_workers > 1:
+        context = multiprocessing.get_context("spawn")
+        return ProcessPoolExecutor(max_workers=max_workers, mp_context=context)
+    return ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="orient")
+
+
+def _probe_orientation(task: tuple[int, str, int | None, str]) -> tuple[int, dict]:
+    """Load one preview and verify/detect its orientation (picklable for spawn)."""
+    idx, img_path, expected_angle, language = task
+    frame_bgr = load_preview_bgr(Path(img_path), max_side=1800)
+    if expected_angle is not None:
+        res = quick_verify_rotation(frame_bgr, expected_angle, language=language)
+    else:
+        res = detect_rotation(frame_bgr, detailed=True, language=language)
+    if not isinstance(res, dict):
+        res = {"angle": int(res), "status": "checked"}
+    return idx, res
 
 
 def _jpeg_has_non_upright_exif(path: Path) -> bool:
@@ -690,35 +721,24 @@ def _generate_images(
         ctx.log(f"Checking orientation across {total} photo(s)...")
         ctx.progress(15, f"Checking orientation (0/{total})")
 
-        def _probe_orientation(
-            idx: int, img_path: Path, expected_angle: int | None = None
-        ) -> tuple[int, dict]:
-            checkpoint(ctx)
-            frame_bgr = load_preview_bgr(img_path, max_side=1800)
-            if expected_angle is not None:
-                res = quick_verify_rotation(
-                    frame_bgr, expected_angle, language=project["ocr_language"]
-                )
-            else:
-                res = detect_rotation(
-                    frame_bgr, detailed=True, language=project["ocr_language"]
-                )
-            if not isinstance(res, dict):
-                res = {"angle": int(res), "status": "checked"}
-            return idx, res
+        orient_workers = (
+            min(ORIENTATION_PROCESS_WORKERS, os.cpu_count() or 1, total)
+            if sys.platform == "darwin"
+            else min(workers, total)
+        )
+        orient_language = project["ocr_language"]
+        with _orientation_executor(max(1, orient_workers)) as pool:
 
-        def _run_orient_batch(
-            indices: list[int], expected_angle: int | None, done_offset: int
-        ) -> int:
-            if not indices:
-                return done_offset
-            done_count = done_offset
-            with ThreadPoolExecutor(
-                max_workers=min(workers, len(indices)), thread_name_prefix="orient"
-            ) as pool:
+            def _run_orient_batch(
+                indices: list[int], expected_angle: int | None, done_offset: int
+            ) -> int:
+                if not indices:
+                    return done_offset
+                done_count = done_offset
                 orient_futures = {
                     pool.submit(
-                        _probe_orientation, idx, images[idx], expected_angle
+                        _probe_orientation,
+                        (idx, str(images[idx]), expected_angle, orient_language),
                     ): idx
                     for idx in indices
                 }
@@ -741,29 +761,29 @@ def _generate_images(
                     for future in orient_futures:
                         future.cancel()
                     raise
-            return done_count
+                return done_count
 
-        if total > 12:
-            sample_indices = sorted({round(i * (total - 1) / 9) for i in range(10)})
-            done_orient = _run_orient_batch(sample_indices, None, 0)
-            sample_checked = [
-                int(pre_decisions[idx]["angle"])
-                for idx in sample_indices
-                if pre_decisions[idx] is not None
-                and pre_decisions[idx].get("status") == "checked"
-            ]
-            fast_angle: int | None = None
-            if len(sample_checked) >= 6:
-                top_s_angle, top_s_count = Counter(sample_checked).most_common(1)[0]
-                if top_s_count >= max(6, len(sample_checked) * 0.80):
-                    fast_angle = top_s_angle
-                    ctx.log(
-                        f"Strong book orientation consensus ({fast_angle}°) on {top_s_count}/{len(sample_checked)} sampled spreads; using fast single-pass verification"
-                    )
-            remaining = [idx for idx in range(total) if pre_decisions[idx] is None]
-            _run_orient_batch(remaining, fast_angle, done_orient)
-        else:
-            _run_orient_batch(list(range(total)), None, 0)
+            if total > 12:
+                sample_indices = sorted({round(i * (total - 1) / 9) for i in range(10)})
+                done_orient = _run_orient_batch(sample_indices, None, 0)
+                sample_checked = [
+                    int(pre_decisions[idx]["angle"])
+                    for idx in sample_indices
+                    if pre_decisions[idx] is not None
+                    and pre_decisions[idx].get("status") == "checked"
+                ]
+                fast_angle: int | None = None
+                if len(sample_checked) >= 6:
+                    top_s_angle, top_s_count = Counter(sample_checked).most_common(1)[0]
+                    if top_s_count >= max(6, len(sample_checked) * 0.80):
+                        fast_angle = top_s_angle
+                        ctx.log(
+                            f"Strong book orientation consensus ({fast_angle}°) on {top_s_count}/{len(sample_checked)} sampled spreads; using fast single-pass verification"
+                        )
+                remaining = [idx for idx in range(total) if pre_decisions[idx] is None]
+                _run_orient_batch(remaining, fast_angle, done_orient)
+            else:
+                _run_orient_batch(list(range(total)), None, 0)
 
         ctx.log(f"Orientation check completed for {total} photo(s)")
 

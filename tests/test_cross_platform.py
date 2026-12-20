@@ -86,13 +86,20 @@ class CoreMLProviderTests(unittest.TestCase):
 
     def test_coreml_compute_units_override_is_validated(self):
         with patch.dict(
+            os.environ, {"TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS": "all"}
+        ):
+            self.assertEqual(gpu.coreml_compute_units(), "ALL")
+        with patch.dict(
             os.environ, {"TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS": "cpuandgpu"}
         ):
             self.assertEqual(gpu.coreml_compute_units(), "CPUAndGPU")
         with patch.dict(
             os.environ, {"TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS": "nonsense"}
         ):
-            self.assertEqual(gpu.coreml_compute_units(), "ALL")
+            self.assertEqual(gpu.coreml_compute_units(), "CPUAndGPU")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS", None)
+            self.assertEqual(gpu.coreml_compute_units(), "CPUAndGPU")
 
     def test_coreml_session_init_failure_falls_back_to_cpu(self):
         calls = []
@@ -175,6 +182,33 @@ class CoreMLProviderTests(unittest.TestCase):
         gpu.apple_gpu_name.cache_clear()
         with patch.object(gpu.sys, "platform", "win32"):
             self.assertIsNone(gpu.apple_gpu_name())
+
+
+class OrientationExecutorTests(unittest.TestCase):
+    def test_orientation_executor_uses_processes_only_on_macos(self):
+        from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+        from types import SimpleNamespace
+
+        from textbook_scanner.pipeline import import_images as import_mod
+
+        with patch.object(import_mod, "sys", SimpleNamespace(platform="darwin")):
+            pool = import_mod._orientation_executor(3)
+            try:
+                self.assertIsInstance(pool, ProcessPoolExecutor)
+            finally:
+                pool.shutdown(wait=True)
+            single = import_mod._orientation_executor(1)
+            try:
+                self.assertIsInstance(single, ThreadPoolExecutor)
+            finally:
+                single.shutdown(wait=True)
+        for platform in ("win32", "linux"):
+            with patch.object(import_mod, "sys", SimpleNamespace(platform=platform)):
+                pool = import_mod._orientation_executor(3)
+                try:
+                    self.assertIsInstance(pool, ThreadPoolExecutor)
+                finally:
+                    pool.shutdown(wait=True)
 
 
 class PlatformSettingsTests(unittest.TestCase):

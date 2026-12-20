@@ -100,10 +100,21 @@ def _coreml_available() -> bool:
     )
 
 
+DEFAULT_COREML_COMPUTE_UNITS = "CPUAndGPU"
+
+
 def coreml_compute_units() -> str:
-    """Validated MLComputeUnits setting for CoreML (default ALL = CPU + GPU + ANE)."""
+    """Validated MLComputeUnits setting for CoreML (default CPUAndGPU).
+
+    On Apple Silicon (measured on an M1 Pro, macOS 27, ONNX Runtime 1.32)
+    CPUAndGPU matches ALL for SyntheticDoc (0.143 s vs 0.143 s warm, identical
+    grid) and is faster for the RapidOCR PP-OCRv6 models used by OCR and
+    orientation verification (no Neural Engine dispatch overhead there).
+    Override with TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS=ALL|CPUAndGPU|
+    CPUAndNeuralEngine|CPUOnly.
+    """
     raw = os.environ.get("TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS", "").strip().upper()
-    return _COREML_COMPUTE_UNITS.get(raw, "ALL")
+    return _COREML_COMPUTE_UNITS.get(raw, DEFAULT_COREML_COMPUTE_UNITS)
 
 
 def coreml_cache_dir() -> Path:

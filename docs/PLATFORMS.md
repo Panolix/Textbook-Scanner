@@ -114,7 +114,7 @@ Provider options (`gpu.coreml_provider_options()`):
 | Option | Value | Why |
 | --- | --- | --- |
 | `ModelFormat` | `MLProgram` | Supported by CoreML 5+/macOS 12+; enables GPU/ANE execution and modern ops (e.g. `GridSample`, `LayerNormalization`) |
-| `MLComputeUnits` | `ALL` (default) | Lets CoreML schedule across CPU, GPU and Neural Engine on Apple Silicon |
+| `MLComputeUnits` | `CPUAndGPU` (default) | Apple Silicon benchmark default (M1 Pro, ONNX Runtime 1.32): GPU-backed CoreML matches `ALL` for SyntheticDoc (0.143 s warm, identical grid) and is faster for RapidOCR PP-OCRv6 OCR and orientation verification without Neural Engine dispatch overhead. Override with the env switch below. |
 | `RequireStaticInputShapes` | `0` | Allows the models' dynamic shapes; ONNX Runtime partitions unsupported nodes/subgraphs to the CPU EP |
 | `EnableOnSubgraphs` | `0` | Conservative partitioning of control-flow subgraphs |
 | `SpecializationStrategy` | `FastPrediction` | Lower prediction latency after first compile |
@@ -124,9 +124,26 @@ Provider options (`gpu.coreml_provider_options()`):
 Environment switches:
 
 - `TEXTBOOK_SCANNER_COREML_COMPUTE_UNITS=ALL|CPUAndGPU|CPUAndNeuralEngine|CPUOnly`
-  (invalid values fall back to `ALL`).
+  (unset or invalid values use `CPUAndGPU`).
 - `TEXTBOOK_SCANNER_COREML_CACHE_DIR=/path` to relocate the CoreML model cache.
 - `TEXTBOOK_SCANNER_FORCE_CPU=1` to disable acceleration completely.
+
+### macOS OCR parallelism
+
+- RapidOCR OCR uses OCRmyPDF worker processes on macOS (`use_threads=False`,
+  3 workers) because threaded OCRmyPDF workers share one CoreML RapidOCR engine
+  behind the shared execution lock and their OCR calls run serially. Each
+  worker process owns its engine and runs concurrently. Real 8-page benchmark on
+  an M1 Pro (16 GB): 10.16 s/page threaded (2 jobs) vs 6.98 s/page with 2
+  processes, 6.09 s/page with 4 processes and 5.53 s/page with 4 processes +
+  `CPUAndGPU`; OCR sidecar text and structured page JSON were byte-identical in
+  every configuration. Each RapidOCR worker uses ~2.5-3 GB, so 16 GB Macs
+  default to 3 workers (2-4 was measured; 4 can push macOS into swap when other
+  apps are open). Windows/Linux keep threaded workers.
+- Import orientation verification uses 3 worker processes on macOS for the same
+  reason (each owns its CoreML RapidOCR engine). On 12 real photos the old
+  threaded path took 4.98 s/photo vs 2.87 s/photo with 3 processes (1.73x),
+  with identical orientation decisions for every photo.
 
 Safety behavior:
 
@@ -143,11 +160,14 @@ Safety behavior:
   parameters, compute-unit validation, session fallback and summary text with
   mocks. CI runs a real provider-registration assertion on `macos-15`.
 
-**Not yet verified on physical Apple Silicon in this repository's Windows dev
-session:** the code paths are unit-tested and the provider is checked on the
-macOS CI runner, but real CoreML performance/accuracy on UVDoc, PP-DocLayoutV4
-and RapidOCR should be benchmarked on the target Mac before relying on speed
-claims. Use `TEXTBOOK_SCANNER_FORCE_CPU=1` for an A/B reference run.
+**Apple Silicon CoreML measurements (M1 Pro, 16 GB, macOS 27.3, ONNX Runtime
+1.32):** SyntheticDoc unwarp warm grid inference 0.143 s on CoreML (`ALL` and
+`CPUAndGPU`, identical grid) vs 0.539 s on the CPU EP; CoreML matched the CPU
+grid within 8.3e-7 and remapped pixels within 1/255. RapidOCR PP-OCRv6 full-page
+OCR and orientation verification were faster on CoreML than the single-thread
+CPU EP (orientation verification ~6-7 s/photo vs 40-52 s/photo). PP-DocLayoutV4
+falls back to CPU at init (~0.55 s warm/page, identical blocks). Use
+`TEXTBOOK_SCANNER_FORCE_CPU=1` for an A/B reference run.
 
 ## Linux
 

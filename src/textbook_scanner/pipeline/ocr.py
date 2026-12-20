@@ -79,11 +79,27 @@ def choose_engine(project, pages) -> str:
 # workers on a local book. Parallel page OCR was verified to produce identical
 # text and page images; threads avoid reloading RapidOCR models per process.
 OCR_WORKER_CAPS = {"tesseract": 4, "rapidocr": 2}
+# macOS RapidOCR runs on CoreML. Threaded OCRmyPDF workers share one engine
+# behind the process-wide GPU execution lock, so their OCR calls are serialized
+# (measured 10.2 s/page for 2 threads on an M1 Pro, 16 GB). Worker processes
+# each own a CoreML engine and run concurrently: 6.98 s/page with 2 processes,
+# 5.53 s/page with 4 + CPUAndGPU, with byte-identical OCR text/structured
+# output and ~2.5-3 GB RAM per worker. Three workers is the safe default for
+# 16 GB Apple Silicon.
+MACOS_RAPIDOCR_WORKERS = 3
 
 
-def ocr_worker_count(engine: str, cpu_count: int | None = None) -> int:
+def ocr_worker_count(
+    engine: str, cpu_count: int | None = None, *, platform: str | None = None
+) -> int:
     cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
-    return max(1, min(OCR_WORKER_CAPS.get(engine, 1), cpus))
+    platform = platform or sys.platform
+    cap = (
+        MACOS_RAPIDOCR_WORKERS
+        if platform == "darwin" and engine == "rapidocr"
+        else OCR_WORKER_CAPS.get(engine, 1)
+    )
+    return max(1, min(cap, cpus))
 
 
 def ocr_options(
@@ -91,19 +107,27 @@ def ocr_options(
     languages: list[str],
     sidecar: Path,
     cpu_count: int | None = None,
+    *,
+    platform: str | None = None,
 ) -> dict:
     """Options verified to leave the OCR text and visible page images unchanged.
 
     `optimize=1` is OCRmyPDF's safe, lossless optimization. The phone-page A/B
     produced identical extracted text and zero rendered-pixel differences with
     `jobs=4`/`jobs=2` and `optimize=1` compared with the serial lossless path.
+    On macOS RapidOCR uses OCRmyPDF worker processes instead of threads: the
+    threaded path serializes every RapidOCR call behind the shared CoreML/GPU
+    execution lock, while separate processes each own an engine and run in
+    parallel (measured ~1.5-1.8x faster with byte-identical OCR output).
     """
+    platform = platform or sys.platform
+    use_processes = platform == "darwin" and engine == "rapidocr"
     options: dict = {
         "language": languages,
         "output_type": "pdf",
         "optimize": 1,
-        "jobs": ocr_worker_count(engine, cpu_count),
-        "use_threads": True,
+        "jobs": ocr_worker_count(engine, cpu_count, platform=platform),
+        "use_threads": not use_processes,
         "sidecar": str(sidecar),
         "progress_bar": False,
     }
