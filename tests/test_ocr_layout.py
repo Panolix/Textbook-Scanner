@@ -152,6 +152,43 @@ class LayoutSegmentationTests(unittest.TestCase):
         self.assertEqual(type(rapid).__name__, "LayoutRapidOcrEngine")
         self.assertTrue(rapid.supports_generate_ocr())
 
+    def test_region_and_single_rapidocr_paths_share_locked_engine(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+
+        from ocrmypdf.builtin_plugins import rapidocr_ocr
+        from ocrmypdf.rapidocr import engine as rapid_engine
+
+        # Ensure the plugin's RapidOCR patches are installed in this process.
+        ocr_layout.get_ocr_engine(SimpleNamespace(ocr_engine="rapidocr"))
+        self.assertIs(rapid_engine._get_engine, rapidocr_ocr._get_engine)
+        created: list[object] = []
+        locks = 0
+
+        def fake_lock():
+            nonlocal locks
+            locks += 1
+            return nullcontext()
+
+        def fake_create(config):
+            created.append(config)
+            return SimpleNamespace(config=config)
+
+        config = ("region-shared-engine-test", "unique")
+        try:
+            with (
+                patch.object(ocr_layout.gpu, "is_gpu_onnx_active", return_value=True),
+                patch.object(ocr_layout.gpu, "coreml_compile_lock", side_effect=fake_lock),
+                patch.object(rapidocr_ocr, "_create_engine", side_effect=fake_create),
+            ):
+                single = rapidocr_ocr._get_engine(config)
+                region = rapid_engine._get_engine(config)
+            self.assertIs(single, region)
+            self.assertEqual(created, [config])
+            self.assertEqual(locks, 1)
+        finally:
+            ocr_layout._GPU_RAPID_ENGINES.pop(config, None)
+
     def test_png_metadata_dpi_matches_png_roundtrip(self):
         import io
 

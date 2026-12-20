@@ -1201,6 +1201,10 @@ def _configure_rapidocr_gpu() -> None:
 
     config_cls.rapidocr_params = patched_rapidocr_params
     rapidocr_ocr._get_engine = shared_gpu_engine
+    # ocrmypdf.rapidocr.engine.read_page() (used by the in-memory region path)
+    # calls its own module-level _get_engine, so patch that alias too; otherwise
+    # it bypasses the shared engine and the cross-process CoreML compile lock.
+    rapidocr_engine._get_engine = shared_gpu_engine
     _RAPID_PATCHED = True
 
 
