@@ -152,6 +152,67 @@ class LayoutSegmentationTests(unittest.TestCase):
         self.assertEqual(type(rapid).__name__, "LayoutRapidOcrEngine")
         self.assertTrue(rapid.supports_generate_ocr())
 
+    def test_png_metadata_dpi_matches_png_roundtrip(self):
+        import io
+
+        for dpi in (72.0, 200.0, 300.0, 300.4, 400.5):
+            image = Image.new("RGB", (8, 8), "white")
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG", dpi=(dpi, dpi))
+            buffer.seek(0)
+            with Image.open(buffer) as reopened:
+                expected = reopened.info["dpi"][0]
+            self.assertEqual(ocr_layout._png_metadata_dpi(dpi), expected)
+
+    def test_in_memory_region_ocr_skips_temp_png_roundtrip(self):
+        from unittest.mock import patch
+
+        from ocrmypdf.hocrtransform import BoundingBox, OcrClass, OcrElement
+
+        bgr = np.full((300, 200, 3), 250, np.uint8)
+        blocks = [(10, 10, 90, 100), (100, 20, 180, 120)]
+        seen = []
+
+        def fake_region(pil_image, options, page_number, dpi):
+            seen.append((pil_image.mode, pil_image.size, dpi))
+            tree = OcrElement(
+                ocr_class=OcrClass.PAGE,
+                bbox=BoundingBox(left=0.0, top=0.0, right=100.0, bottom=120.0),
+                dpi=dpi,
+                page_number=page_number,
+                children=[],
+            )
+            return tree, "REGION"
+
+        def forbidden_single(*args, **kwargs):
+            raise AssertionError("run_single must not be called when run_region is set")
+
+        with (
+            patch.object(ocr_layout, "_read_page_image", return_value=(bgr, 300.0)),
+            patch.object(
+                ocr_layout,
+                "_detect_layout_plan",
+                return_value=(None, blocks, [], 12.0),
+            ),
+            patch.object(
+                ocr_layout,
+                "_crop_region_image",
+                return_value=(np.full((120, 100, 3), 250, np.uint8), 5.0, 6.0),
+            ),
+        ):
+            root, text = ocr_layout._generate_layout_ocr(
+                Path("unused.png"),
+                SimpleNamespace(languages=["deu"]),
+                0,
+                forbidden_single,
+                run_region=fake_region,
+            )
+        self.assertEqual(text, "REGION\n\nREGION")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], ("RGB", (100, 120), 300.0))
+        self.assertEqual(root.bbox.right, 200.0)
+        self.assertEqual(root.bbox.bottom, 300.0)
+
     @unittest.skipUnless(
         settings.find_tesseract() is not None, "Tesseract not installed"
     )

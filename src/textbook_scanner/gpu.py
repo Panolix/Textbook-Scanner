@@ -264,6 +264,96 @@ def apple_gpu_name() -> str | None:
     return None
 
 
+def configure_rapidocr_directml() -> None:
+    """Tune RapidOCR's ONNX Runtime sessions for DirectML on Windows.
+
+    RapidOCR builds its own SessionOptions, and ONNX Runtime's default memory
+    pattern planner re-plans allocations for every new input shape. Layout OCR
+    feeds many differently sized region crops to the same engine, so disabling
+    the memory pattern avoids that per-shape planning overhead (measured faster
+    engine init and inference on DirectML with identical OCR output). Numerical
+    results are unchanged.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        if onnx_providers()[0] != "DmlExecutionProvider":
+            return
+        from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+
+        if getattr(OrtInferSession, "_textbook_scanner_dml_tuned", False):
+            return
+        original_init_opts = OrtInferSession._init_sess_opts
+
+        def tuned_init_sess_opts(cfg):
+            sess_opt = original_init_opts(cfg)
+            sess_opt.enable_mem_pattern = False
+            return sess_opt
+
+        OrtInferSession._init_sess_opts = staticmethod(tuned_init_sess_opts)
+        OrtInferSession._textbook_scanner_dml_tuned = True
+    except Exception:
+        # Tuning must never prevent an engine from starting.
+        pass
+
+
+def dedicated_gpu_memory_mb() -> int | None:
+    """Return dedicated video memory (MiB) of the largest Windows GPU, if known.
+
+    Reads ``HardwareInformation.qwMemorySize`` from the display-adapter class
+    registry key. ``Win32_VideoController.AdapterRAM`` is only 32-bit and
+    caps at 4 GiB, so it is not used. Non-Windows platforms return ``None``.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    best = 0
+    try:
+        base = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Class"
+            r"\{4d36e968-e325-11ce-bfc1-08002be10318}",
+        )
+    except OSError:
+        return None
+    try:
+        index = 0
+        while True:
+            try:
+                name = winreg.EnumKey(base, index)
+            except OSError:
+                break
+            index += 1
+            if not name.isdigit():
+                continue
+            try:
+                with winreg.OpenKey(base, name) as key:
+                    value, value_type = winreg.QueryValueEx(
+                        key, "HardwareInformation.qwMemorySize"
+                    )
+            except OSError:
+                continue
+            if isinstance(value, bytes):
+                if len(value) != 8:
+                    continue
+                value = int.from_bytes(value, "little")
+            try:
+                size_bytes = int(value)
+            except (TypeError, ValueError):
+                continue
+            if size_bytes > best:
+                best = size_bytes
+    finally:
+        try:
+            winreg.CloseKey(base)
+        except OSError:
+            pass
+    return best // (1024 * 1024) if best > 0 else None
+
+
 def rapidocr_provider_params() -> dict[str, object]:
     """Return RapidOCR EngineConfig ONNX Runtime parameters for active hardware."""
     providers = onnx_providers()
@@ -276,6 +366,7 @@ def rapidocr_provider_params() -> dict[str, object]:
             "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "HEURISTIC",
         }
     if providers[0] == "DmlExecutionProvider":
+        configure_rapidocr_directml()
         return {"EngineConfig.onnxruntime.use_dml": True}
     if providers[0] == "CoreMLExecutionProvider":
         options = coreml_provider_options()

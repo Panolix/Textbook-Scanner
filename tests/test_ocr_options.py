@@ -55,19 +55,159 @@ class OcrOptionsTests(unittest.TestCase):
         self.assertEqual(options["sidecar"], "book.txt")
         self.assertNotIn("ocr_engine", options)
 
-    def test_rapidocr_options_select_the_bundled_engine(self):
+    def test_windows_cpu_fallback_rapidocr_options_keep_threads(self):
         options = ocr_options(
             "rapidocr",
             ["deu", "eng"],
             Path("book.txt"),
             cpu_count=16,
             platform="win32",
+            gpu_active=False,
         )
         self.assertEqual(options["optimize"], 1)
         self.assertIs(options["use_threads"], True)
         self.assertEqual(options["jobs"], 2)
         self.assertEqual(options["ocr_engine"], "rapidocr")
         self.assertIn("rapidocr_model_dir", options)
+
+    def test_windows_directml_rapidocr_process_cap_scales_with_vram(self):
+        # Peak dedicated VRAM budgets measured on a real 19-page book: 2
+        # processes ~5.7 GB, 3 ~8.5 GB, 4 ~10 GB, 6 ~14 GB.
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=16,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=8192,
+            ),
+            2,
+        )
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=16,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=12288,
+            ),
+            3,
+        )
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=16,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=16384,
+            ),
+            5,
+        )
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=16,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=24564,
+            ),
+            6,
+        )
+        # CPU count caps the pool.
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=3,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=24564,
+            ),
+            3,
+        )
+        # Unknown or low VRAM keeps the conservative threaded default.
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=16,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=None,
+            ),
+            2,
+        )
+        self.assertEqual(
+            ocr_worker_count(
+                "rapidocr",
+                cpu_count=16,
+                platform="win32",
+                gpu_active=True,
+                vram_mb=4096,
+            ),
+            2,
+        )
+
+    def test_windows_directml_rapidocr_options_use_sized_process_pool(self):
+        options = ocr_options(
+            "rapidocr",
+            ["deu"],
+            Path("book.txt"),
+            cpu_count=16,
+            platform="win32",
+            gpu_active=True,
+            vram_mb=24564,
+        )
+        self.assertEqual(options["optimize"], 1)
+        self.assertIs(options["use_threads"], False)
+        self.assertEqual(options["jobs"], 6)
+        self.assertEqual(options["ocr_engine"], "rapidocr")
+
+        medium = ocr_options(
+            "rapidocr",
+            ["deu"],
+            Path("book.txt"),
+            cpu_count=16,
+            platform="win32",
+            gpu_active=True,
+            vram_mb=8192,
+        )
+        self.assertIs(medium["use_threads"], False)
+        self.assertEqual(medium["jobs"], 2)
+
+        low = ocr_options(
+            "rapidocr",
+            ["deu"],
+            Path("book.txt"),
+            cpu_count=16,
+            platform="win32",
+            gpu_active=True,
+            vram_mb=4096,
+        )
+        self.assertIs(low["use_threads"], True)
+        self.assertEqual(low["jobs"], 2)
+
+        unknown = ocr_options(
+            "rapidocr",
+            ["deu"],
+            Path("book.txt"),
+            cpu_count=16,
+            platform="win32",
+            gpu_active=True,
+            vram_mb=None,
+        )
+        self.assertIs(unknown["use_threads"], True)
+        self.assertEqual(unknown["jobs"], 2)
+
+        single_cpu = ocr_options(
+            "rapidocr",
+            ["deu"],
+            Path("book.txt"),
+            cpu_count=1,
+            platform="win32",
+            gpu_active=True,
+            vram_mb=24564,
+        )
+        self.assertIs(single_cpu["use_threads"], True)
+        self.assertEqual(single_cpu["jobs"], 1)
 
     def test_macos_rapidocr_options_use_process_workers(self):
         options = ocr_options(

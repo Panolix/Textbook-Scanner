@@ -139,11 +139,56 @@ Environment switches:
   `CPUAndGPU`; OCR sidecar text and structured page JSON were byte-identical in
   every configuration. Each RapidOCR worker uses ~2.5-3 GB, so 16 GB Macs
   default to 3 workers (2-4 was measured; 4 can push macOS into swap when other
-  apps are open). Windows/Linux keep threaded workers.
+  apps are open). Linux keeps threaded workers; Windows uses the DirectML
+  process pool described below.
 - Import orientation verification uses 3 worker processes on macOS for the same
   reason (each owns its CoreML RapidOCR engine). On 12 real photos the old
   threaded path took 4.98 s/photo vs 2.87 s/photo with 3 processes (1.73x),
   with identical orientation decisions for every photo.
+
+### Windows OCR and import parallelism (DirectML)
+
+- RapidOCR OCR uses OCRmyPDF worker processes on Windows (`use_threads=False`)
+  when DirectML GPU acceleration is active and at least two worker engines fit
+  in detected dedicated GPU memory. Just like CoreML on macOS, threaded workers
+  share one engine behind the process-wide GPU execution lock so their OCR
+  calls serialize. On a real 19-page book (Ryzen 7 7800X3D, 32 GB RAM,
+  RTX 4090 24 GB): 2 threads 45.5 s (2.40 s/page) vs 2 processes 41.6 s, 3
+  processes 34.5 s, 4 processes 28.3 s and 6 processes 24.7 s (1.30 s/page,
+  1.84x). OCR sidecar text, structured page JSON, PDF text and rendered pages
+  were identical in every configuration.
+- Layout-region OCR passes cropped region images to RapidOCR in memory instead
+  of writing and reopening temporary PNG files (the PNG round trip is only
+  kept for Tesseract, which needs a file path). On the same 19-page book the
+  6-process OCR run dropped from 24.7 s to 19.3 s with identical sidecar,
+  structured JSON, PDF text and rendered pixels.
+- Windows worker count scales with dedicated VRAM
+  (`floor((VRAM - 3500 MiB) / 2300 MiB)`, capped at 6 workers and the CPU
+  count): about 2 workers at 8 GB, 3 at 12 GB, 5 at 16 GB and 6 at 24 GB.
+  Measured peak dedicated VRAM above the idle baseline was ~5.7 GB for 2
+  processes, ~8.5 GB for 3, ~10 GB for 4 and ~14 GB for 6. When VRAM cannot be
+  determined, is too small for two workers, or acceleration falls back to CPU,
+  the existing 2-thread shared-engine pool is kept.
+- Import orientation verification uses a spawn pool on Windows for batches of
+  at least 6 photos when at least two engines fit (up to 4 workers, ~1.3 GB
+  peak dedicated VRAM each, scaled from detected VRAM with a 2.5 GB reserve).
+  On 22 real photos 4 threaded workers took 22.7 s vs 12.2 s with 4 processes
+  (1.86x) with identical orientation decisions for every photo; on the
+  10-photo pipeline subset orientation took 14.3 s with threads vs 7.7 s with
+  4 processes. Smaller batches (< 6 photos) keep the threaded pool because the
+  spawn cost outweighs the gain, and low-VRAM/CPU systems also stay threaded.
+- DirectML RapidOCR sessions disable ONNX Runtime memory-pattern planning
+  (`gpu.configure_rapidocr_directml()`, applied through
+  `gpu.rapidocr_provider_params()`): layout OCR feeds many differently sized
+  region crops to the same engine, so skipping per-shape memory planning speeds
+  up engine initialization and inference with identical OCR output.
+- Full 10-photo real-book pipeline (19 pages including one retry page) on the
+  same Windows machine went from 114.0 s to 67.0 s (1.70x): import ~29.8 s ->
+  ~20.0 s and OCR 60.8 s -> 27.5 s (the measured preprocess stage was 22.9 s
+  before and 19.1 s after with no preprocessing algorithm change, reflecting
+  model-load/run-to-run variation). All 19 rectified source images, work images
+  and thumbnails were byte-identical, page flags and `book.txt` were identical,
+  and extracted PDF text and rendered pages were pixel-identical.
 
 Safety behavior:
 

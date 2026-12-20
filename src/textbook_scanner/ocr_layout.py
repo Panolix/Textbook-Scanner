@@ -8,6 +8,7 @@ pages and short-cell tables keep the fast untouched single-pass path.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -947,16 +948,24 @@ def _generate_layout_ocr(
     run_single,
     *,
     skip_image_blocks: bool = False,
+    run_region=None,
 ) -> tuple[OcrElement, str]:
-    """Run OCR using semantic (PP-DocLayoutV4) or geometric region cropping."""
+    """Run OCR using semantic (PP-DocLayoutV4) or geometric region cropping.
+
+    When ``run_region`` is provided (RapidOCR), cropped layout regions are
+    passed directly as in-memory PIL images instead of being written to
+    temporary PNG files and reopened. This avoids PNG encode/decode and disk
+    I/O while producing the same pixels, metadata DPI and OCR output.
+    """
     full_bgr, dpi = _read_page_image(input_file)
     fh, fw = full_bgr.shape[:2]
     dl_blocks, blocks, words_full, med_h_full = _detect_layout_plan(full_bgr)
-    has_columns = (
-        bool(dl_blocks)
-        or any((bx1 - bx0) < fw * 0.90 for (bx0, _, bx1, _) in blocks)
+    has_columns = bool(dl_blocks) or any(
+        (bx1 - bx0) < fw * 0.90 for (bx0, _, bx1, _) in blocks
     )
-    collect_structure = bool(os.environ.get("TEXTBOOK_SCANNER_STRUCTURED_DIR", "").strip())
+    collect_structure = bool(
+        os.environ.get("TEXTBOOK_SCANNER_STRUCTURED_DIR", "").strip()
+    )
 
     if not has_columns or len(blocks) <= 1:
         tree, txt = run_single(input_file, options, page_number, None, dpi)
@@ -976,19 +985,29 @@ def _generate_layout_ocr(
         else None
     )
 
-    with tempfile.TemporaryDirectory() as td:
-        td_path = Path(td)
+    temp_ctx = (
+        tempfile.TemporaryDirectory()
+        if run_region is None
+        else contextlib.nullcontext()
+    )
+    with temp_ctx as td:
+        td_path = Path(td) if td is not None else None
         page_children: list[OcrElement] = []
         text_parts: list[str] = []
         structured_items: list[dict] = []
         for idx, block in enumerate(blocks):
             dl_blk = dl_blocks[idx] if dl_blocks else None
-            if skip_image_blocks and dl_blk and dl_blk.label in {
-                "image",
-                "seal",
-                "header_image",
-                "footer_image",
-            }:
+            if (
+                skip_image_blocks
+                and dl_blk
+                and dl_blk.label
+                in {
+                    "image",
+                    "seal",
+                    "header_image",
+                    "footer_image",
+                }
+            ):
                 continue
             siblings = (
                 [s for j, s in enumerate(all_siblings) if j != idx]
@@ -1005,14 +1024,18 @@ def _generate_layout_ocr(
                 sibling_blocks=siblings,
                 mask_interior=is_art_crop,
             )
-            crop_img = td_path / f"blk_{idx}.png"
-            Image.fromarray(cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)).save(
-                crop_img, dpi=(dpi, dpi)
-            )
-            psm = _psm_for_block(
-                dl_blk.label if dl_blk else None, block, fw, words_full, med_h_full
-            )
-            region_tree, blk_txt = run_single(crop_img, options, page_number, psm, dpi)
+            crop_pil = Image.fromarray(cv2.cvtColor(padded, cv2.COLOR_BGR2RGB))
+            if run_region is not None:
+                region_tree, blk_txt = run_region(crop_pil, options, page_number, dpi)
+            else:
+                crop_img = td_path / f"blk_{idx}.png"
+                crop_pil.save(crop_img, dpi=(dpi, dpi))
+                psm = _psm_for_block(
+                    dl_blk.label if dl_blk else None, block, fw, words_full, med_h_full
+                )
+                region_tree, blk_txt = run_single(
+                    crop_img, options, page_number, psm, dpi
+                )
             for child in region_tree.children:
                 _shift_element(child, dx, dy, float(fw), float(fh))
                 page_children.append(child)
@@ -1164,18 +1187,41 @@ def _configure_rapidocr_gpu() -> None:
     _RAPID_PATCHED = True
 
 
+def _png_metadata_dpi(dpi: float) -> float:
+    """DPI PIL reports after a PNG save/load round trip with ``dpi=(dpi, dpi)``."""
+    return int(float(dpi) / 0.0254 + 0.5) * 0.0254
+
+
 def _make_rapidocr_wrapper():
-    from ocrmypdf.builtin_plugins.rapidocr_ocr import RapidOcrEngine
+    from ocrmypdf.builtin_plugins.rapidocr_ocr import RapidOcrEngine, _engine_config
+    from ocrmypdf.rapidocr.engine import PageImage, read_page
+    from ocrmypdf.rapidocr.output import ocr_tree_to_text
 
     _configure_rapidocr_gpu()
 
-    def _run_rapid_single(
-        p: Path, opts, pno: int, _is_prose_column: bool, _dpi: float
-    ):
+    def _run_rapid_single(p: Path, opts, pno: int, _is_prose_column: bool, _dpi: float):
         if gpu.is_gpu_onnx_active():
             with _GPU_RAPID_LOCK:
                 return RapidOcrEngine.generate_ocr(p, opts, page_number=pno)
         return RapidOcrEngine.generate_ocr(p, opts, page_number=pno)
+
+    def _run_rapid_region(
+        pil_image: Image.Image, opts, pno: int, dpi: float
+    ) -> tuple[OcrElement, str]:
+        def _ocr_loaded() -> tuple[OcrElement, str]:
+            page_image = PageImage(pil_image, _png_metadata_dpi(dpi))
+            tree = read_page(
+                page_image,
+                _engine_config(opts),
+                language=opts.languages[0] if opts.languages else None,
+                page_number=pno,
+            )
+            return tree, ocr_tree_to_text(tree)
+
+        if gpu.is_gpu_onnx_active():
+            with _GPU_RAPID_LOCK:
+                return _ocr_loaded()
+        return _ocr_loaded()
 
     class LayoutRapidOcrEngine(RapidOcrEngine):
         """Layout-aware wrapper around RapidOcrEngine for OCRmyPDF."""
@@ -1189,6 +1235,7 @@ def _make_rapidocr_wrapper():
                 options,
                 page_number,
                 _run_rapid_single,
+                run_region=_run_rapid_region,
             )
 
     return LayoutRapidOcrEngine()

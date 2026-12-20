@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from .. import db, settings
+from .. import db, gpu, settings
 from ..jobs import JobContext
 from ..maintenance import cleanup_intermediates
 from ..provenance import (
@@ -54,17 +54,61 @@ def natural_key(path: Path) -> list[object]:
     ]
 
 
-# Orientation verification OCR is serialized behind one shared CoreML engine
-# lock when run in threads. On macOS each worker process owns its engine and
-# verifies photos concurrently (measured 1.73x on 12 real photos, 2.87 s/photo
-# vs 4.98 s/photo, with identical results). Three workers is the safe default
-# for 16 GB Apple Silicon; other platforms keep the threaded pool.
+# Orientation verification OCR is serialized behind one shared GPU engine
+# lock when run in threads. On macOS each worker process owns its CoreML engine
+# and verifies photos concurrently (measured 1.73x on 12 real photos, 2.87 s/
+# photo vs 4.98 s/photo, with identical results). Three workers is the safe
+# default for 16 GB Apple Silicon.
 ORIENTATION_PROCESS_WORKERS = 3
+# Windows DirectML behaves the same way: worker processes each own an engine.
+# On 22 real photos, 4 workers took 12.2 s vs 22.7 s threaded (1.86x) with
+# identical orientation decisions; each worker uses ~1.3 GB peak dedicated
+# VRAM. The process pool is only used for batches where its spawn cost pays off
+# (>= 6 photos) and when at least two engines fit in detected GPU memory;
+# smaller batches and low-VRAM/CPU systems keep the threaded pool.
+WINDOWS_ORIENTATION_PROCESS_WORKERS = 4
+WINDOWS_ORIENTATION_PROCESS_MIN_PHOTOS = 6
+WINDOWS_ORIENTATION_VRAM_RESERVE_MB = 2500
+WINDOWS_ORIENTATION_VRAM_PER_WORKER_MB = 1400
+
+
+def orientation_worker_plan(
+    total: int,
+    cpu_count: int | None = None,
+    *,
+    platform: str | None = None,
+    vram_mb: int | None = None,
+) -> tuple[int, bool]:
+    """Return (worker_count, use_process_pool) for import orientation checks."""
+    cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 1))
+    total = max(1, int(total))
+    platform = platform or sys.platform
+    if platform == "darwin":
+        workers = max(1, min(ORIENTATION_PROCESS_WORKERS, cpus, total))
+        return workers, workers > 1
+    thread_workers = max(1, min(4, cpus, total))
+    if (
+        platform == "win32"
+        and total >= WINDOWS_ORIENTATION_PROCESS_MIN_PHOTOS
+        and vram_mb is not None
+        and cpus >= 2
+    ):
+        budget = int(vram_mb) - WINDOWS_ORIENTATION_VRAM_RESERVE_MB
+        vram_cap = max(
+            1,
+            min(
+                WINDOWS_ORIENTATION_PROCESS_WORKERS,
+                budget // WINDOWS_ORIENTATION_VRAM_PER_WORKER_MB,
+            ),
+        )
+        if vram_cap >= 2:
+            return max(2, min(vram_cap, cpus, total)), True
+    return thread_workers, False
 
 
 def _orientation_executor(max_workers: int):
-    """Separate CoreML engine per process on macOS; threads elsewhere."""
-    if sys.platform == "darwin" and max_workers > 1:
+    """Separate GPU engine per process on macOS/Windows; threads elsewhere."""
+    if sys.platform in ("darwin", "win32") and max_workers > 1:
         context = multiprocessing.get_context("spawn")
         return ProcessPoolExecutor(max_workers=max_workers, mp_context=context)
     return ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="orient")
@@ -721,13 +765,24 @@ def _generate_images(
         ctx.log(f"Checking orientation across {total} photo(s)...")
         ctx.progress(15, f"Checking orientation (0/{total})")
 
-        orient_workers = (
-            min(ORIENTATION_PROCESS_WORKERS, os.cpu_count() or 1, total)
-            if sys.platform == "darwin"
-            else min(workers, total)
+        orient_vram_mb = (
+            gpu.dedicated_gpu_memory_mb() if sys.platform == "win32" else None
+        )
+        orient_workers, orient_processes = orientation_worker_plan(
+            total,
+            os.cpu_count() or 1,
+            platform=sys.platform,
+            vram_mb=orient_vram_mb,
         )
         orient_language = project["ocr_language"]
-        with _orientation_executor(max(1, orient_workers)) as pool:
+        if orient_processes:
+            orient_pool = _orientation_executor(max(1, orient_workers))
+        else:
+            orient_pool = ThreadPoolExecutor(
+                max_workers=max(1, min(orient_workers, total)),
+                thread_name_prefix="orient",
+            )
+        with orient_pool as pool:
 
             def _run_orient_batch(
                 indices: list[int], expected_angle: int | None, done_offset: int

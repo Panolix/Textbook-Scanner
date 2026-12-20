@@ -18,7 +18,7 @@ from pathlib import Path
 from pypdf import PdfReader, PdfWriter
 from pypdf.constants import PageLabelStyle
 
-from .. import db, ocr_layout, settings  # noqa: F401 - Register layout plugin for direct OCR calls.
+from .. import db, gpu, ocr_layout, settings  # noqa: F401 - Register layout plugin for direct OCR calls.
 from ..jobs import JobContext, StageContext
 from ..models import bundled_rapidocr_rec_type, ensure_file
 from ..provenance import (
@@ -87,19 +87,57 @@ OCR_WORKER_CAPS = {"tesseract": 4, "rapidocr": 2}
 # output and ~2.5-3 GB RAM per worker. Three workers is the safe default for
 # 16 GB Apple Silicon.
 MACOS_RAPIDOCR_WORKERS = 3
+# Windows RapidOCR runs on DirectML. Threaded OCRmyPDF workers share one engine
+# behind the process-wide GPU execution lock, so their OCR calls serialize;
+# worker processes each own an engine and run concurrently. A real 19-page book
+# on an RTX 4090 / Ryzen 7 7800X3D went from 2.40 s/page (2 threads) to
+# 1.82 s/page (3 processes), 1.49 s/page (4 processes) and 1.30 s/page
+# (6 processes), with byte-identical sidecar/structured JSON and identical PDF
+# text and rendered pixels. Each extra worker costs roughly 2.3 GB of peak
+# dedicated VRAM on top of the existing ~5 GB engine footprint, so the default
+# scales with detected dedicated GPU memory and falls back to threaded workers
+# when fewer than two workers fit (or VRAM cannot be determined).
+WINDOWS_RAPIDOCR_WORKERS = 6
+WINDOWS_RAPIDOCR_VRAM_RESERVE_MB = 3500
+WINDOWS_RAPIDOCR_VRAM_PER_WORKER_MB = 2300
+
+
+def _windows_rapidocr_process_cap(vram_mb: int | None) -> int:
+    """How many concurrent Windows RapidOCR process engines fit in GPU memory."""
+    if vram_mb is None:
+        return 0
+    budget = int(vram_mb) - WINDOWS_RAPIDOCR_VRAM_RESERVE_MB
+    if budget < 2 * WINDOWS_RAPIDOCR_VRAM_PER_WORKER_MB:
+        return 0
+    return min(
+        WINDOWS_RAPIDOCR_WORKERS,
+        budget // WINDOWS_RAPIDOCR_VRAM_PER_WORKER_MB,
+    )
 
 
 def ocr_worker_count(
-    engine: str, cpu_count: int | None = None, *, platform: str | None = None
+    engine: str,
+    cpu_count: int | None = None,
+    *,
+    platform: str | None = None,
+    gpu_active: bool = False,
+    vram_mb: int | None = None,
 ) -> int:
-    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 1))
     platform = platform or sys.platform
+    if platform == "win32" and engine == "rapidocr" and gpu_active:
+        cap = _windows_rapidocr_process_cap(vram_mb)
+        if cap >= 2:
+            return max(1, min(cap, cpus))
     cap = (
         MACOS_RAPIDOCR_WORKERS
         if platform == "darwin" and engine == "rapidocr"
         else OCR_WORKER_CAPS.get(engine, 1)
     )
     return max(1, min(cap, cpus))
+
+
+_UNSET = object()
 
 
 def ocr_options(
@@ -109,24 +147,49 @@ def ocr_options(
     cpu_count: int | None = None,
     *,
     platform: str | None = None,
+    gpu_active: object = _UNSET,
+    vram_mb: object = _UNSET,
 ) -> dict:
     """Options verified to leave the OCR text and visible page images unchanged.
 
     `optimize=1` is OCRmyPDF's safe, lossless optimization. The phone-page A/B
     produced identical extracted text and zero rendered-pixel differences with
     `jobs=4`/`jobs=2` and `optimize=1` compared with the serial lossless path.
-    On macOS RapidOCR uses OCRmyPDF worker processes instead of threads: the
-    threaded path serializes every RapidOCR call behind the shared CoreML/GPU
-    execution lock, while separate processes each own an engine and run in
-    parallel (measured ~1.5-1.8x faster with byte-identical OCR output).
+    On macOS and Windows DirectML RapidOCR uses OCRmyPDF worker processes
+    instead of threads: the threaded path serializes every RapidOCR call behind
+    the shared GPU execution lock, while separate processes each own an engine
+    and run in parallel (measured ~1.5-2x faster with byte-identical OCR
+    output). Windows scales its process-worker cap with dedicated GPU memory;
+    CPU fallback and low-VRAM GPUs keep the threaded worker pool.
     """
     platform = platform or sys.platform
+    if platform == "win32" and engine == "rapidocr":
+        if gpu_active is _UNSET:
+            gpu_active = gpu.is_gpu_onnx_active()
+        if vram_mb is _UNSET:
+            vram_mb = gpu.dedicated_gpu_memory_mb() if gpu_active else None
+    else:
+        gpu_active = bool(gpu_active) if gpu_active is not _UNSET else False
+        vram_mb = None if vram_mb is _UNSET else vram_mb
+    gpu_active_bool = bool(gpu_active)
+    vram = int(vram_mb) if isinstance(vram_mb, (int, float)) else None
+    jobs = ocr_worker_count(
+        engine,
+        cpu_count,
+        platform=platform,
+        gpu_active=gpu_active_bool,
+        vram_mb=vram,
+    )
     use_processes = platform == "darwin" and engine == "rapidocr"
+    if platform == "win32" and engine == "rapidocr":
+        use_processes = (
+            gpu_active_bool and jobs >= 2 and _windows_rapidocr_process_cap(vram) >= 2
+        )
     options: dict = {
         "language": languages,
         "output_type": "pdf",
         "optimize": 1,
-        "jobs": ocr_worker_count(engine, cpu_count, platform=platform),
+        "jobs": jobs,
         "use_threads": not use_processes,
         "sidecar": str(sidecar),
         "progress_bar": False,

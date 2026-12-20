@@ -185,30 +185,73 @@ class CoreMLProviderTests(unittest.TestCase):
 
 
 class OrientationExecutorTests(unittest.TestCase):
-    def test_orientation_executor_uses_processes_only_on_macos(self):
+    def test_orientation_executor_uses_processes_on_macos_and_windows(self):
         from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
         from types import SimpleNamespace
 
         from textbook_scanner.pipeline import import_images as import_mod
 
-        with patch.object(import_mod, "sys", SimpleNamespace(platform="darwin")):
-            pool = import_mod._orientation_executor(3)
-            try:
-                self.assertIsInstance(pool, ProcessPoolExecutor)
-            finally:
-                pool.shutdown(wait=True)
-            single = import_mod._orientation_executor(1)
-            try:
-                self.assertIsInstance(single, ThreadPoolExecutor)
-            finally:
-                single.shutdown(wait=True)
-        for platform in ("win32", "linux"):
+        for platform in ("darwin", "win32"):
             with patch.object(import_mod, "sys", SimpleNamespace(platform=platform)):
                 pool = import_mod._orientation_executor(3)
                 try:
-                    self.assertIsInstance(pool, ThreadPoolExecutor)
+                    self.assertIsInstance(pool, ProcessPoolExecutor)
                 finally:
                     pool.shutdown(wait=True)
+                single = import_mod._orientation_executor(1)
+                try:
+                    self.assertIsInstance(single, ThreadPoolExecutor)
+                finally:
+                    single.shutdown(wait=True)
+        with patch.object(import_mod, "sys", SimpleNamespace(platform="linux")):
+            pool = import_mod._orientation_executor(3)
+            try:
+                self.assertIsInstance(pool, ThreadPoolExecutor)
+            finally:
+                pool.shutdown(wait=True)
+
+    def test_orientation_worker_plan_windows_vram_and_batch_gates(self):
+        from textbook_scanner.pipeline.import_images import orientation_worker_plan
+
+        # macOS keeps its existing three-process CoreML pool.
+        self.assertEqual(orientation_worker_plan(22, 16, platform="darwin"), (3, True))
+        self.assertEqual(orientation_worker_plan(2, 16, platform="darwin"), (2, True))
+        self.assertEqual(orientation_worker_plan(10, 1, platform="darwin"), (1, False))
+        # Windows uses processes only for larger batches with enough VRAM.
+        self.assertEqual(
+            orientation_worker_plan(22, 16, platform="win32", vram_mb=24564),
+            (4, True),
+        )
+        self.assertEqual(
+            orientation_worker_plan(22, 16, platform="win32", vram_mb=8192),
+            (4, True),
+        )
+        self.assertEqual(
+            orientation_worker_plan(22, 16, platform="win32", vram_mb=6144),
+            (2, True),
+        )
+        self.assertEqual(
+            orientation_worker_plan(22, 16, platform="win32", vram_mb=4096),
+            (4, False),
+        )
+        self.assertEqual(
+            orientation_worker_plan(22, 16, platform="win32", vram_mb=None),
+            (4, False),
+        )
+        self.assertEqual(
+            orientation_worker_plan(5, 16, platform="win32", vram_mb=24564),
+            (4, False),
+        )
+        self.assertEqual(
+            orientation_worker_plan(22, 16, platform="linux"),
+            (4, False),
+        )
+
+    def test_dedicated_gpu_memory_is_none_off_windows(self):
+        from textbook_scanner import gpu
+
+        with patch.object(gpu.sys, "platform", "linux"):
+            self.assertIsNone(gpu.dedicated_gpu_memory_mb())
 
 
 class PlatformSettingsTests(unittest.TestCase):
