@@ -243,6 +243,12 @@ class CaptureUITests(unittest.TestCase):
         self.assertEqual(len(wheels), 1)
         with zipfile.ZipFile(wheels[0]) as zf:
             names = set(zf.namelist())
+            profiles_src = zf.read(
+                "fuji_tether/detection/document/profiles.py"
+            ).decode("utf-8")
+            registry_src = zf.read(
+                "fuji_tether/detection/registry.py"
+            ).decode("utf-8")
         self.assertIn("fuji_tether/wpd_usb.py", names)
         self.assertIn("fuji_tether/raw_usb.py", names)
         self.assertIn("fuji_tether/raw_usb_worker.py", names)
@@ -254,6 +260,12 @@ class CaptureUITests(unittest.TestCase):
         self.assertIn("fuji_tether/detection/film35/analyzer.py", names)
         self.assertNotIn("fuji_tether/sdk_macos.py", names)
         self.assertNotIn("fuji_tether/sdk_worker.py", names)
+        # The old separate single-page profile is gone; book auto-detects both
+        # spreads and single pages and legacy ids resolve to book.
+        self.assertNotIn('id="single_page"', profiles_src)
+        self.assertIn("recognises two-page spreads", profiles_src)
+        self.assertIn('"single_page": "book"', registry_src)
+        self.assertIn('"single": "book"', registry_src)
         import fuji_tether
 
         version = tuple(int(part) for part in fuji_tether.__version__.split(".")[:3])
