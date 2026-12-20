@@ -182,6 +182,11 @@ Environment switches:
   `gpu.rapidocr_provider_params()`): layout OCR feeds many differently sized
   region crops to the same engine, so skipping per-shape memory planning speeds
   up engine initialization and inference with identical OCR output.
+- In-memory layout-region OCR and single-pass OCR resolve RapidOCR through the
+  same shared, locked engine (`ocrmypdf.rapidocr.engine._get_engine` is patched
+  alongside `rapidocr_ocr._get_engine`), so region crops reuse the process's
+  engine and its CoreML compile lock instead of creating a second thread-local
+  engine.
 - Full 10-photo real-book pipeline (19 pages including one retry page) on the
   same Windows machine went from 114.0 s to 67.0 s (1.70x): import ~29.8 s ->
   ~20.0 s and OCR 60.8 s -> 27.5 s (the measured preprocess stage was 22.9 s
