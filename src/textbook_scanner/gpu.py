@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -132,6 +133,28 @@ _COREML_FILE_LOCK = threading.RLock()
 _COREML_LOCK_DEPTH = threading.local()
 
 
+def _prune_incomplete_coreml_cache(cache: Path) -> None:
+    """Remove partially written ML Program packages left by an interrupted compile.
+
+    ONNX Runtime's CoreML EP builds ``<cache>/<key>/<id>_*_mlprogram/model`` in
+    place and treats any existing ``model`` directory as complete. If a
+    process stops before ``Manifest.json`` is written, every later session
+    fails until that directory is removed. Callers hold the cross-process
+    compile lock, so no other installation worker is writing here.
+    """
+    try:
+        entries = list(cache.glob("*/*_mlprogram"))
+    except OSError:
+        return
+    for entry in entries:
+        package = entry / "model"
+        if package.is_dir() and not (package / "Manifest.json").is_file():
+            try:
+                shutil.rmtree(package)
+            except OSError:
+                pass
+
+
 @contextmanager
 def coreml_compile_lock():
     """Serialize CoreML compilation across processes sharing the model cache.
@@ -176,6 +199,7 @@ def coreml_compile_lock():
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
+                _prune_incomplete_coreml_cache(cache)
                 yield
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

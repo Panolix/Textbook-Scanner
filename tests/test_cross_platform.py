@@ -192,10 +192,19 @@ class CoreMLProviderTests(unittest.TestCase):
             patch.dict(_sys.modules, {"fcntl": fake_fcntl}),
             patch.object(settings, "DATA_DIR", Path(cache_tmp)),
         ):
+            cache = Path(cache_tmp) / "ml-cache" / "coreml"
+            stale = cache / "111" / "0_dynamic_mlprogram" / "model"
+            stale.mkdir(parents=True)
+            (stale / "weights.bin").write_bytes(b"partial")
+            valid = cache / "222" / "0_dynamic_mlprogram" / "model"
+            valid.mkdir(parents=True)
+            (valid / "Manifest.json").write_text("{}", encoding="utf-8")
             with gpu.coreml_compile_lock():
                 with gpu.coreml_compile_lock():
                     pass
             self.assertEqual(calls, [2, 8])
+            self.assertFalse(stale.exists())
+            self.assertTrue(valid.is_dir())
             with gpu.coreml_compile_lock():
                 pass
             self.assertEqual(calls, [2, 8, 2, 8])

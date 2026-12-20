@@ -1147,6 +1147,7 @@ def _configure_rapidocr_gpu() -> None:
     if _RAPID_PATCHED:
         return
     from ocrmypdf.builtin_plugins import rapidocr_ocr
+    from ocrmypdf.rapidocr import engine as rapidocr_engine
 
     config_cls = getattr(rapidocr_ocr, "_EngineConfig", None) or getattr(
         rapidocr_ocr, "EngineConfig", None
@@ -1155,6 +1156,21 @@ def _configure_rapidocr_gpu() -> None:
         return
     original_params = config_cls.rapidocr_params
     original_get_engine = rapidocr_ocr._get_engine
+    if not getattr(rapidocr_engine, "_textbook_scanner_compile_locked", False):
+        # RapidOcrEngine.generate_ocr() calls engine.py's thread-local
+        # _get_engine(), which builds engines through this module-level
+        # _create_engine(). Wrap the actual creation so CoreML compiles (and
+        # model downloads) are serialized across worker processes; the
+        # wrapper is reentrant, so shared_gpu_engine's lock nests safely.
+        original_create_engine = rapidocr_engine._create_engine
+
+        def locked_create_engine(config):
+            with gpu.coreml_compile_lock():
+                return original_create_engine(config)
+
+        rapidocr_engine._create_engine = locked_create_engine
+        rapidocr_ocr._create_engine = locked_create_engine
+        rapidocr_engine._textbook_scanner_compile_locked = True
 
     def patched_rapidocr_params(self, rapidocr):
         params = original_params(self, rapidocr)
