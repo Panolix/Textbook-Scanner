@@ -201,6 +201,11 @@ Safety behavior:
 - Per-call inference failures stay handled by the existing guards (layout falls
   back to geometric blocks, UVDoc/readability guards treat the failure as
   unavailable evidence rather than approving a page).
+- CoreML model compilation into the shared cache is serialized across worker
+  processes with `gpu.coreml_compile_lock()` (reentrant process-local lock plus
+  `fcntl.flock` on macOS; no-op off macOS, with CPU forced, or when CoreML is
+  unavailable), so workers starting together on a fresh cache cannot race on a
+  half-written `Manifest.json`.
 - `tests/test_cross_platform.py` covers provider selection, options, RapidOCR
   parameters, compute-unit validation, session fallback and summary text with
   mocks. CI runs a real provider-registration assertion on `macos-15`.
