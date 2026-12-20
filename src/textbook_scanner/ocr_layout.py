@@ -1178,7 +1178,8 @@ def _configure_rapidocr_gpu() -> None:
         with _GPU_RAPID_LOCK:
             engine = _GPU_RAPID_ENGINES.get(config)
             if engine is None:
-                engine = rapidocr_ocr._create_engine(config)
+                with gpu.coreml_compile_lock():
+                    engine = rapidocr_ocr._create_engine(config)
                 _GPU_RAPID_ENGINES[config] = engine
             return engine
 

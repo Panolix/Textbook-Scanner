@@ -77,7 +77,10 @@ def _get_rapid_orient_engine():
                     "Rec.lang_type": rapidocr.LangRec("ch"),
                     **gpu.rapidocr_provider_params(),
                 }
-                _RAPID_ORIENT_ENGINE = rapidocr.RapidOCR(params=params)
+                with gpu.coreml_compile_lock():
+                    engine = rapidocr.RapidOCR(params=params)
+                    gpu.load_rapidocr_models(engine)
+                _RAPID_ORIENT_ENGINE = engine
                 _RAPID_ORIENT_KEY = key
             return _RAPID_ORIENT_ENGINE
     except Exception as exc:  # noqa: BLE001 - fall back to Tesseract orientation

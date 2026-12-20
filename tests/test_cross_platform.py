@@ -170,6 +170,62 @@ class CoreMLProviderTests(unittest.TestCase):
             self.assertIn("CoreML", str(summary["detail"]))
             self.assertIn("Apple M2", str(summary["detail"]))
 
+    def test_coreml_compile_lock_serializes_and_is_reentrant(self):
+        import sys as _sys
+        import tempfile
+        from types import SimpleNamespace
+
+        calls = []
+        fake_fcntl = SimpleNamespace(
+            LOCK_EX=2,
+            LOCK_UN=8,
+            flock=lambda fd, operation: calls.append(operation),
+        )
+        with (
+            tempfile.TemporaryDirectory() as cache_tmp,
+            patch.dict(
+                os.environ, {"TEXTBOOK_SCANNER_COREML_CACHE_DIR": ""}
+            ),
+            patch.object(gpu.sys, "platform", "darwin"),
+            patch.object(gpu, "_coreml_available", return_value=True),
+            patch.object(gpu, "force_cpu_requested", return_value=False),
+            patch.dict(_sys.modules, {"fcntl": fake_fcntl}),
+            patch.object(settings, "DATA_DIR", Path(cache_tmp)),
+        ):
+            with gpu.coreml_compile_lock():
+                with gpu.coreml_compile_lock():
+                    pass
+            self.assertEqual(calls, [2, 8])
+            with gpu.coreml_compile_lock():
+                pass
+            self.assertEqual(calls, [2, 8, 2, 8])
+            self.assertTrue(
+                (Path(cache_tmp) / "ml-cache" / "coreml-compile.lock").is_file()
+            )
+        calls.clear()
+        with patch.object(gpu.sys, "platform", "win32"):
+            with gpu.coreml_compile_lock():
+                pass
+        self.assertEqual(calls, [])
+
+    def test_load_rapidocr_models_is_optional_for_fakes(self):
+        from types import SimpleNamespace
+
+        class FakeEngine:
+            def __init__(self):
+                self.loaded = []
+
+            def _load_det_model(self):
+                self.loaded.append("det")
+
+            def _load_rec_model(self):
+                self.loaded.append("rec")
+
+        engine = FakeEngine()
+        gpu.load_rapidocr_models(engine)
+        self.assertEqual(engine.loaded, ["det", "rec"])
+        gpu.load_rapidocr_models(SimpleNamespace())
+
     def test_apple_gpu_name_uses_sysctl_on_macos(self):
         result = Mock(returncode=0, stdout="Apple M4 Pro\n")
         with (

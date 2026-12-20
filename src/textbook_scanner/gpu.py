@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -127,6 +128,70 @@ def coreml_cache_dir() -> Path:
     return settings.DATA_DIR / "ml-cache" / "coreml"
 
 
+_COREML_FILE_LOCK = threading.RLock()
+_COREML_LOCK_DEPTH = threading.local()
+
+
+@contextmanager
+def coreml_compile_lock():
+    """Serialize CoreML compilation across processes sharing the model cache.
+
+    ONNX Runtime's CoreML EP compiles models into ``ModelCacheDirectory`` when
+    a session is created. Several OCRmyPDF worker processes (and import
+    orientation workers) can start at the same time on a fresh install, so
+    without a cross-process lock they race on the same cache directory and can
+    observe a half-written package (missing Manifest.json). The lock is a
+    no-op off macOS, with CPU forced, or when CoreML is unavailable.
+    """
+    if (
+        sys.platform != "darwin"
+        or force_cpu_requested()
+        or not _coreml_available()
+    ):
+        yield
+        return
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    with _COREML_FILE_LOCK:
+        depth = getattr(_COREML_LOCK_DEPTH, "depth", 0)
+        if depth:
+            _COREML_LOCK_DEPTH.depth = depth + 1
+            try:
+                yield
+            finally:
+                _COREML_LOCK_DEPTH.depth = depth
+            return
+        cache = coreml_cache_dir()
+        lock_path = cache.parent / "coreml-compile.lock"
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            handle = lock_path.open("a+b")
+        except OSError:
+            yield
+            return
+        _COREML_LOCK_DEPTH.depth = 1
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            _COREML_LOCK_DEPTH.depth = 0
+            handle.close()
+
+
+def load_rapidocr_models(engine) -> None:
+    """Eagerly load RapidOCR's detection/recognition sessions."""
+    for name in ("_load_det_model", "_load_rec_model"):
+        loader = getattr(engine, name, None)
+        if callable(loader):
+            loader()
+
+
 def coreml_provider_options() -> dict[str, str]:
     """Provider options for CoreMLExecutionProvider.
 
@@ -199,11 +264,12 @@ def create_inference_session(model_path, sess_options=None):
         )
     providers = onnx_providers()
     try:
-        return ort.InferenceSession(
-            key,
-            sess_options=sess_options,
-            providers=onnx_provider_args(),
-        )
+        with coreml_compile_lock():
+            return ort.InferenceSession(
+                key,
+                sess_options=sess_options,
+                providers=onnx_provider_args(),
+            )
     except Exception as exc:
         if providers == ["CPUExecutionProvider"]:
             raise

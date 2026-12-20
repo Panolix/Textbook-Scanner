@@ -1006,7 +1006,10 @@ def _rapid_readability(image: np.ndarray) -> Readability | None:
                     "Rec.lang_type": rapidocr.LangRec("ch"),
                     **gpu.rapidocr_provider_params(),
                 }
-                _RAPID_GUARD_ENGINE = rapidocr.RapidOCR(params=params)
+                with gpu.coreml_compile_lock():
+                    engine = rapidocr.RapidOCR(params=params)
+                    gpu.load_rapidocr_models(engine)
+                _RAPID_GUARD_ENGINE = engine
                 _RAPID_GUARD_KEY = config_key
             result = _RAPID_GUARD_ENGINE(guard_image)
         texts = result.txts if result.txts is not None else []
