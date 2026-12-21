@@ -1,4 +1,4 @@
-version = 1
+﻿version = 1
 revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
@@ -539,7 +539,7 @@ dependencies = [
     { name = "pillow" },
 ]
 wheels = [
-    { filename = "fuji_tether-1.0.0-py3-none-any.whl", hash = "sha256:ec65a9755f71b5dcca5a3f93921ed6e2602962c92449b89465b8cfd90e3ad811" },
+    { filename = "fuji_tether-1.0.0-py3-none-any.whl", hash = "sha256:b3f4e5927668970973f197488ddd2ee6bdf5e22283eb28e8823ed585d4011d95" },
 ]
 
 [package.metadata]
