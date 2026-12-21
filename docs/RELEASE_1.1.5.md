@@ -1,4 +1,4 @@
-# Textbook Scanner v1.1.4
+# Textbook Scanner v1.1.5
 
 Textbook Scanner turns photos of textbook pages into clean, searchable PDFs offline on Windows, macOS and Linux.
 
@@ -20,8 +20,8 @@ This release rolls up everything in v1.1.3 and refreshes the bundled `fuji-tethe
 
 ## Installers
 
-- Windows x64: `TextbookScanner-1.1.4-windows-x64-setup.exe`
-- macOS (Apple Silicon): `TextbookScanner_1.1.4_arm64.dmg`
-- Linux x64 (Debian/Ubuntu): `TextbookScanner_1.1.4_amd64.deb`
+- Windows x64: `TextbookScanner-1.1.5-windows-x64-setup.exe`
+- macOS (Apple Silicon): `TextbookScanner_1.1.5_arm64.dmg`
+- Linux x64 (Debian/Ubuntu): `TextbookScanner_1.1.5_amd64.deb`
 
 Builds are unsigned or ad-hoc signed, so Windows SmartScreen and macOS Gatekeeper may ask for confirmation on first launch. See the README for platform notes.
