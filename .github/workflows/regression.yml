@@ -25,7 +25,11 @@ jobs:
       - name: Static lint check (ruff)
         run: uv tool run ruff check src tests desktop.py
       - name: Dependency vulnerability scan (pip-audit)
-        run: uv tool run pip-audit --path .venv/Lib/site-packages
+        # CVE-2026-137940 (Pillow ImageMath divide/modulo) has no fixed Pillow
+        # release yet (13.0.0 is still last_affected) and Textbook Scanner never
+        # imports or uses PIL.ImageMath. Remove this ignore once Pillow ships a
+        # patched version and bump the pillow pin instead.
+        run: uv tool run pip-audit --ignore-vuln CVE-2026-137940 --path .venv/Lib/site-packages
       - name: Download and verify pinned model assets
         run: uv run --locked python scripts/models.py --download
       - name: Unit, safety, UI/API, restore and synthetic OCR regressions
@@ -56,7 +60,11 @@ jobs:
       - name: Static lint check (ruff)
         run: uv tool run ruff check src tests desktop.py
       - name: Dependency vulnerability scan (pip-audit)
-        run: uv tool run pip-audit --path "$(uv run --locked python -c 'import site; print(site.getsitepackages()[0])')"
+        # CVE-2026-137940 (Pillow ImageMath divide/modulo) has no fixed Pillow
+        # release yet (13.0.0 is still last_affected) and Textbook Scanner never
+        # imports or uses PIL.ImageMath. Remove this ignore once Pillow ships a
+        # patched version and bump the pillow pin instead.
+        run: uv tool run pip-audit --ignore-vuln CVE-2026-137940 --path "$(uv run --locked python -c 'import site; print(site.getsitepackages()[0])')"
       - name: Install optional Classic OCR (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu fonts-dejavu-core
