@@ -4,7 +4,7 @@
 
 - Repository: `textbook-scanner` at release commit `4993c0f` plus the macOS test-tolerance
   follow-up `146ef28`; working tree included small audit fixes listed below.
-- AuditKit (`C:\Users\panag\Documents\GitHub\auditkit`, MIT) was run in **deep** mode:
+- AuditKit (`<auditkit-repo>`, MIT) was run in **deep** mode:
   `auditkit run --repo . --mode deep --jobs 4 --timeout 300 --report-dir <temp>`.
   Tools planned/run: `bandit`, `pyright`, `ruff`, `semgrep`, `vulture`, `secrets-fallback`
   (gitleaks fallback because the `gitleaks` binary is not installed), plus opt-in

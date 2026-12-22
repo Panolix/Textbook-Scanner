@@ -1,7 +1,7 @@
 from pathlib import Path
 from PIL import Image, ImageStat
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 src = (
     root
     / "projects"

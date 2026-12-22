@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 src = (
     root / "projects" / "smoke-test-weimarer-republik-4436a0" / "work" / "page_0003.jpg"
 )

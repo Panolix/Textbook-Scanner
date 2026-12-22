@@ -8,7 +8,7 @@ import requests
 
 def main() -> None:
     base = os.environ.get("UI_BASE", "http://127.0.0.1:8013")
-    sample = Path(__file__).resolve().parents[1] / "sample_pages"
+    sample = Path(__file__).resolve().parents[2] / "sample_pages"
 
     for _ in range(20):
         try:

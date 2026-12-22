@@ -58,7 +58,9 @@ pre-0.2 README and dewarp-research snapshots into one place.
   macOS `.app` and Linux tarball/install scripts, Unix CI matrix and 195-test
   regression suite.
 
-Detailed per-release changes remain in the preserved `docs/RELEASE_*.md` files.
+Detailed per-release changes remain in the preserved `docs/RELEASE_*.md` files (current `1.x` line) and `docs/releases-archive/` (pre-reset releases `0.2.0`–`1.6.3`).
+
+> **Version-reset note:** The earlier `1.x` release line ran up to `v1.6.3` (2026-12-18). The public version numbering was then reset to `v1.0.0` (continuing through `v1.1.11` and later). All pre-reset release notes (`0.2.0`–`1.6.3`) are archived in `docs/releases-archive/`.
 
 ## Pre-0.2.0 implementation snapshot (2026-11-20 to 2026-11-25)
 

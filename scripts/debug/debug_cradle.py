@@ -13,7 +13,7 @@ from textbook_scanner.pipeline.spread import (
     page_aspect,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 SRC = (
     Path(sys.argv[1])
     if len(sys.argv) > 1

@@ -107,13 +107,13 @@ uv run --locked python scripts\packaged_regression.py `
 # Build the Inno Setup installer + portable ZIP + SHA256SUMS.txt
 uv run --locked python scripts\build_installer.py `
   --dir 'dist\Textbook Scanner' `
-  --compiler 'C:\Users\panag\AppData\Local\Programs\Inno Setup 6\ISCC.exe' `
-  --webview2-bootstrapper 'C:\Users\panag\AppData\Local\Temp\opencode\MicrosoftEdgeWebview2Setup.exe' `
+  --compiler "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" `
+  --webview2-bootstrapper "$env:TEMP\MicrosoftEdgeWebview2Setup.exe" `
   --output dist\release
 
 # Isolated install/upgrade/native startup/uninstall smoke
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-1.3.0-windows-x64-setup.exe'
+  --installer 'dist\release\TextbookScanner-<version>-windows-x64-setup.exe'
 ```
 
 The app hash and source version must match `packaging/release-manifest.json`.
@@ -127,8 +127,8 @@ explicit extra.
 `.github/workflows/release.yml` publishes a release from an existing tag:
 
 ```text
-git tag v1.3.0
-git push origin v1.3.0
+git tag v<version>
+git push origin v<version>
 ```
 
 The workflow:
@@ -152,16 +152,15 @@ be built and published locally with the sequence above plus `gh release upload`.
 
 ## Isolated installer test
 
-The 1.2.0 installer passed an isolated install, same-folder upgrade, native
-installed-app startup, and uninstall with seeded database/original-photo
-markers intact and production shortcuts untouched. For 1.3.0 the workflow runs
-the silent isolated install/upgrade/uninstall smoke (with `--skip-native`) and
-the locally verified packaged app regression/native startup remains unchanged
-in the Windows payload.
+The installer smoke checks an isolated install, same-folder upgrade,
+and uninstall with seeded database/original-photo markers intact and production
+shortcuts untouched. The workflow runs the silent isolated smoke (with
+`--skip-native`); packaged app regression and native startup can also be run
+locally against the Windows payload.
 
 ```powershell
 uv run --locked python scripts\test_installer.py `
-  --installer 'dist\release\TextbookScanner-1.3.0-windows-x64-setup.exe'
+  --installer 'dist\release\TextbookScanner-<version>-windows-x64-setup.exe'
 ```
 
 The test uses a new approved temp folder and a unique test AppId. Production

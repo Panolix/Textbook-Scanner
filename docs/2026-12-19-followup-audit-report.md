@@ -7,13 +7,13 @@ researched, and open items for future sessions/agents. It complements
 
 ## 1. Repository / environment map
 
-- Repo: `C:\Users\panag\Documents\GitHub\textbook-scanner` (branch `main`, base commit `f07e680`).
+- Repo: `<repo>` (branch `main`, base commit `f07e680`).
 - Demo project used for all real-page audits:
   `%LOCALAPPDATA%\Programs\Textbook Scanner\projects\entdecken-und-verstehen-9-10-cornelsen-4ae56f`
   (260 pages, Cornelsen German history textbook; rectified pre-dewarp source pages under
   `generations/3972b97c1d614690b14f3f59fe0bdc16/source/page_XXXX.jpg`).
 - Scratch audit tooling/logs (not committed):
-  `C:\Users\panag\AppData\Local\Temp\opencode\livetest\improve\`
+  `%TEMP%\opencode\livetest\improve\`
   (see §7 for files and commands).
 - Working tree changes from this session:
   - modified `src/textbook_scanner/pipeline/smart_dewarp.py`
@@ -312,7 +312,7 @@ Summary:
 
 ## 7. Scratch tooling / how to reproduce
 
-All under `C:\Users\panag\AppData\Local\Temp\opencode\livetest\improve\` unless noted:
+All under `%TEMP%\opencode\livetest\improve\` unless noted:
 - `final_audit_run.py final_audit_v2` — fresh full 260-page preprocessing to `final_audit_v2/work`.
 - `analyze_final_audit.py` — OCR + geometry + brightness/sharpness A/B vs old project work
   (currently pointed at `final_audit_v2`; outputs `analysis.json`, `analyze_final_audit_out.txt`).
@@ -321,7 +321,7 @@ All under `C:\Users\panag\AppData\Local\Temp\opencode\livetest\improve\` unless 
 - `audit_prod_real260.py` — production smart_dewarp survey on raw 260 source pages (stub OCR).
 - `make_audit_sheets.py` — creates `comparison/audit-followup-2026-12-19/pXXX_before_v1_v2.jpg`
   1:1 crop sheets (before / previous-agent v1 / new v2).
-- Flattener benchmark: isolated venv at `C:\Users\panag\AppData\Local\Temp\opencode\flattener_venv`
+- Flattener benchmark: isolated venv at `%TEMP%\opencode\flattener_venv`
   (`flattener-scan==1.1.1`, Python 3.12, ONNX CPU), cached models in
   `...\opencode\hf_cache`, outputs/logs in `...\opencode\flattener_bench\out` + `batch.log`,
   comparison script `compare_flattener.py`, results/sheets `comparison/flattener-vs-current/`.
@@ -332,7 +332,7 @@ All under `C:\Users\panag\AppData\Local\Temp\opencode\livetest\improve\` unless 
 - Repo commands:
   `uv run --locked python -m unittest discover -s tests -v`;
   `ruff check src tests desktop.py` (local ruff at
-  `C:\Users\panag\AppData\Local\Programs\Python\Python311\Scripts\ruff.exe`);
+  `<python-scripts>\ruff.exe`);
   `python scripts/dewarp_synthetic_benchmark.py --out <dir>`.
 
 ## 8. Open items / recommended next steps

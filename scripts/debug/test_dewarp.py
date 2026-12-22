@@ -7,7 +7,7 @@ from textbook_scanner.pipeline.dewarp import dewarp_page
 
 
 def main() -> None:
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     src = root / "test_pages" / "LebensaderNil_p1.jpg"
     image = cv2.imread(str(src))
     h, w = image.shape[:2]

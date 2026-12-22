@@ -13,7 +13,7 @@ from textbook_scanner.pipeline.import_images import import_images
 from textbook_scanner.pipeline.ocr import run_ocr
 from textbook_scanner.pipeline.preprocess import preprocess_project
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "test_pages"
 
 

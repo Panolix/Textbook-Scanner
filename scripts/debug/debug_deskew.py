@@ -7,11 +7,9 @@ import numpy as np
 
 from textbook_scanner.pipeline.preprocess import deskew
 
-DATA = Path(r"C:\Users\panag\Documents\GitHub\textbook-scanner\data")
-PROJECT = Path(
-    r"C:\Users\panag\Documents\GitHub\textbook-scanner\projects"
-    r"\dscf3529-doppelseite-verbessert-b0b50b\work"
-)
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+PROJECT = ROOT / "projects" / "dscf3529-doppelseite-verbessert-b0b50b" / "work"
 
 
 def text_angle(gray: np.ndarray, limit: float = 1.5, step: float = 0.02) -> float:

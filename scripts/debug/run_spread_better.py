@@ -15,7 +15,7 @@ from textbook_scanner.pipeline.import_images import import_images
 from textbook_scanner.pipeline.ocr import run_ocr
 from textbook_scanner.pipeline.preprocess import preprocess_project
 
-ROOT = Path(r"C:\Users\panag\Documents\GitHub\textbook-scanner")
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(os.environ.get("SOURCE_DIR", str(ROOT / "testdata" / "spread")))
 
 dewarp = int(sys.argv[1]) if len(sys.argv) > 1 else 1

@@ -8,7 +8,7 @@ import pypdfium2 as pdfium
 import requests
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "test_pages"
 OUT.mkdir(exist_ok=True)
 

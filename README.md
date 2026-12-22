@@ -6,6 +6,7 @@
 
 Textbook Scanner turns photos of textbook pages into clean, searchable PDFs offline. It runs on Windows, macOS and Linux and works on any ordinary folder of camera photos.
 
+[![Scanner regressions](https://github.com/Panolix/Textbook-Scanner/actions/workflows/regression.yml/badge.svg)](https://github.com/Panolix/Textbook-Scanner/actions/workflows/regression.yml)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](https://creativecommons.org/licenses/by-nc-sa/4.0/)
 ![Platform](https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-blue.svg)
 
@@ -97,6 +98,10 @@ Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEX
 
 - [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.1.11](docs/RELEASE_1.1.11.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
 - [Third-party licenses](THIRD_PARTY_LICENSES.md)
+
+## Contributing
+
+Bug reports, reproducible sample cases and pull requests are welcome via [GitHub Issues](https://github.com/Panolix/Textbook-Scanner/issues). Run `uv run --locked python -m unittest discover -s tests -v` and `uv tool run ruff check src tests desktop.py` before opening a PR; contributions are accepted under [CLA.md](CLA.md).
 
 ## License
 

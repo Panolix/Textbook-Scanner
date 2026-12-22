@@ -183,7 +183,7 @@ Bundled artifact from earlier in the day: `comparison/improvements-preview-2026-
 - Also 12/13 flat synthetic refs classification fix above is relevant to glass capture: flat pages won't be warped, and lighting leveling still applies normally.
 
 ### 4.7 Reusable tooling still in scratch
-- Working scratch dir: `C:\Users\panag\AppData\Local\Temp\opencode\livetest\improve\`
+- Working scratch dir: `%TEMP%\opencode\livetest\improve\`
   - A/B/eval: `full_ab_v2.py`, `analyze_full_ab.py`, `eval_grid.py`, `variant_mesh.py`, `analyze_variants.py`, `verify_sticky_real.py`
   - Visual: `make_final_preview.py`, `make_chat_compare.py`, `render_variant.py`, `make_variant_sheets.py`, `inspect_pages_sheet.py`, `wavy_crop.py`, `notes_diag.py`
   - Brightness: `glare_audit.py`, `test_highlight_rolloff.py`, `soft_leveling_ab.py`
