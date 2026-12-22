@@ -371,10 +371,11 @@ CI (`.github/workflows/regression.yml`):
     full test suite, and a real check that `CoreMLExecutionProvider` is listed
     and selected by `gpu.onnx_providers()`.
 
-Windows packaging remains unchanged (`TextbookScannerOneFile.spec`,
-`scripts/build_installer.py`); the shared `scripts/bundle_inputs.py` now only
-collects Windows-specific webview/pythonnet modules on Windows and bundles the
-platform icon (`.ico`, `.icns`, `.png`).
+Windows packaging uses the one-folder PyInstaller payload (`TextbookScanner.spec`,
+`scripts/build_installer.py`) so installed launches do not unpack the bundled
+models and runtime to %TEMP% every time; the shared `scripts/bundle_inputs.py`
+only collects Windows-specific webview/pythonnet modules on Windows and bundles
+the platform icon (`.ico`, `.icns`, `.png`).
 
 ## Known limits
 

@@ -69,11 +69,11 @@ jobs:
       - name: Run source regressions
         run: uv run --locked python -m unittest discover -s tests -q
 
-      - name: Build single-file payload
-        run: uv run --locked pyinstaller --noconfirm --clean TextbookScannerOneFile.spec
+      - name: Build one-folder payload
+        run: uv run --locked pyinstaller --noconfirm --clean TextbookScanner.spec
 
       - name: Refresh verified payload manifest
-        run: uv run --locked python scripts\refresh_release_manifest.py --exe "dist\Textbook Scanner.exe"
+        run: uv run --locked python scripts\refresh_release_manifest.py --dir "dist\Textbook Scanner"
 
       - name: Install Inno Setup 6.7.3
         run: |
@@ -114,7 +114,7 @@ jobs:
       - name: Build installer and portable ZIP
         run: |
           uv run --locked python scripts\build_installer.py `
-            --exe "dist\Textbook Scanner.exe" `
+            --dir "dist\Textbook Scanner" `
             --compiler "$env:ISCC" `
             --webview2-bootstrapper "$env:WEBVIEW2_BOOTSTRAPPER" `
             --output "dist\release"

@@ -11,6 +11,13 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+from release_payload import (
+    payload_file_count,
+    payload_files,
+    payload_sha256,
+    validate_payload_dir,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -21,7 +28,13 @@ def sha256(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument(
+        "--dir",
+        dest="app_dir",
+        type=Path,
+        required=True,
+        help="Verified PyInstaller one-folder output directory",
+    )
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--webview2-bootstrapper", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/release")
@@ -34,11 +47,17 @@ def main():
     ]["version"]
     if version != manifest["version"] or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise SystemExit("Source version and verified release manifest must agree")
-    exe, bootstrapper = args.exe.resolve(), args.webview2_bootstrapper.resolve()
-    if sha256(exe) != manifest["app_sha256"]:
+    app_dir, bootstrapper = args.app_dir.resolve(), args.webview2_bootstrapper.resolve()
+    try:
+        validate_payload_dir(app_dir)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if payload_sha256(app_dir) != manifest["app_sha256"] or payload_file_count(
+        app_dir
+    ) != manifest.get("app_files"):
         raise SystemExit(
-            "App executable does not match the tested release checksum "
-            "(run scripts/refresh_release_manifest.py --exe <built exe> first)"
+            "App payload does not match the tested release checksum "
+            "(run scripts/refresh_release_manifest.py --dir <built app folder> first)"
         )
     # Verify Authenticode as well as the independently pinned app checksum.
     # Pass the path through the environment instead of PowerShell command interpolation.
@@ -59,7 +78,7 @@ def main():
         [
             str(args.compiler.resolve()),
             f"/DAppVersion={version}",
-            f"/DAppExe={exe}",
+            f"/DAppDir={app_dir}",
             f"/DBootstrapper={bootstrapper}",
             f"/DOutputDirectory={output}",
             str(ROOT / "packaging/windows.iss"),
@@ -70,7 +89,8 @@ def main():
     with zipfile.ZipFile(
         portable, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
     ) as archive:
-        archive.write(exe, "Textbook Scanner.exe")
+        for rel, path in payload_files(app_dir):
+            archive.write(path, rel)
         for name in ("INSTALLATION.txt", "THIRD-PARTY-NOTICES.txt"):
             archive.write(ROOT / "packaging" / name, name)
         for name in (
@@ -100,6 +120,7 @@ def main():
                 "portable": str(portable),
                 "checksums": str(sums),
                 "app_sha256": manifest["app_sha256"],
+                "app_files": manifest.get("app_files"),
                 "webview2_bootstrapper_sha256": sha256(bootstrapper),
             },
             indent=2,

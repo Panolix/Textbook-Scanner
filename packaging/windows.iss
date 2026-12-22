@@ -1,9 +1,9 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "1.1.8"
+  #define AppVersion "1.1.9"
 #endif
-#ifndef AppExe
-  #error Supply /DAppExe with the verified single-file release executable
+#ifndef AppDir
+  #error Supply /DAppDir with the verified one-folder release directory
 #endif
 #ifndef Bootstrapper
   #error Supply /DBootstrapper with Microsoft's signed WebView2 bootstrapper
@@ -58,7 +58,7 @@ Name: "{app}\data"; Flags: uninsneveruninstall
 Name: "{app}\projects"; Flags: uninsneveruninstall
 
 [Files]
-Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Textbook Scanner.exe"; Flags: ignoreversion
+Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "INSTALLATION.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\docs"; Flags: ignoreversion

@@ -39,6 +39,7 @@ import requests
 import uvicorn
 
 from textbook_scanner import db, settings
+from textbook_scanner.app_lock import AppLock
 from textbook_scanner.desktop_bridge import DesktopAPI
 from textbook_scanner.jobs import manager
 
@@ -246,6 +247,41 @@ def _browser_mode_requested() -> bool:
     )
 
 
+def _focus_existing_window(retries: int = 12, delay: float = 0.25) -> bool:
+    """Bring an already starting/running Windows app window to the front.
+
+    A one-file build takes several seconds to unpack, so clicking the shortcut
+    again is common. The duplicate launch holds no lock and exits after this
+    helper activates the first instance's window (retrying briefly in case its
+    splash window is just appearing).
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        for attempt in range(max(1, retries)):
+            hwnd = user32.FindWindowW(None, "Textbook Scanner")
+            if hwnd:
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+                return True
+            if attempt + 1 < retries:
+                time.sleep(delay)
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _acquire_instance_lock() -> AppLock | None:
+    """Acquire the app lock early, or return None when another instance holds it."""
+    lock = AppLock(settings.DATA_DIR)
+    try:
+        lock.__enter__()
+    except RuntimeError:
+        return None
+    return lock
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -391,18 +427,38 @@ def main() -> None:
         _configure_logging()
         if os.environ.get("TEXTBOOK_SCANNER_PORT", "").strip():
             requested_port = _configured_port()
+        app_lock = _acquire_instance_lock()
     except (OSError, RuntimeError, ValueError) as exc:
         _message_box(
             f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
         )
         return
+    if app_lock is None:
+        # Another launch is already starting or running. Slow one-file startup
+        # makes a second click likely, so activate the existing window instead
+        # of failing later with a misleading startup error.
+        _log("another Textbook Scanner instance is already starting or running")
+        if _focus_existing_window():
+            _log("focused the existing Textbook Scanner window")
+        else:
+            _log("existing window not ready yet; duplicate launch exits")
+        return
+    try:
+        _run_desktop(requested_port)
+    finally:
+        app_lock.__exit__(None, None, None)
+
+
+def _run_desktop(requested_port: int | None) -> None:
     server_socket: socket.socket | None = None
     try:
         # Bind once up front so the port chosen/resolved here is the exact
         # socket uvicorn serves on (no bind/close/re-bind race window).
         server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server_socket.bind(("127.0.0.1", requested_port if requested_port is not None else 0))
+        server_socket.bind(
+            ("127.0.0.1", requested_port if requested_port is not None else 0)
+        )
         port = int(server_socket.getsockname()[1])
     except OSError as exc:
         if server_socket is not None:
@@ -415,6 +471,10 @@ def main() -> None:
         )
         return
     from textbook_scanner.main import app
+
+    # desktop.main() already holds the process-wide data-folder lock; keep it
+    # for the whole server lifetime instead of re-acquiring it in lifespan().
+    app.state.lock_preacquired = True
 
     url = f"http://127.0.0.1:{port}"
     _log(f"starting local server on {url}")

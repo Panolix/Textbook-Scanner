@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -34,7 +34,15 @@ from .versions import model_identity, runtime_versions
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.ensure_dirs()
-    with AppLock(settings.DATA_DIR):
+    # The desktop entry point acquires the data-folder lock before importing
+    # the app so duplicate launches can focus the running window instead of
+    # racing through startup; direct server/test runs still lock here.
+    lock = (
+        nullcontext()
+        if getattr(app.state, "lock_preacquired", False)
+        else AppLock(settings.DATA_DIR)
+    )
+    with lock:
         db.init_db()
         db.fail_running_jobs()
         try:
@@ -59,9 +67,7 @@ app.add_middleware(
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault(
-        "Content-Security-Policy", "frame-ancestors 'none'"
-    )
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
@@ -87,9 +93,14 @@ async def same_origin_edits(request: Request, call_next):
         origin = request.headers.get("origin")
         if origin:
             parsed = urlsplit(origin)
-            if (parsed.scheme, parsed.netloc) != (request.url.scheme, request.url.netloc):
+            if (parsed.scheme, parsed.netloc) != (
+                request.url.scheme,
+                request.url.netloc,
+            ):
                 return JSONResponse(
-                    {"detail": "Cross-origin changes to the local scanner are not allowed"},
+                    {
+                        "detail": "Cross-origin changes to the local scanner are not allowed"
+                    },
                     status_code=403,
                 )
     return await call_next(request)

@@ -86,16 +86,17 @@ uv sync --locked
 uv run --locked python scripts\models.py --download
 uv run --locked python -m unittest discover -s tests -v
 
-# Build the single-file payload and refresh the verified manifest hash
-uv run --locked pyinstaller --noconfirm --clean TextbookScannerOneFile.spec
+# Build the one-folder payload (fast native startup: nothing is unpacked to %TEMP%
+# on launch) and refresh the verified manifest hash
+uv run --locked pyinstaller --noconfirm --clean TextbookScanner.spec
 uv run --locked python scripts\refresh_release_manifest.py `
-  --exe 'dist\Textbook Scanner.exe'
+  --dir 'dist\Textbook Scanner'
 uv run --locked python scripts\packaged_regression.py `
-  --exe 'dist\Textbook Scanner.exe'
+  --exe 'dist\Textbook Scanner\Textbook Scanner.exe'
 
 # Build the Inno Setup installer + portable ZIP + SHA256SUMS.txt
 uv run --locked python scripts\build_installer.py `
-  --exe 'dist\Textbook Scanner.exe' `
+  --dir 'dist\Textbook Scanner' `
   --compiler 'C:\Users\panag\AppData\Local\Programs\Inno Setup 6\ISCC.exe' `
   --webview2-bootstrapper 'C:\Users\panag\AppData\Local\Temp\opencode\MicrosoftEdgeWebview2Setup.exe' `
   --output dist\release
@@ -125,7 +126,7 @@ The workflow:
 1. checks the tag against `pyproject.toml`;
 2. installs the locked environment and pinned model assets;
 3. runs the source regressions;
-4. builds the single-file payload with PyInstaller;
+4. builds the one-folder payload with PyInstaller;
 5. refreshes `packaging/release-manifest.json` with the CI payload hash;
 6. installs pinned Inno Setup 6.7.3 and the Microsoft WebView2 bootstrapper;
 7. builds `TextbookScanner-<version>-windows-x64-setup.exe` (plus a local portable

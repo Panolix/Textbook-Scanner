@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -241,9 +242,14 @@ def main():
         assert len(reader.pages) == expected
         chars = [len(p.extract_text() or "") for p in reader.pages]
         assert sum(chars) > 4000
-        report = requests.get(
-            f"{base}/projects/{pid}/output/report.json", timeout=15
-        ).json()
+        with sqlite3.connect(root / "data/app.db") as connection:
+            row = connection.execute(
+                "SELECT root_dir FROM projects WHERE id = ?", (pid,)
+            ).fetchone()
+        assert row is not None, "project row missing from packaged database"
+        report = json.loads(
+            (Path(row[0]) / "out" / "report.json").read_text(encoding="utf-8")
+        )
         assert all(not p["missing_phrases"] for p in report["pages"])
         html = requests.get(f"{base}/projects/{pid}", timeout=15).text
         assert "Choose folder" in html and "Review pages" in html

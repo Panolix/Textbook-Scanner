@@ -15,6 +15,7 @@ from pathlib import Path
 
 import requests
 from packaged_regression import owned_windows
+from release_payload import payload_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -92,7 +93,9 @@ def main():
         subprocess.run(
             [str(installer), *options, f"/LOG={root / (phase + '.log')}"], check=True
         )
-        assert sha256(install / "Textbook Scanner.exe") == payload["app_sha256"]
+        assert payload_sha256(install) == payload["app_sha256"], (
+            f"{phase} did not install the verified payload"
+        )
         assert all((install / rel).is_file() for rel in license_docs), (
             f"{phase} did not install bundled license docs"
         )
@@ -152,6 +155,7 @@ def main():
         check=True,
     )
     assert not exe.exists(), "Uninstall left the application binary"
+    assert not (install / "_internal").exists(), "Uninstall left the app runtime"
     assert all(
         path.is_file() and sha256(path) == digest
         for path, digest in before_uninstall.items()
