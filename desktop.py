@@ -35,9 +35,6 @@ import traceback
 import webbrowser
 from pathlib import Path
 
-import requests
-import uvicorn
-
 from textbook_scanner import db, settings
 from textbook_scanner.app_lock import AppLock
 from textbook_scanner.desktop_bridge import DesktopAPI
@@ -248,28 +245,102 @@ def _browser_mode_requested() -> bool:
 
 
 def _focus_existing_window(retries: int = 12, delay: float = 0.25) -> bool:
-    """Bring an already starting/running Windows app window to the front.
+    """Bring an already starting/running desktop app window to the front.
 
-    A one-file build takes several seconds to unpack, so clicking the shortcut
-    again is common. The duplicate launch holds no lock and exits after this
-    helper activates the first instance's window (retrying briefly in case its
-    splash window is just appearing).
+    A duplicate launch while the first instance is still starting or running
+    exits after activating the existing window. Windows locates the app by its
+    window title; macOS activates the process that holds the app lock, which
+    works while its splash window is still appearing.
     """
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32
+            for attempt in range(max(1, retries)):
+                hwnd = user32.FindWindowW(None, "Textbook Scanner")
+                if hwnd:
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    user32.SetForegroundWindow(hwnd)
+                    return True
+                if attempt + 1 < retries:
+                    time.sleep(delay)
+        except Exception:  # noqa: BLE001
+            return False
         return False
-    try:
-        user32 = ctypes.windll.user32
-        for attempt in range(max(1, retries)):
-            hwnd = user32.FindWindowW(None, "Textbook Scanner")
-            if hwnd:
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(hwnd)
-                return True
-            if attempt + 1 < retries:
-                time.sleep(delay)
-    except Exception:  # noqa: BLE001
-        return False
+    if sys.platform == "darwin":
+        return _activate_macos_window(retries=retries, delay=delay)
     return False
+
+
+def _pid_file_path() -> Path:
+    return settings.DATA_DIR / "desktop.pid"
+
+
+def _write_pid_file() -> None:
+    try:
+        _pid_file_path().write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_pid_file() -> None:
+    try:
+        path = _pid_file_path()
+        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _macos_activate_script(pid: int) -> str:
+    # AppKit's NSRunningApplication activates the exact lock-holding process
+    # without Apple Events or Accessibility permissions. Options value 3 is
+    # NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps.
+    return (
+        "ObjC.import('AppKit');"
+        f"const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});"
+        "if (!app || app.isNil()) { 'false' } "
+        "else { app.activateWithOptions(3) ? 'true' : 'false' }"
+    )
+
+
+def _activate_macos_window(retries: int, delay: float) -> bool:
+    for attempt in range(max(1, retries)):
+        try:
+            pid = int(_pid_file_path().read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            pid = None
+        if pid is not None:
+            try:
+                result = subprocess.run(
+                    [
+                        "/usr/bin/osascript",
+                        "-l",
+                        "JavaScript",
+                        "-e",
+                        _macos_activate_script(pid),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                )
+                if result.returncode == 0 and result.stdout.strip() == "true":
+                    return True
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if attempt + 1 < retries:
+            time.sleep(delay)
+    return False
+
+
+def _load_server_app():
+    """Import the FastAPI app lazily so the splash window paints first."""
+    from textbook_scanner.main import app
+
+    # desktop.main() already holds the process-wide data-folder lock; keep it
+    # for the whole server lifetime instead of re-acquiring it in lifespan().
+    app.state.lock_preacquired = True
+    return app
 
 
 def _acquire_instance_lock() -> AppLock | None:
@@ -311,6 +382,8 @@ def _wait_for_server(
     server_errors: list[BaseException],
     timeout: float = 30.0,
 ) -> None:
+    import requests
+
     deadline = time.time() + timeout
     probe = url.rstrip("/") + "/healthz"
     while time.time() < deadline:
@@ -434,18 +507,21 @@ def main() -> None:
         )
         return
     if app_lock is None:
-        # Another launch is already starting or running. Slow one-file startup
-        # makes a second click likely, so activate the existing window instead
-        # of failing later with a misleading startup error.
+        # Another launch is already starting or running. Activate the existing
+        # window instead of failing later with a misleading startup error.
         _log("another Textbook Scanner instance is already starting or running")
         if _focus_existing_window():
             _log("focused the existing Textbook Scanner window")
         else:
             _log("existing window not ready yet; duplicate launch exits")
         return
+    if sys.platform == "darwin":
+        _write_pid_file()
     try:
         _run_desktop(requested_port)
     finally:
+        if sys.platform == "darwin":
+            _clear_pid_file()
         app_lock.__exit__(None, None, None)
 
 
@@ -470,31 +546,17 @@ def _run_desktop(requested_port: int | None) -> None:
             f"Textbook Scanner could not start.\n\n{exc}\n\nUse a writable app folder, and close any other instance first."
         )
         return
-    from textbook_scanner.main import app
-
-    # desktop.main() already holds the process-wide data-folder lock; keep it
-    # for the whole server lifetime instead of re-acquiring it in lifespan().
-    app.state.lock_preacquired = True
-
     url = f"http://127.0.0.1:{port}"
-    _log(f"starting local server on {url}")
 
     server_done = threading.Event()
     server_errors: list[BaseException] = []
-    server = uvicorn.Server(
-        uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=port,
-            log_level="warning",
-            access_log=False,
-            log_config=None,
-            timeout_graceful_shutdown=2.0,
-        )
-    )
+    server_lock = threading.Lock()
+    server = None
+    server_thread: threading.Thread | None = None
 
     def serve() -> None:
         try:
+            assert server is not None
             server.run(sockets=[server_socket])
         except BaseException as exc:  # noqa: BLE001
             server_errors.append(exc)
@@ -507,7 +569,31 @@ def _run_desktop(requested_port: int | None) -> None:
                     pass
             server_done.set()
 
-    server_thread = threading.Thread(target=serve, name="textbook-server", daemon=True)
+    def start_server() -> None:
+        """Import the server app and start uvicorn, after the splash is visible."""
+        nonlocal server, server_thread
+        with server_lock:
+            if server is not None:
+                return
+            app = _load_server_app()
+            import uvicorn
+
+            _log(f"starting local server on {url}")
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    host="127.0.0.1",
+                    port=port,
+                    log_level="warning",
+                    access_log=False,
+                    log_config=None,
+                    timeout_graceful_shutdown=2.0,
+                )
+            )
+            server_thread = threading.Thread(
+                target=serve, name="textbook-server", daemon=True
+            )
+            server_thread.start()
 
     def stop_camera() -> None:
         """Stop camera preview / restore camera props before tearing down the server."""
@@ -520,11 +606,18 @@ def _run_desktop(requested_port: int | None) -> None:
 
     def stop_server(timeout: float = 10.0) -> None:
         """Ask uvicorn to exit so FastAPI lifespan cleanup runs, then wait briefly."""
-        server.should_exit = True
-        if server_thread.is_alive() and threading.current_thread() is not server_thread:
-            server_thread.join(timeout)
+        active_server = server
+        if active_server is None:
+            return
+        active_server.should_exit = True
+        active_thread = server_thread
+        if (
+            active_thread is not None
+            and active_thread.is_alive()
+            and threading.current_thread() is not active_thread
+        ):
+            active_thread.join(timeout)
 
-    server_thread.start()
     autoclose = _autoclose_seconds()
     use_browser = _browser_mode_requested()
     window = None
@@ -552,6 +645,7 @@ def _run_desktop(requested_port: int | None) -> None:
 
     def boot_ui() -> None:
         try:
+            start_server()
             _wait_for_server(url, server_done, server_errors)
             window.load_url(url)
             loaded.set()
@@ -620,6 +714,7 @@ def _run_desktop(requested_port: int | None) -> None:
         _log("browser mode requested via TEXTBOOK_SCANNER_BROWSER")
 
     try:
+        start_server()
         _serve_in_browser(url, server_done, server_errors)
     except Exception as exc:  # noqa: BLE001
         _log("browser fallback failed:\n" + traceback.format_exc())
