@@ -1,6 +1,6 @@
 # Textbook Scanner — historical handoff (pre-reset 1.6.3)
 
-> **Historical / pre-reset snapshot.** This handoff covers the pre-reset `1.x` line up to **1.6.3** (2026-12-18). The public version line was subsequently reset to `1.0.0` (current release: **1.1.11**). For current state see [`../README.md`](../README.md), [`RELEASE_1.1.11.md`](RELEASE_1.1.11.md), [`PLATFORMS.md`](PLATFORMS.md), and [`INSTALLER.md`](INSTALLER.md). Pre-reset release notes live in `docs/releases-archive/`.
+> **Historical / pre-reset snapshot.** This handoff covers the pre-reset `1.x` line up to **1.6.3** (2026-12-18). The public version line was subsequently reset to `1.0.0` (current release: **1.1.12**). For current state see [`../README.md`](../README.md), [`RELEASE_1.1.12.md`](RELEASE_1.1.12.md), [`PLATFORMS.md`](PLATFORMS.md), and [`INSTALLER.md`](INSTALLER.md). Pre-reset release notes live in `docs/releases-archive/`.
 
 Updated 2026-12-18. Pre-reset release: **1.6.3** (`v1.6.3`, building on `v1.6.2` / `v1.6.1` / `v1.6.0`):
 - Release 1.6.3 applies the deep-audit fixes, bundles `fuji-tether` **0.3.10** (wheel `fuji_tether-0.3.10-py3-none-any.whl`, SHA-256 `9ac559ae4d754e4839913cc089ed8a3669f7da3a33daf4a71255550575058d16`), refreshes dependencies, and hardens packaging/release workflows while leaving OCR/dewarp/detection thresholds and raw transports unchanged. See `docs/releases-archive/RELEASE_1.6.3.md`.
