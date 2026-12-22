@@ -4,32 +4,43 @@ Textbook Scanner © 2025-2026 Panagiotis Smponias.
 Licensed under CC BY-NC-SA 4.0 (see LICENSE and NOTICE in docs).
 
 Embedded packages, fonts and models retain their upstream licences and
-notices. Full details and links are in docs/THIRD_PARTY_LICENSES.md. Python
-package licence/metadata files are collected by the Python release build
-where available. This notice is not a replacement licence grant for those
-components.
+notices. Full details and links are in docs/THIRD_PARTY_LICENSES.md. Full
+license texts are in docs/licenses/ (and packaging/licenses/ in the source
+tree). Python package licence/metadata files are collected by the release
+build into docs/licenses/python/. This notice is not a replacement licence
+grant for those components.
 
 Key components:
 Python (PSF License): https://www.python.org/
 OpenCV (Apache-2.0): https://opencv.org/
 OCRmyPDF (MPL-2.0): https://github.com/ocrmypdf/OCRmyPDF
+fpdf2 (LGPL-3.0-only): https://github.com/py-pdf/fpdf2
+img2pdf (LGPL-3.0): https://gitlab.mister-muffin.de/josch/img2pdf
+uharfbuzz (Apache-2.0): https://github.com/harfbuzz/uharfbuzz
 RapidOCR (Apache-2.0) and PP-OCR models: https://github.com/RapidAI/RapidOCR
 ONNX Runtime (MIT): https://github.com/microsoft/onnxruntime
 Pillow (MIT-CMU): https://python-pillow.org/
-img2pdf (LGPL-3.0): https://gitlab.mister-muffin.de/josch/img2pdf
 pypdf (BSD-3-Clause): https://github.com/py-pdf/pypdf
 pypdfium2/PDFium (BSD-3-Clause/Apache-2.0): https://github.com/pypdfium2-team/pypdfium2
 pikepdf (MPL-2.0): https://github.com/pikepdf/pikepdf
 pywebview (BSD-3-Clause): https://github.com/r0x0r/pywebview
+QtPy (MIT) and, on Linux native-window builds, PySide6/Qt 6/Qt WebEngine (LGPL-3.0 or GPL-3.0/commercial): https://doc.qt.io/qtforpython-6/
+PyInstaller (GPL-2.0-or-later with bootloader exception, build-time only): https://pyinstaller.org/
 Inter font (SIL OFL 1.1, © 2016 The Inter Project Authors): https://github.com/rsms/inter
-UVDoc (MIT): https://github.com/tanguymagne/UVDoc
-UVDoc ONNX export: https://huggingface.co/fredcallagan/uvdoc-grid-onnx
-SyntheticDoc (MIT): https://igl.ethz.ch/projects/SyntheticDoc/
+UVDoc (MIT, Copyright (c) 2023 Tanguy MAGNE): https://github.com/tanguymagne/UVDoc
+UVDoc ONNX export (Apache-2.0): https://huggingface.co/fredcallagan/uvdoc-grid-onnx
+SyntheticDoc (MIT, Copyright (c) 2026 Tanguy MAGNE): https://igl.ethz.ch/projects/SyntheticDoc/
 PP-DocLayoutV4 (Apache-2.0): https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx
+MediaPipe palm/handpose models via OpenCV Zoo (Apache-2.0): https://github.com/opencv/opencv_zoo
+DocQuadNet-256 EntropIA / MakeACopy (Apache-2.0): https://huggingface.co/agusnieto77/docquadnet-256-entropia
 Tesseract language data (Apache-2.0): https://github.com/tesseract-ocr/tessdata_best
 English fast language data: https://github.com/tesseract-ocr/tessdata_fast
 fuji-tether Camera-tab engine (CC BY-NC-SA 4.0, same author): bundled wheel `packaging/tether/fuji_tether-1.0.2-py3-none-any.whl`
 cv2-enumerate-cameras (MIT): https://github.com/opencv/cv2-enumerate-cameras
+
+The LGPL-3.0 and GPL-3.0 license texts are included at docs/licenses/.
+fpdf (fpdf2) and img2pdf are shipped as replaceable loose Python modules in
+the one-folder build; see docs/THIRD_PARTY_LICENSES.md for details.
 
 The installer includes Microsoft's signed WebView2 Evergreen bootstrapper.
 The Runtime is distributed and serviced by Microsoft under its own terms:

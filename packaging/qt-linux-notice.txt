@@ -18,12 +18,17 @@ Scanner interface in a native desktop window.
 
 A copy of the LGPL-3.0 license text is included in `docs/licenses/LGPL-3.0.txt`
 in packaged builds and in `packaging/licenses/LGPL-3.0.txt` in the source tree.
+The GNU GPL version 3 text (which LGPL-3.0 incorporates by reference) is in
+`docs/licenses/GPL-3.0.txt`. Any Qt/PySide6 licence files shipped in the wheels
+are collected at build time into `docs/licenses/qt/` and
+`docs/licenses/python/`.
 
 The Qt/PySide6 shared libraries are bundled as separate, replaceable shared
 objects (DLL/so/dylib) inside the application folder so that a user may replace
 or relink them with a modified, interface-compatible version, as permitted by
 the LGPL. The application's own source is available in this repository under
-CC BY-NC-SA 4.0; the Qt/PySide6 components remain under their own licenses.
+CC BY-NC-SA 4.0; the Qt/PySide6 components remain under their own licenses and
+are not restricted by that license.
 
 Windows builds use Microsoft Edge WebView2 (system runtime), and macOS builds
 use the system WKWebView/PyObjC frameworks; those platform webviews are not

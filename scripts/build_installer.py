@@ -105,6 +105,9 @@ def main():
             ROOT / "src/textbook_scanner/static/fonts/LICENSE.txt",
             "Inter-LICENSE.txt",
         )
+        for license_file in sorted((ROOT / "packaging/licenses").iterdir()):
+            if license_file.is_file():
+                archive.write(license_file, f"licenses/{license_file.name}")
         archive.write(ROOT / f"docs/RELEASE_{version}.md", "RELEASE_NOTES.md")
     installer = output / f"TextbookScanner-{version}-windows-x64-setup.exe"
     sums = output / "SHA256SUMS.txt"

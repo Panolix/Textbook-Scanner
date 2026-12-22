@@ -95,9 +95,9 @@ Useful environment variables: `TEXTBOOK_SCANNER_HOME` (isolated app state), `TEX
 
 ## Documentation
 
-- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.1.10](docs/RELEASE_1.1.10.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
+- [Platforms and limits](docs/PLATFORMS.md) · [Windows installer](docs/INSTALLER.md) · [Release notes for 1.1.11](docs/RELEASE_1.1.11.md) · [Release history](https://github.com/Panolix/Textbook-Scanner/releases)
 - [Third-party licenses](THIRD_PARTY_LICENSES.md)
 
 ## License
 
-Textbook Scanner is source-available under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) — see [LICENSE](LICENSE). Copyright © 2025–2026 Panagiotis Smponias. Non-commercial use requires attribution, a link back to this repository, disclosure of changes and share-alike licensing. Commercial use requires a paid license — see [COMMERCIAL.md](COMMERCIAL.md). See [NOTICE](NOTICE) and [CLA.md](CLA.md).
+Textbook Scanner is source-available under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) — see [LICENSE](LICENSE). Copyright © 2025–2026 Panagiotis Smponias. Non-commercial use requires attribution, a link back to this repository, disclosure of changes and share-alike licensing. Commercial use requires a paid license — see [COMMERCIAL.md](COMMERCIAL.md). See [NOTICE](NOTICE) and [CLA.md](CLA.md). Bundled third-party components keep their own licenses (including LGPL-3.0 for `fpdf2`, `img2pdf` and Linux Qt/PySide6); full texts and notices are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and shipped in `docs/licenses/` in every release.

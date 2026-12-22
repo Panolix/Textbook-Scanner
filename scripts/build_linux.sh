@@ -42,8 +42,9 @@ for doc in LICENSE NOTICE COMMERCIAL.md CLA.md THIRD_PARTY_LICENSES.md; do
   fi
 done
 mkdir -p "$STAGE/licenses"
-cp packaging/licenses/LGPL-3.0.txt "$STAGE/licenses/"
+cp -R packaging/licenses/. "$STAGE/licenses/"
 cp packaging/qt-linux-notice.txt "$STAGE/"
+cp packaging/THIRD-PARTY-NOTICES.txt "$STAGE/"
 
 write_desktop_file() {
   local executable="$1"
@@ -113,7 +114,7 @@ for doc in LICENSE NOTICE COMMERCIAL.md CLA.md THIRD_PARTY_LICENSES.md; do
   [[ -f "$doc" ]] && cp "$doc" "$DEB_ROOT/usr/share/doc/textbook-scanner/"
 done
 cp packaging/qt-linux-notice.txt "$DEB_ROOT/usr/share/doc/textbook-scanner/"
-cp packaging/licenses/LGPL-3.0.txt "$DEB_ROOT/usr/share/doc/textbook-scanner/"
+cp -R packaging/licenses/. "$DEB_ROOT/usr/share/doc/textbook-scanner/"
 INSTALLED_SIZE="$(du -sk "$DEB_ROOT/opt" | cut -f1)"
 cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: textbook-scanner
@@ -151,7 +152,7 @@ for doc in LICENSE NOTICE COMMERCIAL.md CLA.md THIRD_PARTY_LICENSES.md; do
   [[ -f "$doc" ]] && cp "$doc" "$APP_DIR/usr/share/doc/textbook-scanner/"
 done
 cp packaging/qt-linux-notice.txt "$APP_DIR/usr/share/doc/textbook-scanner/"
-cp packaging/licenses/LGPL-3.0.txt "$APP_DIR/usr/share/doc/textbook-scanner/"
+cp -R packaging/licenses/. "$APP_DIR/usr/share/doc/textbook-scanner/"
 cat > "$APP_DIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
@@ -190,7 +191,7 @@ if command -v rpmbuild >/dev/null 2>&1; then
     [[ -f "$doc" ]] && cp "$doc" "$RPM_TOP/root/usr/share/doc/textbook-scanner/"
   done
   cp packaging/qt-linux-notice.txt "$RPM_TOP/root/usr/share/doc/textbook-scanner/"
-  cp packaging/licenses/LGPL-3.0.txt "$RPM_TOP/root/usr/share/doc/textbook-scanner/"
+  cp -R packaging/licenses/. "$RPM_TOP/root/usr/share/doc/textbook-scanner/"
   cat > "$RPM_TOP/SPECS/textbook-scanner.spec" <<EOF
 %global debug_package %{nil}
 %global __os_install_post %{nil}

@@ -23,8 +23,18 @@ packaging steps.
 The installer displays the CC BY-NC-SA 4.0 license page and installs `LICENSE`,
 `NOTICE`, `COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`,
 `THIRD-PARTY-NOTICES.txt`, `RELEASE_NOTES.md` and `fonts/Inter-LICENSE.txt`
-under `{app}\docs\`. The same legal/notice files are included in the portable
-ZIP, and the key documents are embedded in PyInstaller `docs/` resources.
+under `{app}\docs\`. The `docs\licenses\` folder carries the full LGPL-3.0,
+GPL-3.0, Apache-2.0, MPL-2.0 and model license texts plus the Python package
+notices collected at build time. The same legal/notice files are included in
+the portable ZIP, and the key documents are embedded in PyInstaller `docs/`
+resources.
+
+`fpdf` (`fpdf2`) and `img2pdf` (LGPL-3.0) are collected as loose `.py` modules
+in the one-folder `_internal` directory (PyInstaller `module_collection_mode`
+`pyz+py`) instead of only inside the PYZ archive, so they remain replaceable as
+required by the LGPL. On Linux native-window builds the Qt/PySide6 shared
+libraries are likewise separate replaceable shared objects. No processing
+code or data changes are involved.
 
 ## Install, upgrade and uninstall
 

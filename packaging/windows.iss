@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "1.1.10"
+  #define AppVersion "1.1.11"
 #endif
 #ifndef AppDir
   #error Supply /DAppDir with the verified one-folder release directory
@@ -66,6 +66,8 @@ Source: "..\NOTICE"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\COMMERCIAL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\CLA.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "licenses\*"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "qt-linux-notice.txt"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\src\textbook_scanner\static\fonts\LICENSE.txt"; DestDir: "{app}\docs\fonts"; DestName: "Inter-LICENSE.txt"; Flags: ignoreversion
 Source: "..\docs\RELEASE_{#AppVersion}.md"; DestDir: "{app}\docs"; DestName: "RELEASE_NOTES.md"; Flags: ignoreversion
 Source: "{#Bootstrapper}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy

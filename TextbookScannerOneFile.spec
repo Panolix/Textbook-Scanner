@@ -16,6 +16,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
+    module_collection_mode={"fpdf": "pyz+py", "img2pdf": "pyz+py"},
     runtime_hooks=[],
     excludes=["matplotlib", "pandas", "scipy", "pytest"],
     noarchive=False,
