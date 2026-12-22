@@ -258,6 +258,11 @@ class CaptureUITests(unittest.TestCase):
         self.assertIn("fuji_tether/detection/document/analysis.py", names)
         self.assertIn("fuji_tether/detection/document/report.py", names)
         self.assertIn("fuji_tether/detection/film35/analyzer.py", names)
+        # v1.0.1 engine additions: capture safety/ledger/HUD/replay + dashboard asset.
+        self.assertIn("fuji_tether/session_ledger.py", names)
+        self.assertIn("fuji_tether/exposure_status.py", names)
+        self.assertIn("fuji_tether/replay_backend.py", names)
+        self.assertIn("fuji_tether/dashboard.html", names)
         self.assertNotIn("fuji_tether/sdk_macos.py", names)
         self.assertNotIn("fuji_tether/sdk_worker.py", names)
         # The old separate single-page profile is gone; book auto-detects both
@@ -269,7 +274,7 @@ class CaptureUITests(unittest.TestCase):
         import fuji_tether
 
         version = tuple(int(part) for part in fuji_tether.__version__.split(".")[:3])
-        self.assertGreaterEqual(version, (0, 3, 4))
+        self.assertGreaterEqual(version, (1, 0, 1))
 
     def test_frozen_bundled_fuji_tether_models_resolve_from_meipass(self):
         from textbook_scanner import settings
@@ -317,6 +322,7 @@ class CaptureUITests(unittest.TestCase):
             Path(__file__).resolve().parents[1] / "scripts/bundle_inputs.py"
         ).read_text(encoding="utf-8")
         self.assertIn('"models" if model["folder"] == "fuji_tether"', bundle_inputs)
+        self.assertIn('collect_all("fuji_tether")', bundle_inputs)
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("FUJI_TETHER_MODELS_DIR", None)
             cls, _err = camera_routes._import_tether()

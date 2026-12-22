@@ -164,7 +164,13 @@ def bundle_inputs(root: Path):
                 if extra_path.is_file():
                     datas.append((str(extra_path), dest))
     if importlib.util.find_spec("fuji_tether") is not None:
-        hidden += collect_submodules("fuji_tether")
+        # Collect the whole runtime package: submodules, package metadata and
+        # data assets (e.g. dashboard.html) so the frozen bundle matches the
+        # bundled wheel.
+        fuji_datas, fuji_bins, fuji_hidden = collect_all("fuji_tether")
+        datas += fuji_datas
+        binaries += fuji_bins
+        hidden += fuji_hidden
         if importlib.util.find_spec("cv2_enumerate_cameras") is not None:
             cam_datas, cam_bins, cam_hidden = collect_all("cv2_enumerate_cameras")
             datas += cam_datas

@@ -1,4 +1,4 @@
-﻿version = 1
+version = 1
 revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
@@ -530,8 +530,8 @@ wheels = [
 
 [[package]]
 name = "fuji-tether"
-version = "1.0.0"
-source = { path = "packaging/tether/fuji_tether-1.0.0-py3-none-any.whl" }
+version = "1.0.1"
+source = { path = "packaging/tether/fuji_tether-1.0.1-py3-none-any.whl" }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
     { name = "numpy" },
@@ -539,7 +539,7 @@ dependencies = [
     { name = "pillow" },
 ]
 wheels = [
-    { filename = "fuji_tether-1.0.0-py3-none-any.whl", hash = "sha256:02320dffe33f1d0bf0724c3db226847c82d0ef54a3de45b39079af72a791cdd2" },
+    { filename = "fuji_tether-1.0.1-py3-none-any.whl", hash = "sha256:e3ec6aa43076630531a151e0ae8b9ceccb78e05466665e268dc5ea85d7cc991c" },
 ]
 
 [package.metadata]
@@ -557,9 +557,10 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0" },
     { name = "pywebview", marker = "extra == 'build'", specifier = ">=6.2.1" },
     { name = "pywebview", marker = "extra == 'desktop'", specifier = ">=6.2.1" },
+    { name = "rawpy", marker = "extra == 'raw'", specifier = ">=0.27" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.8" },
 ]
-provides-extras = ["build", "desktop", "dev", "gphoto2", "onnx", "onnx-directml", "raw-usb"]
+provides-extras = ["build", "desktop", "dev", "gphoto2", "onnx", "onnx-directml", "raw", "raw-usb"]
 
 [[package]]
 name = "h11"
@@ -2312,7 +2313,7 @@ wheels = [
 
 [[package]]
 name = "textbook-scanner"
-version = "1.1.6"
+version = "1.1.7"
 source = { editable = "." }
 dependencies = [
     { name = "cv2-enumerate-cameras" },
@@ -2349,7 +2350,7 @@ dev = [
 requires-dist = [
     { name = "cv2-enumerate-cameras", specifier = ">=1.4.0" },
     { name = "fastapi", specifier = ">=0.168.3" },
-    { name = "fuji-tether", path = "packaging/tether/fuji_tether-1.0.0-py3-none-any.whl" },
+    { name = "fuji-tether", path = "packaging/tether/fuji_tether-1.0.1-py3-none-any.whl" },
     { name = "img2pdf", specifier = ">=0.6.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "numpy", specifier = ">=2.5.5" },
