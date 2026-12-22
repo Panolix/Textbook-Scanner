@@ -258,10 +258,12 @@ class CaptureUITests(unittest.TestCase):
         self.assertIn("fuji_tether/detection/document/analysis.py", names)
         self.assertIn("fuji_tether/detection/document/report.py", names)
         self.assertIn("fuji_tether/detection/film35/analyzer.py", names)
-        # v1.0.1 engine additions: capture safety/ledger/HUD/replay + dashboard asset.
+        # v1.0.1+ engine additions: capture safety/ledger/HUD/replay + dashboard asset.
         self.assertIn("fuji_tether/session_ledger.py", names)
         self.assertIn("fuji_tether/exposure_status.py", names)
         self.assertIn("fuji_tether/replay_backend.py", names)
+        self.assertIn("fuji_tether/raw_probe.py", names)
+        self.assertIn("fuji_tether/flat_field.py", names)
         self.assertIn("fuji_tether/dashboard.html", names)
         self.assertNotIn("fuji_tether/sdk_macos.py", names)
         self.assertNotIn("fuji_tether/sdk_worker.py", names)
@@ -274,7 +276,7 @@ class CaptureUITests(unittest.TestCase):
         import fuji_tether
 
         version = tuple(int(part) for part in fuji_tether.__version__.split(".")[:3])
-        self.assertGreaterEqual(version, (1, 0, 1))
+        self.assertGreaterEqual(version, (1, 0, 2))
 
     def test_frozen_bundled_fuji_tether_models_resolve_from_meipass(self):
         from textbook_scanner import settings
