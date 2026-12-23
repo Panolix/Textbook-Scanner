@@ -16,7 +16,13 @@ from ..jobs import ProjectBusy, manager
 from ..pipeline.calibration import geometry_path
 from ..pipeline.import_images import load_rgb
 from ..pipeline.page_geometry import normalize_quad_fraction
-from ..provenance import dewarp_paths, output_pages, parse_json, read_json
+from ..provenance import (
+    dewarp_paths,
+    is_reference_page,
+    output_pages,
+    parse_json,
+    read_json,
+)
 from .shared import PageEdit, _save_manifest, published_ocr_checks, templates
 
 router = APIRouter()
@@ -154,6 +160,7 @@ def page_metadata(project_id: int, page_no: int):
         "status": page["status"],
         "flags": [flag for flag in (page["flags"] or "").split(",") if flag],
         "excluded": bool(page["excluded"]),
+        "reference": is_reference_page(project, page),
         "approved": bool(page["approved"]),
         "rotation": page["rotation_override"],
         "crop": crop,

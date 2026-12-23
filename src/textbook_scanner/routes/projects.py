@@ -23,6 +23,7 @@ from ..pipeline.import_images import import_images
 from ..provenance import (
     curl_enabled,
     import_config,
+    is_reference_page,
     ocr_comparison_key,
     output_pages,
     read_json,
@@ -312,10 +313,12 @@ def project_detail(request: Request, project_id: int):
         else None
     )
     comparison_samples = _build_comparison_samples(comparison_valid, out_dir)
+    included_pages = output_pages(project, pages)
     flagged_page_nos = [
         p["page_no"]
         for p in pages
         if not p["excluded"]
+        and not is_reference_page(project, p)
         and not p["approved"]
         and (
             ocr_checks.get(p["page_no"], {}).get("warning") in ("no_text", "low_text")
@@ -353,7 +356,7 @@ def project_detail(request: Request, project_id: int):
             "comparison_samples": comparison_samples,
             "comparison_current": comparison_current,
             "ocr_checks": ocr_checks,
-            "included_count": sum(not p["excluded"] for p in pages),
+            "included_count": len(included_pages),
             "flagged_count": len(flagged_page_nos),
             "flagged_sample_str": ", ".join(str(n) for n in flagged_page_nos[:10]),
             "reference_wb_only_count": sum(

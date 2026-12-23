@@ -259,17 +259,25 @@ def prep_key(project, page, *, calibration_hash=...) -> str:
     )
 
 
+def is_reference_page(project, page) -> bool:
+    """True when a page is the active calibration reference, not book content."""
+    if project["flatfield_path"]:
+        reference = (
+            project["flatfield_hash"] if "flatfield_hash" in project.keys() else ""
+        )
+        return bool(reference) and (page["original_hash"] or "") == reference
+    return (
+        bool(project["flatfield_page"]) and project["flatfield_page"] == page["page_no"]
+    )
+
+
 def output_pages(project, pages=None):
     if pages is None:
         pages = db.list_pages(project["id"])
     return [
         page
         for page in pages
-        if not page["excluded"]
-        and not (
-            not project["flatfield_path"]
-            and project["flatfield_page"] == page["page_no"]
-        )
+        if not page["excluded"] and not is_reference_page(project, page)
     ]
 
 

@@ -20,6 +20,7 @@ from ..provenance import (
     checkpoint,
     curl_enabled,
     file_hash,
+    is_reference_page,
     prep_key,
     project_for_job,
     read_json,
@@ -1168,7 +1169,7 @@ def preprocess_project(project_id: int, ctx: JobContext) -> None:
             ctx.log(f"Page {page_no}: explicitly excluded")
             done += 1
             continue
-        if reference_page and page_no == int(reference_page):
+        if is_reference_page(project, page):
             db.update_page(
                 page["id"],
                 status="reference",

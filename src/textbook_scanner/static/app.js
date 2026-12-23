@@ -320,7 +320,7 @@
     if (ocrTextBox && ocrPanel) {
       const txt = (data.ocr_text || '').trim();
       ocrTextBox.textContent = txt || 'No searchable text extracted yet for this page.';
-      ocrPanel.classList.toggle('hidden', data.excluded);
+      ocrPanel.classList.toggle('hidden', data.excluded || data.reference);
     }
     document.getElementById('split-controls').classList.toggle('hidden', data.side === 'single');
     document.querySelector('[data-review-edit="exclude"]').textContent = data.excluded ? 'Include in PDF' : 'Exclude from PDF';
@@ -450,13 +450,14 @@
       const data = await responseJSON(await fetch(`/api/projects/${card.dataset.projectId}/pages/${card.dataset.pageNo}`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
       }));
-      card.dataset.attention = String(!data.excluded && !data.approved && (data.status === 'error' || Boolean(data.ocr_check?.warning) || data.flags.some(flag => warnings.test(flag))));
-      card.dataset.excluded = String(data.excluded);
-      card.classList.toggle('is-excluded', data.excluded);
+      const effectivelyExcluded = Boolean(data.excluded || data.reference);
+      card.dataset.attention = String(!effectivelyExcluded && !data.approved && (data.status === 'error' || Boolean(data.ocr_check?.warning) || data.flags.some(flag => warnings.test(flag))));
+      card.dataset.excluded = String(effectivelyExcluded);
+      card.classList.toggle('is-excluded', effectivelyExcluded);
       const meta = card.querySelector('.page-meta');
       const label = document.createElement('span');
       label.className = 'badge';
-      label.textContent = data.excluded ? 'Excluded' : data.approved ? 'Approved' : 'Edits saved';
+      label.textContent = data.reference ? 'Reference page' : data.excluded ? 'Excluded' : data.approved ? 'Approved' : 'Edits saved';
       meta.replaceChildren(label);
       if (action === 'up' || action === 'down') {
         const sibling = action === 'up' ? card.previousElementSibling : card.nextElementSibling;

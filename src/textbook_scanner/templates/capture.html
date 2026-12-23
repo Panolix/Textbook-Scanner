@@ -508,7 +508,6 @@
           sdk_transport: conn.sdk_transport,
           wifi_ip: wifiIpInput ? wifiIpInput.value.trim() : "",
           capture_format: formatSel.value,
-          split_spreads: true,
           enabled: enabledChk.checked,
           auto_refocus: refocusChk.checked,
           auto_capture: autoChk.checked,
@@ -609,7 +608,6 @@
       body: JSON.stringify({
         project_id: projectId(),
         capture_format: formatSel.value,
-        split_spreads: true,
         enabled: enabledChk.checked,
         auto_refocus: refocusChk.checked,
         auto_capture: autoChk.checked,

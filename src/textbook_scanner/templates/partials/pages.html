@@ -17,14 +17,16 @@
       {% set all_flags = page['flags'].split(',') if page['flags'] else [] %}
       {% set warn_flags = all_flags | select('attention') | list %}
       {% set shown_warns = warn_flags if not page['approved'] else (warn_flags | select('equalto', 'error') | list) %}
+      {% set reference_page = is_reference_page(project, page) %}
+      {% set effectively_excluded = page['excluded'] or reference_page %}
       {% set ocr_warning = ocr_checks.get(page['page_no'], {}).get('warning') %}
-      <div class="page-card{% if page['excluded'] %} is-excluded{% endif %}" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-project-id="{{ project['id'] }}" data-page-no="{{ page['page_no'] }}" data-excluded="{{ 'true' if page['excluded'] else 'false' }}" data-attention="{{ 'true' if not page['excluded'] and not page['approved'] and (ocr_warning in ('no_text', 'low_text') or page['status'] == 'error' or warn_flags) else 'false' }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags or 'neural_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
+      <div class="page-card{% if effectively_excluded %} is-excluded{% endif %}" role="button" tabindex="0" aria-label="Preview page {{ page['page_no'] }}" data-project-id="{{ project['id'] }}" data-page-no="{{ page['page_no'] }}" data-excluded="{{ 'true' if effectively_excluded else 'false' }}" data-attention="{{ 'true' if not effectively_excluded and not page['approved'] and (ocr_warning in ('no_text', 'low_text') or page['status'] == 'error' or warn_flags) else 'false' }}" data-full="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/{{ image_kind }}" data-title="Page {{ page['page_no'] }}"{% if 'smart_dewarped' in all_flags or 'neural_dewarped' in all_flags %} data-before="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/before_dewarp"{% endif %}>
         <div class="thumb-wrap">
           <img loading="lazy" src="/projects/{{ project['id'] }}/page/{{ page['page_no'] }}/thumb" alt="Page {{ page['page_no'] }}">
           <span class="page-no">{{ page['page_no'] }}</span>
         </div>
         <div class="page-meta" title="{{ page['flags'] }}">
-          {% if page['excluded'] %}<span class="badge">Excluded</span>{% elif page['approved'] %}<span class="badge badge-done">Approved</span>{% endif %}
+          {% if reference_page %}<span class="badge">Reference page</span>{% elif page['excluded'] %}<span class="badge">Excluded</span>{% elif page['approved'] %}<span class="badge badge-done">Approved</span>{% endif %}
           {% if page['status'] != 'preprocessed' %}
             <span class="badge badge-{{ page['status'] }}">{{ 'Needs review' if page['status'] == 'preprocessed_with_errors' else page['status']|replace('_', ' ') }}</span>
           {% endif %}

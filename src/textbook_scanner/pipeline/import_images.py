@@ -208,6 +208,19 @@ def _jpeg_has_non_upright_exif(path: Path) -> bool:
         return True
 
 
+def tiff_frame_count(path: Path) -> int:
+    """Return the frame count of a TIFF without decoding pixel data."""
+    if path.suffix.lower() not in (".tif", ".tiff"):
+        return 1
+    try:
+        with Image.open(path) as img:
+            if img.format != "TIFF":
+                return 1
+            return max(1, int(getattr(img, "n_frames", 1)))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return 1
+
+
 def load_rgb(path: Path) -> Image.Image:
     with Image.open(path) as img:
         if img.width * img.height > 80_000_000:
@@ -298,6 +311,13 @@ def import_images(
             ],
             key=natural_key,
         )
+        for path in live_candidates:
+            frames = tiff_frame_count(path)
+            if frames > 1:
+                raise RuntimeError(
+                    f"{path.name} is a multi-page TIFF with {frames} frames. "
+                    "Import one page image per file (split or export the TIFF pages), then re-import"
+                )
         required = sum(p.stat().st_size for p in live_candidates) * 3 + 128 * 1024**2
         if shutil.disk_usage(book).free < required:
             raise RuntimeError("Not enough free disk space to safely stage this import")
