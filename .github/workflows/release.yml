@@ -41,6 +41,8 @@ jobs:
           version: "0.14.0"
           enable-cache: true
 
+      - run: node --test tests/job_controls.test.cjs
+
       - name: Sync locked environment
         run: uv sync --locked
 

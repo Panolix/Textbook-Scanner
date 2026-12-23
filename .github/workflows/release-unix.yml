@@ -56,6 +56,8 @@ jobs:
             libxdamage1 libxrandr2 libxtst6 libxkbfile1 \
             rpm squashfs-tools desktop-file-utils file
 
+      - run: node --test tests/job_controls.test.cjs
+
       - name: Build Linux packages
         run: bash scripts/build_linux.sh
 
@@ -101,6 +103,8 @@ jobs:
         with:
           version: "0.14.0"
           enable-cache: true
+
+      - run: node --test tests/job_controls.test.cjs
 
       - name: Build arm64 Textbook Scanner.app payload
         run: bash scripts/build_macos.sh

@@ -9,6 +9,13 @@ permissions:
   contents: read
 
 jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: node --check src/textbook_scanner/static/app.js
+      - run: node --test tests/job_controls.test.cjs
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 20

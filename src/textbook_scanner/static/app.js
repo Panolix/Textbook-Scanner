@@ -547,7 +547,7 @@
     let url = `/projects/${projectId}/jobs/${kind}`;
     if (force) url += '?force=true';
     let pendingSettings = null;
-    if ['process', 'import', 'preprocess', 'pdf', 'ocr', 'compare'].includes(kind) && settingsForm && settingsDirty) {
+    if (['process', 'import', 'preprocess', 'pdf', 'ocr', 'compare'].includes(kind) && settingsForm && settingsDirty) {
       pendingSettings = new FormData(settingsForm);
     }
     const calibrationForm = document.querySelector('.calibration-upload');
