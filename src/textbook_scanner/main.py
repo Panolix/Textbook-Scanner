@@ -19,7 +19,7 @@ from .pipeline.build_pdf import build_pdf
 from .pipeline.calibration import MAX_UPLOAD_BYTES  # noqa: F401 - re-exported for tests
 from .pipeline.compare import compare_ocr
 from .pipeline.import_images import import_images
-from .pipeline.ocr import run_ocr
+from .pipeline.ocr import run_ocr, seal_report
 from .pipeline.prepare import ensure_import
 from .pipeline.preprocess import preprocess_project
 from .provenance import checkpoint, read_json, save_manifest, write_json  # noqa: F401
@@ -138,6 +138,7 @@ def run_full_pipeline(project_id: int, ctx: JobContext) -> None:
     data["pipeline"] = ctx.metrics
     data["runtime"] = runtime_versions()
     data["model_identity"] = model_identity()
+    seal_report(data)
     try:
         write_json(report, data)
     except Exception as exc:  # noqa: BLE001 - diagnostics must not hide a good PDF

@@ -547,13 +547,13 @@
     let url = `/projects/${projectId}/jobs/${kind}`;
     if (force) url += '?force=true';
     let pendingSettings = null;
-    if (['process', 'import', 'preprocess', 'pdf', 'ocr'].includes(kind) && settingsForm && settingsDirty) {
+    if ['process', 'import', 'preprocess', 'pdf', 'ocr', 'compare'].includes(kind) && settingsForm && settingsDirty) {
       pendingSettings = new FormData(settingsForm);
     }
     const calibrationForm = document.querySelector('.calibration-upload');
     const calibrationFile = calibrationForm?.querySelector('input[type="file"]')?.files?.[0];
     let pendingCalibration = null;
-    if (['process', 'preprocess'].includes(kind) && calibrationForm && calibrationFile) {
+    if (['process', 'preprocess', 'compare'].includes(kind) && calibrationForm && calibrationFile) {
       pendingCalibration = new FormData(calibrationForm);
     }
     if (kind === 'compare') {

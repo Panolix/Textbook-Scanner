@@ -65,18 +65,27 @@ INLINE_COMPOUND_PREFIXES = frozenset(
 )
 
 
+_COORDINATED_WRAP = re.compile(
+    r"[-\u00ad][ \t]*\r?\n[ \t]*(?=(?:"
+    + "|".join(sorted(COORDINATING_RIGHT, key=len, reverse=True))
+    + r")\b)",
+    re.IGNORECASE,
+)
+_NUMERIC_HYPHEN_WRAP = re.compile(r"(?<=\d)[-\u00ad][ \t]*\r?\n[ \t]*(?=\d)")
+
+
 def _join_newline_break(match: re.Match[str]) -> str:
     left, right = match.group(1), match.group(2)
-    # Keep soft-hyphenated lowercase wraps joined ("Wissen-\nschaft" -> "Wissenschaft",
-    # "Deutsch-\nland" -> "Deutschland"); preserve real hyphens before uppercase,
-    # digits, and German/English coordinating conjunctions.
-    if (
-        right[0].isupper()
-        or right[0].isdigit()
-        or left[-1].isdigit()
-        or right.lower() in COORDINATING_RIGHT
-    ):
+    # Keep real hyphens before uppercase, digits and German/English
+    # coordinating conjunctions; coordinated hyphenation becomes "- word".
+    if right[0].isupper() or right[0].isdigit() or left[-1].isdigit():
         return match.group(0)
+    if right.lower() in COORDINATING_RIGHT:
+        return f"{left}- {right}"
+    # Genuine English compounds like "well-known" / "self-control" keep their
+    # hyphen when the wrap happens at the hyphen; other wraps join the word.
+    if left.lower() in INLINE_COMPOUND_PREFIXES:
+        return f"{left}-{right}"
     return left + right
 
 
@@ -106,28 +115,52 @@ def normalize(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
 
+def _validation_form(text: str) -> str:
+    """Normalize a validation input without doing display cleanup."""
+    value = unicodedata.normalize("NFC", text or "").replace("\x00", " ")
+    value = _GERMAN_ORDINAL_DATE.sub(r"\1. \2", value)
+    value = _COORDINATED_WRAP.sub("- ", value)
+    value = _NUMERIC_HYPHEN_WRAP.sub("-", value)
+    value = _WRAPPED_HYPHEN.sub("\x00", value)
+    value = value.replace("\u00ad", "")
+    return normalize(value)
+
+
+def split_sidecar_pages(text: str) -> list[str]:
+    """Split a published OCR sidecar on form feeds and trim page line breaks."""
+    return [part.strip("\r\n") for part in (text or "").split("\f")]
+
+
 def phrase_check(text: str, phrases: list[str]) -> dict:
     # A printed wrap can stand for a real hyphen or an unbroken word. Mark it
     # without changing the text layer or losing the match's position in the page.
-    normalized = normalize(_WRAPPED_HYPHEN.sub("\x00", text.replace("\x00", " ")))
-    phrases = [phrase for phrase in phrases if normalize(phrase)]
-    matches = []
+    normalized = _validation_form(text)
+    prepared = []
     for phrase in phrases:
-        pattern = re.escape(normalize(phrase))
+        normalized_phrase = _validation_form(phrase)
+        if normalized_phrase:
+            prepared.append((phrase, normalized_phrase))
+    matches = []
+    for _, normalized_phrase in prepared:
+        pattern = re.escape(normalized_phrase)
         pattern = _BETWEEN_LETTERS.sub("\x00?", pattern).replace(r"\-", "[-\x00]")
         matches.append(
             re.search(r"(?<![\w\x00])" + pattern + r"(?![\w\x00])", normalized)
         )
     positions = [match.start() if match else -1 for match in matches]
-    missing = [phrase for phrase, position in zip(phrases, positions) if position < 0]
+    missing = [
+        original
+        for (original, _), position in zip(prepared, positions, strict=True)
+        if position < 0
+    ]
     return {
-        "expected_phrases": len(phrases),
+        "expected_phrases": len(prepared),
         "missing_phrases": missing,
-        "phrase_recall": (len(phrases) - len(missing)) / len(phrases)
-        if phrases
+        "phrase_recall": (len(prepared) - len(missing)) / len(prepared)
+        if prepared
         else None,
         "expected_order_retained": positions == sorted(positions)
-        if not missing and phrases
+        if not missing and prepared
         else None,
     }
 

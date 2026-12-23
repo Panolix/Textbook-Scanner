@@ -38,7 +38,12 @@ from ..provenance import (
     save_manifest_safe,
     write_json,
 )
-from ..qa import dehyphenate_text, ocr_page_warnings, phrase_check
+from ..qa import (
+    dehyphenate_text,
+    ocr_page_warnings,
+    phrase_check,
+    split_sidecar_pages,
+)
 from ..versions import model_identity, runtime_versions
 from .build_pdf import write_image_pdf
 
@@ -250,9 +255,7 @@ def ocr_document(
             "layout", "PP-DocLayoutV4.onnx", getattr(ctx, "check_cancelled", None)
         )
     except Exception as exc:  # noqa: BLE001 - fall back to geometric XY-cut offline
-        ctx.log(
-            f"Layout model unavailable ({exc}); using geometric layout fallback"
-        )
+        ctx.log(f"Layout model unavailable ({exc}); using geometric layout fallback")
     if engine == "tesseract":
         _ensure_tessdata()
         if not settings.find_tesseract():
@@ -583,6 +586,70 @@ def _build_structured_markdown(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def seal_report(report: dict) -> dict:
+    """Record a self-digest so damaged published reports are detected."""
+    report.pop("report_digest", None)
+    report["report_digest"] = fingerprint(report)
+    return report
+
+
+def _ocr_companions_valid(project, pages, revision: str, export_md: bool) -> bool:
+    out = Path(project["root_dir"]) / "out"
+    report = read_json(out / "report.json")
+    if not isinstance(report, dict) or report.get("ocr_revision") != revision:
+        return False
+    report_pages = report.get("pages")
+    if (
+        report.get("page_count") != len(pages)
+        or not isinstance(report_pages, list)
+        or [p.get("page_no") for p in report_pages if isinstance(p, dict)]
+        != [int(p["page_no"]) for p in pages]
+    ):
+        return False
+    digest = report.get("report_digest")
+    if digest is not None:
+        if not isinstance(digest, str) or digest != fingerprint(
+            {key: value for key, value in report.items() if key != "report_digest"}
+        ):
+            return False
+    sidecar = out / "book.txt"
+    try:
+        sidecar_text = sidecar.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not sidecar_text.strip() or len(split_sidecar_pages(sidecar_text)) != len(pages):
+        return False
+    md_path = out / "book.md"
+    if export_md:
+        try:
+            md_text = md_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        if not md_text.strip():
+            return False
+    companions = report.get("companion_files")
+    if companions is not None:
+        if not isinstance(companions, dict):
+            return False
+        for key, path in (("txt", sidecar), ("md", md_path)):
+            if key == "md" and not export_md:
+                continue
+            entry = companions.get(key)
+            if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+                return False
+            try:
+                if file_hash(path) != entry["sha256"]:
+                    return False
+                if (
+                    entry.get("size") is not None
+                    and path.stat().st_size != entry["size"]
+                ):
+                    return False
+            except OSError:
+                return False
+    return True
+
+
 def _same_file_content(first: Path, second: Path) -> bool:
     """Cheaply detect an identical existing export without reading both fully twice."""
     try:
@@ -671,15 +738,10 @@ def _export_finished_pdf(
             pdf_version_match = (
                 re.search(r" \((\d+)\)$", dest.stem) if dest != preferred else None
             )
-            pdf_version = (
-                int(pdf_version_match.group(1)) if pdf_version_match else None
-            )
+            pdf_version = int(pdf_version_match.group(1)) if pdf_version_match else None
             if pdf_version is not None:
                 md_path = Path(md_name)
-                md_dest = (
-                    target_dir
-                    / f"{md_path.stem} ({pdf_version}){md_path.suffix}"
-                )
+                md_dest = target_dir / f"{md_path.stem} ({pdf_version}){md_path.suffix}"
                 if md_dest.exists():
                     if _same_file_content(source_md, md_dest):
                         ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
@@ -790,17 +852,28 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             "export_markdown": int(export_md),
         }
     )
-    if (
+    pdf_cache_valid = bool(
         getattr(ctx, "cache", False)
         and project["ocr_revision"] == revision
         and output_pdf.is_file()
         and file_hash(output_pdf) == project["output_hash"]
-    ):
+    )
+    if pdf_cache_valid and _ocr_companions_valid(project, pages, revision, export_md):
         checkpoint(ctx)
-        db.update_project(project_id, status="done")
+        db.update_project(
+            project_id,
+            status="done",
+            output_pdf=str(output_pdf),
+            output_txt=str(root / "out/book.txt"),
+            output_md=str(root / "out/book.md") if export_md else "",
+        )
         _export_finished_pdf(project, output_pdf, ctx)
         ctx.progress(100, "Reused validated searchable PDF")
         return
+    if pdf_cache_valid:
+        ctx.log(
+            "Published OCR companion files were missing, damaged or stale; rerunning OCR"
+        )
     ctx.progress(10, f"OCR engine: {engine}, languages: {'+'.join(languages)}")
     output_pdf.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".ocr-", dir=root / "out") as directory:
@@ -882,28 +955,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             if not previous.exists():
                 shutil.copy2(output_pdf, previous)
             _prune_pdf_history(history, _MAX_PDF_HISTORY)
-        report_file = temporary / "report.json"
-        write_json(
-            report_file,
-            {
-                "engine": engine,
-                "language": languages,
-                "pages": checks,
-                "page_count": len(pages),
-                "text_characters": sum(map(len, texts)),
-                "ocr_revision": revision,
-                "runtime": runtime_versions(),
-                "model_identity": model_identity(),
-                "note": "Text counts are not OCR accuracy scores",
-            },
-        )
-        # Publish the PDF last. If a viewer locks any sidecar, roll back already
-        # promoted files rather than mixing a new PDF with old text/diagnostics.
-        promote = [
-            (sidecar, root / "out/book.txt"),
-            (report_file, root / "out/report.json"),
-            (candidate, output_pdf),
-        ]
+        md_temp = None
         if export_md:
             md_temp = temporary / "book.md"
             md_temp.write_text(
@@ -916,6 +968,40 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
                 ),
                 encoding="utf-8",
             )
+        companion_files = {
+            "txt": {
+                "sha256": file_hash(sidecar),
+                "size": sidecar.stat().st_size,
+            }
+        }
+        if md_temp is not None:
+            companion_files["md"] = {
+                "sha256": file_hash(md_temp),
+                "size": md_temp.stat().st_size,
+            }
+        report_file = temporary / "report.json"
+        report_payload = {
+            "engine": engine,
+            "language": languages,
+            "pages": checks,
+            "page_count": len(pages),
+            "text_characters": sum(map(len, texts)),
+            "ocr_revision": revision,
+            "runtime": runtime_versions(),
+            "model_identity": model_identity(),
+            "companion_files": companion_files,
+            "note": "Text counts are not OCR accuracy scores",
+        }
+        seal_report(report_payload)
+        write_json(report_file, report_payload)
+        # Publish the PDF last. If a viewer locks any sidecar, roll back already
+        # promoted files rather than mixing a new PDF with old text/diagnostics.
+        promote = [
+            (sidecar, root / "out/book.txt"),
+            (report_file, root / "out/report.json"),
+            (candidate, output_pdf),
+        ]
+        if md_temp is not None:
             promote.insert(1, (md_temp, root / "out/book.md"))
         else:
             # Defer removing a stale Markdown export until the rest of the

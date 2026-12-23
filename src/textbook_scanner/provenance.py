@@ -298,7 +298,7 @@ def pdf_key(project, pages) -> str:
 def ocr_comparison_key(project, pages) -> str:
     return fingerprint(
         {
-            "qa": 1,
+            "qa": 2,
             "pdf": project["pdf_revision"],
             "models": model_identity(),
             "runtime": runtime_versions(),

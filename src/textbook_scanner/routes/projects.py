@@ -28,6 +28,7 @@ from ..provenance import (
     output_pages,
     read_json,
 )
+from ..qa import split_sidecar_pages
 from ..versions import runtime_versions
 from .shared import (
     _save_manifest,
@@ -228,7 +229,9 @@ def _build_comparison_samples(comparison: dict | None, out_dir: Path) -> list[di
         txt_file = out_dir / f"compare-{eng}.txt"
         try:
             txt_parts = (
-                txt_file.read_text(encoding="utf-8", errors="replace").split("\n\f\n")
+                split_sidecar_pages(
+                    txt_file.read_text(encoding="utf-8", errors="replace")
+                )
                 if txt_file.is_file()
                 else []
             )

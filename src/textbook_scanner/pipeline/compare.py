@@ -36,7 +36,9 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
             or any(type(page_no) is not int or page_no < 1 for page_no in selected)
             or len(set(selected)) != len(selected)
         ):
-            raise ValueError("Choose 1-10 distinct included page numbers for the comparison")
+            raise ValueError(
+                "Choose 1-10 distinct included page numbers for the comparison"
+            )
         existing = output_pages(project, db.list_pages(project_id))
         if existing:
             valid_pages = {int(page["page_no"]) for page in existing}
@@ -105,16 +107,19 @@ def compare_ocr(project_id: int, ctx, selected: list[int] | None = None) -> None
                 reader = PdfReader(candidate)
                 if len(reader.pages) != len(samples):
                     raise RuntimeError("Comparison engine returned an incomplete PDF")
-                texts = [dehyphenate_text(p.extract_text() or "") for p in reader.pages]
+                raw_texts = [page.extract_text() or "" for page in reader.pages]
+                texts = [dehyphenate_text(text) for text in raw_texts]
                 checks = [
                     dict(
                         page_no=page["page_no"],
                         characters=len(text),
                         words=len(text.split()),
                         text=text,
-                        **phrase_check(text, json.loads(page["expected_phrases"])),
+                        **phrase_check(raw_text, json.loads(page["expected_phrases"])),
                     )
-                    for (_, page), text in zip(samples, texts)
+                    for (_, page), raw_text, text in zip(
+                        samples, raw_texts, texts, strict=True
+                    )
                 ]
                 expected = sum(p["expected_phrases"] for p in checks)
                 missing = sum(len(p["missing_phrases"]) for p in checks)

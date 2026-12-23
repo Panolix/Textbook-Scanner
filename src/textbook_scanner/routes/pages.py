@@ -23,6 +23,7 @@ from ..provenance import (
     parse_json,
     read_json,
 )
+from ..qa import split_sidecar_pages
 from .shared import PageEdit, _save_manifest, published_ocr_checks, templates
 
 router = APIRouter()
@@ -138,9 +139,9 @@ def page_metadata(project_id: int, page_no: int):
             text_pages = None
             if txt_path.is_file():
                 try:
-                    text_pages = txt_path.read_text(
-                        encoding="utf-8", errors="replace"
-                    ).split("\n\f\n")
+                    text_pages = split_sidecar_pages(
+                        txt_path.read_text(encoding="utf-8", errors="replace")
+                    )
                 except OSError:
                     text_pages = None
             if text_pages is not None and len(text_pages) == len(included):
