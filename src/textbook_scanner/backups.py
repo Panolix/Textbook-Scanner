@@ -205,6 +205,78 @@ def _validate_backup_contract(project, pages, files, referenced) -> None:
         safe_name(name)
 
 
+def _validate_geometry(data: dict) -> None:
+    width, height = data["frame_size"]
+    if (
+        not all(type(value) is int and value > 0 for value in (width, height))
+        or width * height > 80_000_000
+        or data["rotation"] not in (0, 90, 180, 270)
+    ):
+        raise ValueError("Backup camera geometry exceeds the safe image budget")
+    if "aspect" in data and (
+        type(data["aspect"]) not in (int, float)
+        or not math.isfinite(data["aspect"])
+        or not 0 < data["aspect"] <= 6
+    ):
+        raise ValueError("Backup page geometry is invalid")
+    if data["rotation"] in (90, 270):
+        width, height = height, width
+    if "boundary" in data:
+        boundary = BoundaryCurves.from_dict(data["boundary"])
+        if boundary is None:
+            raise ValueError("Backup page boundary is invalid")
+        for points in (
+            boundary.quad, boundary.top, boundary.right, boundary.bottom, boundary.left
+        ):
+            if (
+                (points[:, 0] < -0.1 * width).any()
+                or (points[:, 0] > 1.1 * width).any()
+                or (points[:, 1] < -0.1 * height).any()
+                or (points[:, 1] > 1.1 * height).any()
+            ):
+                raise ValueError("Backup page boundary is outside the camera frame")
+    if "quad" in data:
+        quad = data["quad"]
+        if len(quad) != 4 or any(
+            not isinstance(point, (list, tuple)) or len(point) != 2
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in point)
+            or not -0.1 * width <= point[0] <= 1.1 * width
+            or not -0.1 * height <= point[1] <= 1.1 * height
+            for point in quad
+        ):
+            raise ValueError("Backup page corners are outside the camera frame")
+    elif "crop" in data:
+        crop = data["crop"]
+        if (
+            len(crop) != 4
+            or not 0 <= crop[0] < crop[2] <= width
+            or not 0 <= crop[1] < crop[3] <= height
+        ):
+            raise ValueError("Backup camera crop is invalid")
+
+
+def _validate_book_geometry(root: Path, project, pages) -> None:
+    for page in pages:
+        geometry = (root / safe_name(page["source_path"])).with_suffix(".geometry.json")
+        if geometry.is_file():  # Legacy books may have no sidecars.
+            try:
+                _validate_geometry(json.loads(geometry.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
+                raise ValueError(f"Invalid geometry for page {page['page_no']}: {exc}") from exc
+    try:
+        splits = json.loads(project.get("split_overrides", "{}"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Backup split overrides are invalid") from exc
+    if not isinstance(splits, dict) or any(
+        not isinstance(key, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", key)
+        or type(fraction) not in (int, float)
+        or not 0.05 <= fraction <= 0.95
+        for key, fraction in splits.items()
+    ):
+        raise ValueError("Backup split overrides are invalid")
+
+
 def export_project(project_id: int) -> Path:
     manifest = save_manifest(project_id)
     root = manifest.parent
@@ -277,6 +349,7 @@ def export_project(project_id: int) -> Path:
     _validate_backup_contract(
         manifest_project, manifest_pages, manifest_files, referenced
     )
+    _validate_book_geometry(root, manifest_project, manifest_pages)
     supported_files = []
     unsupported = []
     total_size = manifest.stat().st_size
@@ -471,88 +544,7 @@ def restore_project(stream) -> int:
                         "An original camera image failed checksum validation"
                     )
             _validate_backup_contract(project, pages, files, referenced)
-            for page in pages:
-                geometry = (staging / safe_name(page["source_path"])).with_suffix(
-                    ".geometry.json"
-                )
-                if geometry.is_file():
-                    data = json.loads(geometry.read_text(encoding="utf-8"))
-                    width, height = data["frame_size"]
-                    if (
-                        not all(
-                            type(value) is int and value > 0
-                            for value in (width, height)
-                        )
-                        or width * height > 80_000_000
-                        or data["rotation"] not in (0, 90, 180, 270)
-                    ):
-                        raise ValueError(
-                            "Backup camera geometry exceeds the safe image budget"
-                        )
-                    if "aspect" in data and (
-                        type(data["aspect"]) not in (int, float)
-                        or not math.isfinite(data["aspect"])
-                        or not 0 < data["aspect"] <= 6
-                    ):
-                        raise ValueError("Backup page geometry is invalid")
-                    if data["rotation"] in (90, 270):
-                        width, height = height, width
-                    if "boundary" in data:
-                        boundary = BoundaryCurves.from_dict(data["boundary"])
-                        if boundary is None:
-                            raise ValueError("Backup page boundary is invalid")
-                        for points in (
-                            boundary.quad,
-                            boundary.top,
-                            boundary.right,
-                            boundary.bottom,
-                            boundary.left,
-                        ):
-                            if (
-                                (points[:, 0] < -0.1 * width).any()
-                                or (points[:, 0] > 1.1 * width).any()
-                                or (points[:, 1] < -0.1 * height).any()
-                                or (points[:, 1] > 1.1 * height).any()
-                            ):
-                                raise ValueError(
-                                    "Backup page boundary is outside the camera frame"
-                                )
-                    if "quad" in data:
-                        quad = data["quad"]
-                        if len(quad) != 4 or any(
-                            not isinstance(point, (list, tuple))
-                            or len(point) != 2
-                            or not all(
-                                type(value) in (int, float) and math.isfinite(value)
-                                for value in point
-                            )
-                            or not -0.1 * width <= point[0] <= 1.1 * width
-                            or not -0.1 * height <= point[1] <= 1.1 * height
-                            for point in quad
-                        ):
-                            raise ValueError(
-                                "Backup page corners are outside the camera frame"
-                            )
-                    elif "crop" in data:
-                        crop = data["crop"]
-                        if (
-                            len(crop) != 4
-                            or not 0 <= crop[0] < crop[2] <= width
-                            or not 0 <= crop[1] < crop[3] <= height
-                        ):
-                            raise ValueError("Backup camera crop is invalid")
-            split_overrides = json.loads(project.get("split_overrides", "{}"))
-            if not isinstance(split_overrides, dict):
-                raise ValueError("Backup split overrides are invalid")
-            for key, fraction in split_overrides.items():
-                if (
-                    not isinstance(key, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", key)
-                    or type(fraction) not in (int, float)
-                    or not math.isfinite(fraction)
-                    or not 0.05 <= fraction <= 0.95
-                ):
-                    raise ValueError("Backup split overrides are invalid")
+            _validate_book_geometry(staging, project, pages)
         except (
             AttributeError,
             KeyError,

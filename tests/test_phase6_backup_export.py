@@ -150,6 +150,20 @@ class Phase6Tests(unittest.TestCase):
         for rel in ("out/book.pdf", "out/book.txt", "out/report.json", "out/book.md"):
             self.assertEqual((new_book / rel).read_bytes(), (book / rel).read_bytes())
 
+    def test_export_checks_geometry_and_split_settings_before_writing_zip(self):
+        pid, book = self.make_book()
+        geometry = Path(db.list_pages(pid)[0]["source_path"]).with_suffix(".geometry.json")
+        original = geometry.read_bytes()
+        for contents in ("{", "{}", '{"rotation":0,"frame_size":[10,10],"crop":[0,0,11,10]}'):
+            geometry.write_text(contents, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "geometry for page 1"):
+                backups.export_project(pid)
+        geometry.write_bytes(original)
+        db.update_project(pid, split_overrides=json.dumps({"a" * 64: 1.2}))
+        with self.assertRaisesRegex(ValueError, "split overrides"):
+            backups.export_project(pid)
+        self.assertFalse(list((book / "backups").glob("*.zip")))
+
     def test_export_rejects_extra_unsupported_file_explicitly(self):
         pid, book = self.make_book()
         extra = book / "out/notes.txt"
