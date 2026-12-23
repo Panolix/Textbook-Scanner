@@ -46,6 +46,9 @@
             {{ included_count }} page{{ '' if included_count == 1 else 's' }} · searchable OCR text layer included
             {% if exported_pdf_path %} · Auto-export copy: <code>{{ exported_pdf_path }}</code> (existing exports are never overwritten){% endif %}
           </p>
+          {% if export_warning %}
+            <p class="hint calibration-notice" role="alert">{{ export_warning }}</p>
+          {% endif %}
           {% if export_collision %}
             <p class="hint">Another book shares <code>{{ pdf_filename }}</code>, so auto-export saves this copy as <code>{{ export_pdf_name }}</code>.</p>
           {% endif %}

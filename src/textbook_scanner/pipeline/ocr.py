@@ -677,26 +677,63 @@ def _same_file_content(first: Path, second: Path) -> bool:
     return file_hash(first) == file_hash(second)
 
 
-def _atomic_copy_file(source: Path, dest: Path) -> None:
-    tmp = dest.with_name(f".{dest.name}-{uuid.uuid4().hex[:8]}.tmp")
+def _exclusive_publish_file(source: Path, destination: Path) -> bool:
+    """Publish ``source`` at ``destination`` without ever overwriting a file.
+
+    A temporary staged copy is linked/hard-linked atomically when the
+    filesystem supports it; otherwise an O_CREAT|O_EXCL reservation ensures a
+    competing file created after candidate selection is preserved.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}-{uuid.uuid4().hex[:8]}.tmp")
     try:
-        shutil.copy2(source, tmp)
-        tmp.replace(dest)
+        shutil.copy2(source, temporary)
+        try:
+            os.link(temporary, destination)
+            return True
+        except FileExistsError:
+            return False
+        except OSError:
+            pass
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(destination, flags, 0o666)
+        except FileExistsError:
+            return False
+        try:
+            with os.fdopen(fd, "wb") as output, temporary.open("rb") as input_file:
+                shutil.copyfileobj(input_file, output, 1024 * 1024)
+        except BaseException:
+            # Remove only the file this operation exclusively created.
+            destination.unlink(missing_ok=True)
+            raise
+        return True
     finally:
-        tmp.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 
-def _numbered_export_path(
-    target_dir: Path, name: str, source: Path
-) -> tuple[Path, bool]:
-    """Find a free numbered ``Name (2).pdf`` variant or an identical existing one."""
+def _publish_export_file(
+    source: Path, target_dir: Path, name: str, *, start_index: int = 1
+) -> tuple[Path, int, str]:
+    """Return (published path, version index, 'created'|'identical')."""
     path = Path(name)
-    for index in range(2, 10000):
-        candidate = target_dir / f"{path.stem} ({index}){path.suffix}"
-        if not candidate.exists():
-            return candidate, False
-        if _same_file_content(source, candidate):
-            return candidate, True
+    preferred = target_dir / name
+    for index in range(start_index, 10000):
+        candidate = (
+            preferred
+            if index == 1
+            else target_dir / f"{path.stem} ({index}){path.suffix}"
+        )
+        for _attempt in range(3):
+            if candidate.exists():
+                if _same_file_content(source, candidate):
+                    return candidate, index, "identical"
+                break
+            if _exclusive_publish_file(source, candidate):
+                return candidate, index, "created"
+            # The candidate appeared during publication; re-check content.
+        else:
+            break
     raise OSError(f"Could not find a free export filename for {name}")
 
 
@@ -715,34 +752,26 @@ def _export_finished_pdf(
     target_dir = Path(export_dir)
     export_pdf_name, collided = db.export_filename_for(project, ".pdf")
     preferred = target_dir / export_pdf_name
-    dest = preferred
     kept_existing = False
     md_dest: Path | None = None
     try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            if _same_file_content(output_pdf, dest):
-                ctx.log(f"Auto-export copy already up to date: {dest}")
-            else:
-                dest, already = _numbered_export_path(
-                    target_dir, export_pdf_name, output_pdf
-                )
-                if already:
-                    ctx.log(f"Auto-export copy already up to date: {dest}")
-                else:
-                    _atomic_copy_file(output_pdf, dest)
-                    kept_existing = True
-                    ctx.log(
-                        f"Kept existing export {preferred}; saved finished PDF as new version {dest}"
-                    )
-        else:
-            _atomic_copy_file(output_pdf, dest)
+        dest, pdf_index, pdf_outcome = _publish_export_file(
+            output_pdf, target_dir, export_pdf_name
+        )
+        if pdf_outcome == "identical":
+            ctx.log(f"Auto-export copy already up to date: {dest}")
+        elif pdf_index == 1:
             if collided:
                 ctx.log(
                     f"Another book shares '{db.pdf_filename_for(project['title'])}'; saved finished PDF to {dest}"
                 )
             else:
                 ctx.log(f"Saved finished PDF to {dest}")
+        else:
+            kept_existing = True
+            ctx.log(
+                f"Kept existing export {preferred}; saved finished PDF as new version {dest}"
+            )
         export_md = (
             bool(project["export_markdown"])
             if "export_markdown" in project.keys()
@@ -752,67 +781,43 @@ def _export_finished_pdf(
         if export_md and source_md.is_file():
             md_name, _ = db.export_filename_for(project, ".md")
             md_preferred = target_dir / md_name
-            pdf_version_match = (
-                re.search(r" \((\d+)\)$", dest.stem) if dest != preferred else None
+            start_index = pdf_index if pdf_index > 1 else 1
+            md_dest, md_index, md_outcome = _publish_export_file(
+                source_md, target_dir, md_name, start_index=start_index
             )
-            pdf_version = int(pdf_version_match.group(1)) if pdf_version_match else None
-            if pdf_version is not None:
-                md_path = Path(md_name)
-                md_dest = target_dir / f"{md_path.stem} ({pdf_version}){md_path.suffix}"
-                if md_dest.exists():
-                    if _same_file_content(source_md, md_dest):
-                        ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
-                    else:
-                        md_dest, already = _numbered_export_path(
-                            target_dir, md_name, source_md
-                        )
-                        if already:
-                            ctx.log(
-                                f"Auto-export Markdown already up to date: {md_dest}"
-                            )
-                        else:
-                            _atomic_copy_file(source_md, md_dest)
-                            kept_existing = True
-                            ctx.log(
-                                f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
-                            )
-                else:
-                    _atomic_copy_file(source_md, md_dest)
-                    ctx.log(f"Saved structured Markdown to {md_dest}")
+            if md_outcome == "identical":
+                ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
+            elif md_index == 1 or (md_index == start_index and pdf_index > 1):
+                ctx.log(f"Saved structured Markdown to {md_dest}")
             else:
-                md_dest = md_preferred
-                if md_dest.exists():
-                    if _same_file_content(source_md, md_dest):
-                        ctx.log(f"Auto-export Markdown already up to date: {md_dest}")
-                    else:
-                        md_dest, already = _numbered_export_path(
-                            target_dir, md_name, source_md
-                        )
-                        if already:
-                            ctx.log(
-                                f"Auto-export Markdown already up to date: {md_dest}"
-                            )
-                        else:
-                            _atomic_copy_file(source_md, md_dest)
-                            kept_existing = True
-                            ctx.log(
-                                f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
-                            )
-                else:
-                    _atomic_copy_file(source_md, md_dest)
-                    ctx.log(f"Saved structured Markdown to {md_dest}")
+                kept_existing = True
+                ctx.log(
+                    f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
+                )
         write_json(
             Path(project["root_dir"]) / "out" / "export.json",
             {
                 "default_output_dir": str(target_dir.resolve()),
                 "pdf": str(dest.resolve()),
+                "pdf_sha256": file_hash(dest),
                 "md": str(md_dest.resolve()) if md_dest is not None else "",
+                "md_sha256": file_hash(md_dest) if md_dest is not None else "",
                 "kept_existing": kept_existing,
             },
         )
         return dest.resolve()
     except OSError as exc:
         ctx.log(f"Could not save finished PDF to {target_dir}: {exc}")
+        try:
+            write_json(
+                Path(project["root_dir"]) / "out" / "export.json",
+                {
+                    "default_output_dir": str(target_dir.resolve()),
+                    "error": str(exc)[:300],
+                },
+            )
+        except Exception:  # noqa: BLE001, S110 - warning is best-effort
+            pass
         return None
 
 

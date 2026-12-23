@@ -89,13 +89,35 @@ class JobManager:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scan")
         self._lock = threading.RLock()
         self._active_workers = 0
+        self._backup_busy: set[int] = set()
 
     @contextmanager
     def edit(self, project_id: int):
         with self._lock:
             if db.has_active_job(project_id):
                 raise ProjectBusy("Wait for the current job before changing this book")
+            if project_id in self._backup_busy:
+                raise ProjectBusy(
+                    "Wait for the current backup before changing this book"
+                )
             yield
+
+    @contextmanager
+    def project_exclusive(self, project_id: int):
+        """Reserve one project for a long read-only operation such as backup."""
+        with self._lock:
+            if db.has_active_job(project_id):
+                raise ProjectBusy(
+                    "Wait for the current job before backing up this book"
+                )
+            if project_id in self._backup_busy:
+                raise ProjectBusy("A backup is already being created for this book")
+            self._backup_busy.add(project_id)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._backup_busy.discard(project_id)
 
     def cancel(self, job_id: str) -> None:
         with db.connect() as conn:
@@ -157,6 +179,8 @@ class JobManager:
                 if active["kind"] == kind:
                     return active["id"]
                 raise ProjectBusy("This book already has an active job")
+            if project_id in self._backup_busy:
+                raise ProjectBusy("Wait for the current backup before starting a job")
             return self._start(project_id, kind, func)
 
     def _start(self, project_id, kind, func):

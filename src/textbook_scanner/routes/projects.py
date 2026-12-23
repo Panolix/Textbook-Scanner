@@ -22,6 +22,7 @@ from ..pipeline.calibration import geometry_path, store_reference
 from ..pipeline.import_images import import_images
 from ..provenance import (
     curl_enabled,
+    file_hash,
     import_config,
     is_reference_page,
     ocr_comparison_key,
@@ -142,6 +143,10 @@ def create_project_route(
         raise HTTPException(
             status_code=400, detail="Title or source folder is required"
         )
+    if len(title) > 240:
+        raise HTTPException(
+            status_code=400, detail="Title must be 240 characters or fewer"
+        )
     page_size = (
         page_size if page_size in settings.PAGE_SIZES or page_size == "auto" else "a4"
     )
@@ -181,20 +186,23 @@ def restore_book(backup: UploadFile = File(...)):
 
 
 @router.post("/projects/{project_id}/backup")
-@guarded_edit
 def backup_book(project_id: int):
-    if db.get_project(project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
     try:
-        backup = export_project(project_id)
-    except (OSError, ValueError) as exc:
+        with manager.project_exclusive(project_id):
+            if db.get_project(project_id) is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            try:
+                backup = export_project(project_id)
+            except (OSError, ValueError) as exc:
+                return redirect_project(project_id, str(exc), "error")
+            return FileResponse(
+                backup,
+                media_type="application/zip",
+                filename="textbook-backup.zip",
+                background=BackgroundTask(_cleanup_temp_backup, backup),
+            )
+    except ProjectBusy as exc:
         return redirect_project(project_id, str(exc), "error")
-    return FileResponse(
-        backup,
-        media_type="application/zip",
-        filename="textbook-backup.zip",
-        background=BackgroundTask(_cleanup_temp_backup, backup),
-    )
 
 
 def _build_comparison_samples(comparison: dict | None, out_dir: Path) -> list[dict]:
@@ -292,9 +300,10 @@ def project_detail(request: Request, project_id: int):
     txt_filename = db.safe_filename(project["title"], ".txt")
     md_filename = db.safe_filename(project["title"], ".md")
     exported_pdf_path = ""
+    export_warning = ""
+    export_record = read_json(out_dir / "export.json", {})
     if default_output_dir:
         configured_dir = Path(default_output_dir)
-        export_record = read_json(out_dir / "export.json", {})
         try:
             configured_resolved = str(configured_dir.resolve())
         except OSError:
@@ -302,14 +311,30 @@ def project_detail(request: Request, project_id: int):
         if (
             isinstance(export_record, dict)
             and export_record.get("default_output_dir") == configured_resolved
-            and isinstance(export_record.get("pdf"), str)
-            and Path(export_record["pdf"]).is_file()
         ):
-            exported_pdf_path = export_record["pdf"]
-        else:
-            candidate_export = configured_dir / export_pdf_name
-            if candidate_export.is_file():
-                exported_pdf_path = str(candidate_export.resolve())
+            if export_record.get("error"):
+                export_warning = (
+                    "Auto-export warning: " + str(export_record["error"])[:300]
+                )
+            else:
+                pdf_value = export_record.get("pdf")
+                if isinstance(pdf_value, str) and Path(pdf_value).is_file():
+                    book_pdf = out_dir / "book.pdf"
+                    current_hash = ""
+                    if book_pdf.is_file():
+                        current_hash = str(project["output_hash"] or "") or file_hash(
+                            book_pdf
+                        )
+                    recorded_hash = export_record.get("pdf_sha256")
+                    if not isinstance(recorded_hash, str) or not recorded_hash:
+                        recorded_hash = file_hash(Path(pdf_value))
+                    if current_hash and recorded_hash == current_hash:
+                        exported_pdf_path = pdf_value
+                    elif current_hash:
+                        export_warning = (
+                            "Auto-export warning: the saved copy is from an earlier "
+                            "PDF revision; export the current book again."
+                        )
     comparison_valid = (
         comparison
         if isinstance(comparison, dict) and isinstance(comparison.get("engines"), dict)
@@ -342,6 +367,7 @@ def project_detail(request: Request, project_id: int):
             "out_dir": str(out_dir.resolve()),
             "default_output_dir": default_output_dir,
             "exported_pdf_path": exported_pdf_path,
+            "export_warning": export_warning,
             "export_pdf_name": export_pdf_name,
             "export_collision": export_collision,
             "pdf_filename": pdf_filename,
@@ -420,6 +446,8 @@ def save_settings(
                 cleaned_title = title.strip()
                 if not cleaned_title:
                     return fail("Book title cannot be empty")
+                if len(cleaned_title) > 240:
+                    return fail("Book title must be 240 characters or fewer")
                 new_title = cleaned_title
             new_author = project["author"] if author is None else author.strip()
             page_size, width_mm, height_mm = page_shape(
