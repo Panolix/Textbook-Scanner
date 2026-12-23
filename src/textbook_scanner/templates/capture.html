@@ -154,6 +154,14 @@
         </label>
       </div>
 
+      <div id="cap-recovery" class="hidden" style="margin-top:var(--s4);overflow-wrap:anywhere;">
+        <strong>Check the last exposure</strong>
+        <p id="cap-recovery-info" role="alert"></p>
+        <button type="button" class="btn btn-primary" id="btn-recover" disabled>Recover last photo</button>
+        <p>Recovery checks for the original without firing the shutter. If it cannot be retrieved, verify the camera and folder before clearing the hold.</p>
+        <label><input type="checkbox" id="chk-verified"> I checked the camera and folder</label>
+        <button type="button" class="btn" id="btn-acknowledge" disabled>Clear hold without recovery</button>
+      </div>
       {% if project %}
         <div style="margin-top:var(--s4);">
           <button type="button" class="btn btn-primary" id="btn-process-book" style="width:100%;" {% if folder_pages == 0 %}disabled{% endif %}>
@@ -188,6 +196,14 @@
   const btnStop = document.getElementById("btn-stop");
   const btnFocus = document.getElementById("btn-focus");
   const btnSnap = document.getElementById("btn-snap");
+  const recovery = document.getElementById("cap-recovery");
+  const recoveryInfo = document.getElementById("cap-recovery-info");
+  const btnRecover = document.getElementById("btn-recover");
+  const btnAck = document.getElementById("btn-acknowledge");
+  const verified = document.getElementById("chk-verified");
+  let pendingId = null;
+  let captureBusy = false;
+  let statusSequence = 0;
   const btnProcess = document.getElementById("btn-process-book");
   const newDrawer = document.getElementById("new-book-drawer");
   const img = document.getElementById("cap-img");
@@ -269,7 +285,7 @@
   function updatePageCount(n) {
     if (countPill) countPill.textContent = n + (n === 1 ? " page" : " pages");
     if (btnProcess) {
-      btnProcess.disabled = n <= 0;
+      btnProcess.disabled = n <= 0 || captureBusy || !!pendingId;
       btnProcess.textContent = n > 0
         ? ("Import & Process " + n + " Page" + (n === 1 ? "" : "s") + " →")
         : "Import & Process Book →";
@@ -428,17 +444,37 @@
 
   async function pollStatus() {
     try {
+      const sequence = ++statusSequence;
       const pid = projectId();
       const res = await fetch("/api/capture/status" + (pid ? "?project_id=" + pid : ""));
       if (!res.ok) return;
       const data = await res.json();
+      if (sequence !== statusSequence) return;
       streaming = Boolean(data.streaming);
       if (streaming) pageUsingCamera = true;
       btnStart.classList.toggle("hidden", streaming);
       btnStop.classList.toggle("hidden", !streaming);
       btnFocus.disabled = !streaming || manualChk.checked;
       btnFocus.textContent = manualChk.checked ? "Manual focus" : "Focus";
-      btnSnap.disabled = !streaming || !pid;
+      const pending = data.capture_uncertain;
+      const id = pending ? pending.capture_id : null;
+      if (id !== pendingId) verified.checked = false;
+      pendingId = id;
+      const busy = captureBusy || data.capturing;
+      btnSnap.disabled = !streaming || !pid || busy || !!pending;
+      recovery.classList.toggle("hidden", !pending);
+      autoChk.disabled = !pid || !!pending || captureBusy;
+      if (pending) {
+        autoChk.checked = false;
+        const hint = !data.recovery_matches_book ? " Select the original book to review this exposure." :
+          !data.can_recover ? " No complete transfer is available. Check the camera and any retained files manually." :
+          streaming ? "" : " Start preview to recover.";
+        const text = "The shutter may have fired. Auto-capture is paused. Folder: " + pending.source_dir +
+          (pending.recovery_dir ? ". Check saved files in " + pending.recovery_dir : "") + "." + hint;
+        if (recoveryInfo.textContent !== text) recoveryInfo.textContent = text;
+        btnRecover.disabled = busy || !streaming || !data.can_recover;
+        btnAck.disabled = busy || !verified.checked;
+      }
       fpsPill.textContent = streaming ? ((data.fps ? data.fps.toFixed(1) : "0.0") + " fps") : "Idle";
       if (typeof data.folder_pages === "number") {
         updatePageCount(data.folder_pages);
@@ -553,30 +589,44 @@
     }
   });
 
-  btnSnap.addEventListener("click", async () => {
-    setMsg("Capturing full-frame original…");
-    btnSnap.disabled = true;
+  async function captureAction(action) {
+    if (captureBusy || (action === "snap" ? pendingId : !pendingId)) return;
+    const ack = action === "acknowledge";
+    if (ack && !verified.checked) return;
+    captureBusy = true;
+    setMsg(ack ? "Clearing hold…" : pendingId ? "Looking for the original…" : "Capturing full-frame original…");
+    btnSnap.disabled = btnRecover.disabled = btnAck.disabled = autoChk.disabled = true;
+    if (btnProcess) btnProcess.disabled = true;
     try {
-      const res = await fetch("/api/capture/snap", {
+      const res = await fetch("/api/capture/" + action, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({project_id: projectId()}),
+        body: JSON.stringify({project_id: projectId(), capture_id: pendingId, acknowledge: ack}),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Capture failed");
+      const data = await parseJsonOrThrow(res, "Capture failed");
+      if (ack) {
+        setMsg("Hold cleared. Auto-capture is off. No files were deleted.");
+        return;
+      }
       const saved = Array.isArray(data.files) && data.files.length
         ? data.files.join(", ")
         : (data.file || "page");
-      setMsg("Saved " + saved + ".");
+      const issues = (data.review_issues || []).join(" ");
+      setMsg((data.recovered ? "Recovered " : "Saved ") + saved + ". " + issues, !!issues);
       if (typeof data.folder_pages === "number") {
         updatePageCount(data.folder_pages);
       }
     } catch (err) {
       setMsg(err.message, true);
     } finally {
-      btnSnap.disabled = !streaming || !projectId();
+      captureBusy = false;
+      pollStatus();
     }
-  });
+  }
+  verified.addEventListener("change", pollStatus);
+  btnSnap.addEventListener("click", () => captureAction("snap"));
+  btnRecover.addEventListener("click", () => captureAction("recover"));
+  btnAck.addEventListener("click", () => captureAction("acknowledge"));
 
   if (btnProcess) {
     btnProcess.addEventListener("click", async () => {

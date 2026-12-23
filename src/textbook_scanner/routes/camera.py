@@ -250,6 +250,14 @@ def capture_status(project_id: int | None = None):
             data["project_id"] = int(proj["id"])
             data["source_dir"] = proj["source_dir"]
             data["source_ok"] = src["ok"]
+            pending = data.get("capture_uncertain")
+            data["recovery_matches_book"] = bool(
+                pending and src["ok"] and pending.get("source_dir") == src["path"]
+                and pending.get("destination_id") == str(project_id)
+            )
+            data["can_recover"] = bool(
+                data["recovery_matches_book"] and (pending.get("retained_transfer") or data.get("replay"))
+            )
             data["source_error"] = src["error"]
             data["split_spreads"] = bool(proj["split_spreads"])
             data["folder_pages"] = _count_pages(src["path"]) if src["ok"] else 0
@@ -312,6 +320,7 @@ async def capture_start(request: Request):
             split_spreads=split_spreads,
             auto_refocus=auto_refocus,
             auto_capture=auto_capture,
+            destination_id=str(proj["id"]) if proj is not None else None,
             capture_dir=auto_dir if auto_dir is not None else "",
             enabled=enabled,
             manual_focus=manual_focus,
@@ -361,6 +370,7 @@ async def capture_config(request: Request):
             split_spreads=split_spreads,
             auto_refocus=body.get("auto_refocus"),
             auto_capture=body.get("auto_capture"),
+            destination_id=str(proj["id"]) if proj is not None else None,
             capture_dir=auto_dir if auto_dir is not None else "",
             enabled=body.get("enabled"),
             manual_focus=body.get("manual_focus"),
@@ -382,26 +392,74 @@ def capture_focus():
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/capture/snap")
-async def capture_snap(request: Request):
+@router.post("/api/capture/acknowledge")
+async def acknowledge_capture(request: Request):
     mgr, CameraError = _get_manager()
     body = await _read_json_object(request)
+    cid = body.get("capture_id")
+    if not isinstance(cid, str) or not cid or body.get("acknowledge") is not True:
+        raise HTTPException(400, "Check the camera and photo folder before acknowledging.")
+
+    def _acknowledge():
+        pending = mgr.status().get("capture_uncertain")
+        if not pending or pending["capture_id"] != cid:
+            raise HTTPException(409, "Pending exposure changed. Refresh camera status.")
+        # Clearing the hold must never re-arm auto-capture behind the user's back.
+        mgr.configure_analysis(auto_capture=False)
+        if not mgr.clear_uncertain_capture(acknowledge=True, expected_capture_id=cid):
+            raise HTTPException(409, "Exposure changed or recovery is in progress.")
+        return {"acknowledged": True}
+
+    try:
+        return await run_in_threadpool(_acknowledge)
+    except CameraError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/capture/recover")
+async def recover_capture(request: Request):
+    body = await _read_json_object(request)
+    cid = body.get("capture_id")
+    if not isinstance(cid, str) or not cid:
+        raise HTTPException(400, "A pending capture ID is required.")
+    return await _capture_page(body, recovery_id=cid)
+
+
+@router.post("/api/capture/snap")
+async def capture_snap(request: Request):
+    return await _capture_page(await _read_json_object(request))
+
+
+async def _capture_page(body: dict, *, recovery_id: str | None = None):
+    mgr, CameraError = _get_manager()
     project_id = body.get("project_id")
     if project_id is None:
         raise HTTPException(status_code=400, detail="Select a book first.")
-    proj = _project(_project_id_value(project_id))
-    src = _source_check(proj)
-    if not src["ok"]:
-        raise HTTPException(status_code=400, detail=src["error"])
-    pid = int(proj["id"])
-    source_path = src["path"]
+    pid = _project_id_value(project_id)
 
     def _capture_and_mark() -> dict:
         # Serialize with job edits: a job cannot start between the active-job
         # check and publishing the captured page, and the book status update
         # commits atomically under the same edit lock.
         with manager.edit(pid):
-            result = mgr.capture_to(source_path)
+            src = _source_check(_project(pid))
+            if not src["ok"]:
+                raise HTTPException(400, src["error"])
+            source_path = src["path"]
+            pending = mgr.status().get("capture_uncertain")
+            if recovery_id is not None:
+                if not pending or pending["capture_id"] != recovery_id:
+                    raise HTTPException(409, "Pending exposure changed. Refresh camera status.")
+                if pending["source_dir"] != source_path or pending.get("destination_id") != str(pid):
+                    raise HTTPException(409, "Switch to the original book to recover this exposure.")
+                mgr.configure_analysis(auto_capture=False)
+                result = mgr.capture_to(source_path, recovery_id=recovery_id, destination_id=str(pid))
+            else:
+                if pending:
+                    raise HTTPException(409, "Resolve the previous exposure before capturing again.")
+                result = mgr.capture_to(source_path, allow_implicit_recovery=False, destination_id=str(pid))
+            if result.get("source_dir", source_path) != source_path:
+                raise HTTPException(409, "Capture saved in another folder. Check the original book.")
             db.update_project(pid, status="needs_import")
             result["folder_pages"] = _count_pages(source_path)
             return result

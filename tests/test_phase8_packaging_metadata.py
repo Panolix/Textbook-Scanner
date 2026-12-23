@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -118,6 +119,7 @@ class Phase8Tests(unittest.TestCase):
         self.assertEqual(package["version"], version)
         self.assertEqual(package["source"]["path"], f"packaging/tether/{wheel.name}")
         self.assertEqual(package["wheels"][0]["filename"], wheel.name)
+        self.assertEqual(package["wheels"][0]["hash"], "sha256:" + hashlib.sha256(wheel.read_bytes()).hexdigest())
         pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertIn(
             f"fuji-tether>={version}",

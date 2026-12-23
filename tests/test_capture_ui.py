@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -185,7 +186,9 @@ class CaptureUITests(unittest.TestCase):
                 calls.append(("start", dict(kwargs)))
                 return {"streaming": True}
 
-            def capture_to(self, path):
+            def capture_to(self, path, *, allow_implicit_recovery, destination_id):
+                if allow_implicit_recovery:
+                    raise AssertionError("Snap must only request a new shot")
                 calls.append(("capture", path))
                 return {"files": ["page_0001.JPG"], "elapsed": 1.0}
 
@@ -234,6 +237,66 @@ class CaptureUITests(unittest.TestCase):
                     self.assertEqual(res.status_code, 200)
                     self.assertEqual(res.json()["folder_pages"], 1)
                     self.assertEqual(db.get_project(pid)["status"], "needs_import")
+
+    def test_replay_recovery_is_bound_to_original_book_and_exposure(self):
+        from fuji_tether import CameraError, CameraManager
+        from PIL import Image
+
+        from textbook_scanner import db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frames = root / "frames"
+            frames.mkdir()
+            Image.new("RGB", (160, 110), "white").save(frames / "frame.jpg")
+            env = {
+                "FUJI_TETHER_CAMERA_BACKEND": "replay",
+                "FUJI_TETHER_REPLAY_DIR": str(frames),
+                "FUJI_TETHER_REPLAY_FAULTS": '[{"type":"capture_lost","capture":1},{"type":"capture_lost","capture":2}]',
+            }
+            with _isolate_settings(root), patch.dict(os.environ, env), TestClient(app) as client:
+                mgr = CameraManager(liveview_source="usb_only")
+                self.addCleanup(mgr.shutdown)
+                with patch.object(camera_routes, "_get_manager", return_value=(mgr, CameraError)):
+                    ids = []
+                    for name in ("First", "Second"):
+                        (root / name).mkdir()
+                        pid = db.create_project(name, "", str(root / name), page_size="auto")
+                        db.update_project(pid, status="done")
+                        ids.append(pid)
+                    first, second = ids
+                    api = "/api/capture/"
+                    book = {"project_id": first}
+                    start = client.post(api + "start", json={**book, "source": "usb_only", "manual_focus": True, "enabled": False})
+                    self.assertEqual(start.status_code, 200, start.text)
+                    self.assertEqual(client.post(api + "snap", json=book).status_code, 400)
+                    state = client.get(api + "status", params=book).json()
+                    self.assertTrue(state["can_recover"])
+                    cid = state["capture_uncertain"]["capture_id"]
+                    wrong = {"project_id": second, "capture_id": cid}
+                    self.assertFalse(client.get(api + "status", params={"project_id": second}).json()["can_recover"])
+                    for action in ("snap", "recover"):
+                        self.assertEqual(client.post(api + action, json=wrong).status_code, 409)
+                    db.update_project(second, source_dir=str(root / "First"))
+                    self.assertEqual(client.post(api + "recover", json=wrong).status_code, 409)
+                    request = {**book, "capture_id": cid}
+                    result = client.post(api + "recover", json=request)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertTrue(result.json()["recovered"])
+                    self.assertEqual(result.json()["folder_pages"], 1)
+                    self.assertEqual(db.get_project(first)["status"], "needs_import")
+                    self.assertEqual(db.get_project(second)["status"], "done")
+                    self.assertEqual(list((root / "Second").iterdir()), [])
+                    self.assertEqual(client.post(api + "recover", json=request).status_code, 409)
+                    self.assertEqual(client.post(api + "snap", json=book).status_code, 400)
+                    ack = api + "acknowledge"
+                    self.assertEqual(client.post(ack, json={**request, "acknowledge": True}).status_code, 409)
+                    current = {"capture_id": mgr.status()["capture_uncertain"]["capture_id"]}
+                    self.assertEqual(client.post(ack, json=current).status_code, 400)
+                    self.assertEqual(client.post(ack, json={**current, "acknowledge": True}).status_code, 200)
+                    self.assertIsNone(mgr.status()["capture_uncertain"])
+                    self.assertFalse(mgr.status()["auto_capture"])
+                    mgr.shutdown()
 
     def test_bundled_fuji_tether_wheel_includes_windows_raw_usb(self):
         import zipfile

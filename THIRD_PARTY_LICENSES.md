@@ -82,7 +82,7 @@ license metadata and license files into `docs/licenses/python/` and writes
 | Component | License | Source |
 | --- | --- | --- |
 | Python | PSF License | <https://www.python.org/> |
-| `fuji-tether` (bundled Camera-tab engine wheel, 1.1.0) | CC-BY-NC-SA-4.0 (same author); pinned Apache-2.0 live-vision models bundled in apps | See bundled wheel `licenses/` (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md) |
+| `fuji-tether` (bundled Camera-tab engine wheel, 1.1.1) | CC-BY-NC-SA-4.0 (same author); pinned Apache-2.0 live-vision models bundled in apps | See bundled wheel `licenses/` (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md) |
 | OpenCV (`opencv-python-headless`) | Apache-2.0 (OpenCV), MIT (packaging) | <https://opencv.org/> |
 | OCRmyPDF | MPL-2.0 | <https://github.com/ocrmypdf/OCRmyPDF> |
 | `fpdf2` (required by OCRmyPDF, 2.9.0) | LGPL-3.0-only | <https://github.com/py-pdf/fpdf2> |
