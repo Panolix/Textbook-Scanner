@@ -1,8 +1,23 @@
 import unittest
-from textbook_scanner.qa import phrase_check, error_rates
+from textbook_scanner.qa import dehyphenate_text, phrase_check, error_rates
 
 
 class QualityTests(unittest.TestCase):
+    def test_wrapped_fragments_are_not_automatically_compounds(self):
+        for left, right in [
+            ("Eu", "ropa"), ("Eu", "ropas"), ("Eu", "ropäischen"),
+            ("eu", "ropäische"), ("eu", "ropäischen"), ("eu", "re"),
+            ("eu", "rer"), ("Pre", "sident"), ("pre", "sent"), ("multi", "ple"),
+            ("mid", "dle"), ("post", "poned"), ("us", "ing"), ("well", "ness"),
+        ]:
+            for wrap in ("-\n", "- \r\n ", "\u00ad\n"):
+                with self.subTest(left=left, right=right, wrap=wrap):
+                    self.assertEqual(dehyphenate_text(left + wrap + right), left + right)
+        self.assertEqual(dehyphenate_text("EU-\nweit"), "EU-weit")
+        self.assertEqual(dehyphenate_text("well-\nknown"), "well-known")
+        self.assertEqual(dehyphenate_text("well\u00ad\nknown"), "wellknown")
+        self.assertEqual(dehyphenate_text("Eu-\n\f\nropa"), "Eu-\n\f\nropa")
+
     def test_missing_word_is_not_satisfied_by_part_of_another_word(self):
         result = phrase_check("Der Grund ist bekannt.", ["rund"])
         self.assertEqual(result["missing_phrases"], ["rund"])

@@ -6,8 +6,9 @@ from statistics import median
 
 
 _WRAPPED_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\r?\n[ \t]*(?=[^\W\d_])")
+_SOFT_WRAP = re.compile(r"(?<=\w)\u00ad[ \t]*\r?\n[ \t]*(?=\w)")
 _NEWLINE_HYPHEN = re.compile(
-    r"([A-Za-zÄÖÜäöüß0-9]+)[-\u00ad][ \t]*\r?\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
+    r"([A-Za-zÄÖÜäöüß0-9]+)-[ \t]*\r?\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
 )
 _SPACE_HYPHEN = re.compile(r"([A-Za-zÄÖÜäöüß]{2,})- +([A-Za-zÄÖÜäöüß]{2,})")
 _GERMAN_ORDINAL_DATE = re.compile(
@@ -65,6 +66,15 @@ INLINE_COMPOUND_PREFIXES = frozenset(
 )
 
 
+# A short fragment alone is ambiguous at a printed line break (Eu-ropa,
+# well-ness). Only retain a hard hyphen for known pairs or abbreviations.
+_WRAPPED_COMPOUNDS = frozenset({
+    "well-known", "well-being", "well-established", "well-defined",
+    "self-control", "self-esteem", "self-confidence", "self-aware",
+    "cross-border", "cross-cultural", "post-war", "pre-war",
+})
+
+
 _COORDINATED_WRAP = re.compile(
     r"[-\u00ad][ \t]*\r?\n[ \t]*(?=(?:"
     + "|".join(sorted(COORDINATING_RIGHT, key=len, reverse=True))
@@ -84,8 +94,11 @@ def _join_newline_break(match: re.Match[str]) -> str:
         return f"{left}- {right}"
     # Genuine English compounds like "well-known" / "self-control" keep their
     # hyphen when the wrap happens at the hyphen; other wraps join the word.
-    if left.lower() in INLINE_COMPOUND_PREFIXES:
-        return f"{left}-{right}"
+    compound = f"{left}-{right}"
+    if compound.lower() in _WRAPPED_COMPOUNDS or (
+        left.isupper() and left.lower() in INLINE_COMPOUND_PREFIXES
+    ):
+        return compound
     return left + right
 
 
@@ -103,6 +116,7 @@ def dehyphenate_text(text: str) -> str:
     if not text:
         return text
     if "-" in text or "\u00ad" in text:
+        text = _SOFT_WRAP.sub("", text)
         text = _NEWLINE_HYPHEN.sub(_join_newline_break, text)
         text = text.replace("\u00ad", "")
         text = _SPACE_HYPHEN.sub(_join_space_break, text)
