@@ -135,7 +135,11 @@ def _largest_filled(mask: np.ndarray, min_area_ratio: float) -> np.ndarray | Non
 
 
 def _bright_page_mask(
-    image: np.ndarray, min_area_ratio: float = 0.06
+    image: np.ndarray,
+    min_area_ratio: float = 0.06,
+    *,
+    hsv: np.ndarray | None = None,
+    lab: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Existing brightness-based page segmentation (dark cradles, neutral desks)."""
     h, w = image.shape[:2]
@@ -144,8 +148,10 @@ def _bright_page_mask(
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
     score = np.clip(0.70 * min_ch + 0.30 * gray, 0, 255).astype(np.float32)
 
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if hsv is None:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    if lab is None:
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     sx = max(4, int(w * 0.03))
     sy = max(4, int(h * 0.02))
     strips = [
@@ -195,7 +201,11 @@ def _bright_page_mask(
 
 
 def _colour_desk_mask(
-    image: np.ndarray, min_area_ratio: float = 0.06
+    image: np.ndarray,
+    min_area_ratio: float = 0.06,
+    *,
+    hsv: np.ndarray | None = None,
+    lab: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Segment the book silhouette from a uniform/wooden desk using LAB chroma.
 
@@ -207,8 +217,10 @@ def _colour_desk_mask(
     h, w = image.shape[:2]
     if min(h, w) < 48:
         return None
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if hsv is None:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    if lab is None:
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     sx = max(4, int(w * 0.025))
     sy = max(4, int(h * 0.025))
     strips = [
@@ -270,16 +282,65 @@ def _colour_desk_mask(
     return filled
 
 
+class _FrameCache:
+    """Lazy per-frame cache of resized image and shared colour planes."""
+
+    __slots__ = ("small", "scale", "_hsv", "_lab", "_lab_blur3", "_masks")
+
+    def __init__(self, image: np.ndarray, target_long: int = 1200) -> None:
+        self.small, self.scale = _scaled(image, target_long)
+        self._hsv: np.ndarray | None = None
+        self._lab: np.ndarray | None = None
+        self._lab_blur3: np.ndarray | None = None
+        self._masks: dict[float, np.ndarray | None] = {}
+
+    @property
+    def hsv(self) -> np.ndarray:
+        if self._hsv is None:
+            self._hsv = cv2.cvtColor(self.small, cv2.COLOR_BGR2HSV)
+        return self._hsv
+
+    @property
+    def lab(self) -> np.ndarray:
+        if self._lab is None:
+            self._lab = cv2.cvtColor(self.small, cv2.COLOR_BGR2LAB).astype(np.float32)
+        return self._lab
+
+    @property
+    def lab_blur3(self) -> np.ndarray:
+        if self._lab_blur3 is None:
+            self._lab_blur3 = cv2.GaussianBlur(self.lab, (3, 3), 0)
+        return self._lab_blur3
+
+    def page_mask(self, min_area_ratio: float = 0.06) -> np.ndarray | None:
+        if min_area_ratio not in self._masks:
+            self._masks[min_area_ratio] = segment_page_mask(
+                self.small,
+                min_area_ratio=min_area_ratio,
+                hsv=self.hsv,
+                lab=self.lab,
+            )
+        return self._masks[min_area_ratio]
+
+
 def segment_page_mask(
-    image: np.ndarray, min_area_ratio: float = 0.06
+    image: np.ndarray,
+    min_area_ratio: float = 0.06,
+    *,
+    hsv: np.ndarray | None = None,
+    lab: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Return a filled mask of the book/page silhouette in a 1200px view."""
-    mask = _colour_desk_mask(image, min_area_ratio=min_area_ratio)
+    if hsv is None and min(image.shape[:2]) >= 48:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    if lab is None and min(image.shape[:2]) >= 48:
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    mask = _colour_desk_mask(image, min_area_ratio=min_area_ratio, hsv=hsv, lab=lab)
     if mask is not None:
         area_ratio = float((mask > 0).mean())
         if 0.08 <= area_ratio <= 0.97:
             return mask
-    return _bright_page_mask(image, min_area_ratio=min_area_ratio)
+    return _bright_page_mask(image, min_area_ratio=min_area_ratio, hsv=hsv, lab=lab)
 
 
 def _profiles(mask: np.ndarray) -> dict:
@@ -880,7 +941,9 @@ def _build_boundary(
     )
 
 
-def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
+def _scan_silhouette_candidates(
+    image: np.ndarray, *, lab_blur3: np.ndarray | None = None
+) -> dict[str, np.ndarray]:
     """Locate outer page edges by scanning inward from the frame background.
 
     The background colour is sampled from the frame strip on the same row or
@@ -908,8 +971,12 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
     are not included while deep dark full-bleed content is preserved.
     """
     h, w = image.shape[:2]
-    lab = cv2.GaussianBlur(
-        cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+    lab = (
+        lab_blur3
+        if lab_blur3 is not None
+        else cv2.GaussianBlur(
+            cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+        )
     )
     ex, ey = _edge_maps(image)
     margin_x = max(6, int(w * 0.02))
@@ -1162,12 +1229,22 @@ def _scan_silhouette_candidates(image: np.ndarray) -> dict[str, np.ndarray]:
     return result
 
 
-def _outside_background_fraction(small: np.ndarray, side: str, fit) -> float:
+def _outside_background_fraction(
+    small: np.ndarray,
+    side: str,
+    fit,
+    *,
+    lab_blur3: np.ndarray | None = None,
+) -> float:
     """Share of photo samples just outside a fitted outer edge that look like
     frame background (desk/cradle) rather than continued page content."""
     h, w = small.shape[:2]
-    lab = cv2.GaussianBlur(
-        cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+    lab = (
+        lab_blur3
+        if lab_blur3 is not None
+        else cv2.GaussianBlur(
+            cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+        )
     )
     strip_x = max(6, int(w * 0.015))
     strip_y = max(6, int(h * 0.018))
@@ -1331,9 +1408,20 @@ def _fit_four_sides(
     mask: np.ndarray | None,
     profiles: dict,
     candidates: dict[str, np.ndarray],
+    *,
+    lab_blur3: np.ndarray | None = None,
 ) -> tuple | None:
     """Fit left/right/top/bottom boundary curves from silhouette scan + fallback."""
     sh, sw = small.shape[:2]
+    _lab_blur3 = lab_blur3
+
+    def outside_bg(side: str, fit) -> float:
+        nonlocal _lab_blur3
+        if _lab_blur3 is None:
+            _lab_blur3 = cv2.GaussianBlur(
+                cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32), (3, 3), 0
+            )
+        return _outside_background_fraction(small, side, fit, lab_blur3=_lab_blur3)
 
     def fit_points(points: np.ndarray, horizontal: bool, curvature_limit: float):
         if points is None or len(points) < 12:
@@ -1449,7 +1537,7 @@ def _fit_four_sides(
             fit = _stabilize_fit(fit, sh * 0.04 if horizontal else sw * 0.015)
             if fit[3] > dim * 0.035:
                 continue
-            if _outside_background_fraction(small, side, fit) < 0.60:
+            if outside_bg(side, fit) < 0.60:
                 continue
             if best is None or fit[3] < best[3]:
                 best = fit
@@ -1523,7 +1611,7 @@ def _fit_four_sides(
         current = fits[index]
         if (
             current is not None
-            and _outside_background_fraction(small, side, current) >= 0.25
+            and outside_bg(side, current) >= 0.25
         ):
             continue
         pts = perpendicular_filter(candidates.get(f"{side}_dark"), side, fits)
@@ -1542,7 +1630,7 @@ def _fit_four_sides(
                 < dim * 0.02
             ):
                 continue
-        if _outside_background_fraction(small, side, dark_fit) < 0.60:
+        if outside_bg(side, dark_fit) < 0.60:
             continue
         fits[index] = dark_fit
 
@@ -1577,7 +1665,7 @@ def _fit_four_sides(
             )
             if outward < dim * 0.02:
                 continue
-        if _outside_background_fraction(small, side, outer_fit) < 0.60:
+        if outside_bg(side, outer_fit) < 0.60:
             continue
         fits[index] = outer_fit
     left_fit, right_fit, top_fit, bottom_fit = fits
@@ -1598,6 +1686,8 @@ def _fit_gutter_line(
     right_fit,
     y_top: float,
     y_bottom: float,
+    *,
+    lab: np.ndarray | None = None,
 ):
     """Find the full-height binding crease as a smooth line-integral optimum.
 
@@ -1607,7 +1697,8 @@ def _fit_gutter_line(
     boxes or text columns that only cover part of the page height.
     """
     h, w = small.shape[:2]
-    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if lab is None:
+        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
     lightness = cv2.GaussianBlur(lab[..., 0], (0, 0), sigmaX=1.0, sigmaY=1.5)
     valley = np.zeros_like(lightness)
     for delta in (4, 8, 14):
@@ -1725,10 +1816,14 @@ def _fit_gutter_line(
     return fit, best_score
 
 
-def _detect_spread_boundaries_legacy(image: np.ndarray) -> list[BoundaryCurves] | None:
+def _detect_spread_boundaries_legacy(
+    image: np.ndarray, *, cache: _FrameCache | None = None
+) -> list[BoundaryCurves] | None:
     """Detect curved [left, right] page boundaries of an open spread."""
-    small, scale = _scaled(image, 1200)
-    mask = segment_page_mask(small, min_area_ratio=0.06)
+    if cache is None:
+        cache = _FrameCache(image, 1200)
+    small, scale = cache.small, cache.scale
+    mask = cache.page_mask(min_area_ratio=0.06)
     if mask is None:
         return None
     profiles = _profiles(mask)
@@ -1924,14 +2019,20 @@ def _detect_spread_boundaries_legacy(image: np.ndarray) -> list[BoundaryCurves] 
     return [left_page.scaled(inv), right_page.scaled(inv)]
 
 
-def _detect_spread_boundaries_scan(image: np.ndarray) -> list[BoundaryCurves] | None:
+def _detect_spread_boundaries_scan(
+    image: np.ndarray, *, cache: _FrameCache | None = None
+) -> list[BoundaryCurves] | None:
     """Detect curved [left, right] page boundaries of an open spread."""
-    small, scale = _scaled(image, 1200)
+    if cache is None:
+        cache = _FrameCache(image, 1200)
+    small, scale = cache.small, cache.scale
     sh, sw = small.shape[:2]
-    mask = segment_page_mask(small, min_area_ratio=0.06)
+    mask = cache.page_mask(min_area_ratio=0.06)
     profiles = _profiles(mask) if mask is not None else {}
-    candidates = _scan_silhouette_candidates(small)
-    fits = _fit_four_sides(small, mask, profiles, candidates)
+    candidates = _scan_silhouette_candidates(small, lab_blur3=cache.lab_blur3)
+    fits = _fit_four_sides(
+        small, mask, profiles, candidates, lab_blur3=cache.lab_blur3
+    )
     if fits is None:
         return None
     left_fit, right_fit, top_fit, bottom_fit = fits
@@ -1966,7 +2067,13 @@ def _detect_spread_boundaries_scan(image: np.ndarray) -> list[BoundaryCurves] | 
 
     spine_fit = None
     gutter = _fit_gutter_line(
-        small, centre_prior, left_fit, right_fit, y_top_prior, y_bottom_prior
+        small,
+        centre_prior,
+        left_fit,
+        right_fit,
+        y_top_prior,
+        y_bottom_prior,
+        lab=cache.lab,
     )
     if gutter is not None:
         spine_fit = gutter[0]
@@ -2169,22 +2276,26 @@ def _spread_geometry_sane(boundaries: list[BoundaryCurves]) -> bool:
 
 def detect_spread_boundaries(image: np.ndarray) -> list[BoundaryCurves] | None:
     """Detect spread boundaries, falling back to the mask-based fit when needed."""
-    boundaries = _detect_spread_boundaries_scan(image)
+    cache = _FrameCache(image, 1200)
+    boundaries = _detect_spread_boundaries_scan(image, cache=cache)
     if boundaries is not None and not _spread_geometry_sane(boundaries):
         boundaries = None
     if boundaries is not None:
         return boundaries
-    return _detect_spread_boundaries_legacy(image)
+    return _detect_spread_boundaries_legacy(image, cache=cache)
 
 
 def detect_single_boundary(image: np.ndarray) -> BoundaryCurves | None:
     """Detect a single page's curved boundary; returns None when unsure."""
-    small, scale = _scaled(image, 1200)
+    cache = _FrameCache(image, 1200)
+    small, scale = cache.small, cache.scale
     sh, sw = small.shape[:2]
-    mask = segment_page_mask(small, min_area_ratio=0.15)
+    mask = cache.page_mask(min_area_ratio=0.15)
     profiles = _profiles(mask) if mask is not None else {}
-    candidates = _scan_silhouette_candidates(small)
-    fits = _fit_four_sides(small, mask, profiles, candidates)
+    candidates = _scan_silhouette_candidates(small, lab_blur3=cache.lab_blur3)
+    fits = _fit_four_sides(
+        small, mask, profiles, candidates, lab_blur3=cache.lab_blur3
+    )
     if fits is None:
         return None
     left_fit, right_fit, top_fit, bottom_fit = fits
