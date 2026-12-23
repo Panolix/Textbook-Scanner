@@ -269,9 +269,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 def safe_filename(text: str, extension: str = ".pdf", fallback: str = "book") -> str:
     """Turn a book title into a readable, Windows-safe filename."""
-    cleaned = re.sub(
-        r'[\\/:*?"<>|#%\x00-\x1f]+', " ", (text or "").strip()
-    )
+    cleaned = re.sub(r'[\\/:*?"<>|#%\x00-\x1f]+', " ", (text or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
     if (
         not cleaned
@@ -536,6 +534,21 @@ def add_page(
             ),
         )
         return int(cur.lastrowid)
+
+
+def approve_all_pages(project_id: int) -> int:
+    """Approve every eligible page in one transaction; return the updated count."""
+    with connect() as conn:
+        cursor = conn.execute(
+            """UPDATE pages
+               SET approved = 1
+               WHERE project_id = ?
+                 AND excluded = 0
+                 AND status = 'preprocessed'
+                 AND approved = 0""",
+            (project_id,),
+        )
+        return int(cursor.rowcount)
 
 
 def update_page(page_id: int, **fields: Any) -> None:

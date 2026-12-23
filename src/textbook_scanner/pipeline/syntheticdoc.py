@@ -201,7 +201,7 @@ def grid_is_safe(grid: np.ndarray) -> bool:
 def unwarp_padded(padded_image: np.ndarray, grid: np.ndarray) -> np.ndarray:
     """Remap the full padded canvas through a normalized backward grid."""
     height, width = padded_image.shape[:2]
-    sampled = _interpolate_grid(grid, width, height).astype(np.float32)
+    sampled = _interpolate_grid(grid, width, height).astype(np.float32, copy=False)
     map_x = ((sampled[..., 0] + 1.0) * 0.5) * (width - 1)
     map_y = ((sampled[..., 1] + 1.0) * 0.5) * (height - 1)
     return cv2.remap(

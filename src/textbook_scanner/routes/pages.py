@@ -195,15 +195,7 @@ def approve_all_pages(project_id: int):
         with manager.edit(project_id):
             if db.get_project(project_id) is None:
                 raise HTTPException(status_code=404, detail="Project not found")
-            updated = 0
-            for page in db.list_pages(project_id):
-                if (
-                    not page["excluded"]
-                    and page["status"] == "preprocessed"
-                    and not page["approved"]
-                ):
-                    db.update_page(page["id"], approved=1)
-                    updated += 1
+            updated = db.approve_all_pages(project_id)
             try:
                 _save_manifest(project_id)
             except Exception as exc:  # noqa: BLE001 - approvals are committed

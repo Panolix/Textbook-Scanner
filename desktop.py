@@ -42,6 +42,7 @@ from textbook_scanner.jobs import manager
 
 _LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_BACKUPS = 2
+_SERVER_STOP_TIMEOUT = 10.0
 _STREAM = None
 
 
@@ -492,6 +493,13 @@ def _serve_in_browser(
         pass
 
 
+def _wait_for_scanner_workers() -> None:
+    """Keep the application lock until tracked scanner workers really stop."""
+    manager.cancel_all()
+    while not manager.wait_workers(timeout=1.0):
+        pass
+
+
 def main() -> None:
     requested_port: int | None = None
     try:
@@ -522,6 +530,7 @@ def main() -> None:
     finally:
         if sys.platform == "darwin":
             _clear_pid_file()
+        _wait_for_scanner_workers()
         app_lock.__exit__(None, None, None)
 
 
@@ -604,19 +613,27 @@ def _run_desktop(requested_port: int | None) -> None:
         except Exception:  # noqa: BLE001
             _log("camera shutdown failed:\n" + traceback.format_exc())
 
-    def stop_server(timeout: float = 10.0) -> None:
+    def stop_server(timeout: float | None = None) -> None:
         """Ask uvicorn to exit so FastAPI lifespan cleanup runs, then wait briefly."""
         active_server = server
         if active_server is None:
             return
         active_server.should_exit = True
         active_thread = server_thread
+        wait_seconds = _SERVER_STOP_TIMEOUT if timeout is None else timeout
         if (
             active_thread is not None
             and active_thread.is_alive()
             and threading.current_thread() is not active_thread
         ):
-            active_thread.join(timeout)
+            active_thread.join(wait_seconds)
+            if active_thread.is_alive():
+                # The outer finally keeps the application lock until the worker
+                # tracker confirms every scanner job has actually terminated.
+                _log(
+                    f"server thread still running after {wait_seconds:.1f}s; "
+                    "holding application lock until workers stop"
+                )
 
     autoclose = _autoclose_seconds()
     use_browser = _browser_mode_requested()
