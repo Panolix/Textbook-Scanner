@@ -16,6 +16,21 @@ from .orientation import apply_rotation
 from .page_boundary import BoundaryCurves, warp_boundary_image
 from .spread import warp_spread_page
 
+IMPORT_PROVENANCE_PREFIXES = (
+    "split_spread",
+    "spread_crop",
+    "single_page",
+    "page_rectified",
+    "orientation_attempted",
+    "orientation_checked",
+    "orientation_review",
+    "orientation_unavailable",
+    "rotated:",
+    "manual_split",
+    "low_dpi",
+    "blurry",
+)
+
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 
 
@@ -103,6 +118,44 @@ def reference_covers_page(reference: np.ndarray) -> bool:
 
 def save_geometry(source: Path, geometry: dict) -> None:
     write_json(geometry_path(source), geometry)
+
+
+def import_provenance_flags(page, flags_value: str | None = None) -> list[str]:
+    """Recover import-stage geometry flags, including from the source sidecar.
+
+    Older projects without a geometry sidecar keep their existing flags
+    (with the historical rule that a rotated/rectified single-page flag is
+    treated as a processing artifact and dropped).
+    """
+    raw_flags = page["flags"] if flags_value is None else flags_value
+    kept = []
+    for flag in (raw_flags or "").split(","):
+        if flag and flag.startswith(IMPORT_PROVENANCE_PREFIXES) and flag not in kept:
+            kept.append(flag)
+    source = Path(page["source_path"])
+    metadata = geometry_path(source)
+    geometry = read_json(metadata, {}) if metadata.is_file() else {}
+    if not isinstance(geometry, dict):
+        geometry = {}
+    side = page["side"] if "side" in page.keys() and page["side"] else "single"
+    if geometry:
+        if "split_spread" not in kept and "single_page" not in kept:
+            kind = "split_spread" if side in ("left", "right") else "single_page"
+            kept.insert(0, kind)
+        if (
+            "boundary" in geometry or "quad" in geometry
+        ) and "page_rectified" not in kept:
+            kept.append("page_rectified")
+        rotation = geometry.get("rotation")
+        if rotation in (90, 180, 270) and not any(
+            flag.startswith("rotated:") for flag in kept
+        ):
+            kept.append(f"rotated:{rotation}")
+    elif "split_spread" not in kept and "single_page" not in kept:
+        kept = [
+            flag for flag in kept if not flag.startswith(("rotated:", "page_rectified"))
+        ]
+    return kept
 
 
 def check_reference(

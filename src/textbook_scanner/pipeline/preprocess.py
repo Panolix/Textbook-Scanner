@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -32,6 +33,7 @@ from ..provenance import (
 )
 from .calibration import (
     geometry_path,
+    import_provenance_flags,
     page_reference,
     reference_covers_page,
     reference_wb_gains,
@@ -374,6 +376,11 @@ def deskew(image: np.ndarray) -> tuple[np.ndarray, float]:
     return rotated, median
 
 
+_ATTENTION_FLAG_RE = re.compile(
+    r"low_|error|failed|mismatch|review|unavailable|pending|blur"
+)
+
+
 def fit_to_page(
     image: np.ndarray,
     page_size: str,
@@ -516,37 +523,7 @@ def _preprocess_one_page(
             logs.append(f"Page {page_no}: reused validated preprocessing")
             return "cached", page["id"], None, logs
         # Keep import-stage provenance, but drop stale processing flags.
-        flags = [
-            flag
-            for flag in (page["flags"] or "").split(",")
-            if flag.startswith(
-                (
-                    "split_spread",
-                    "spread_crop",
-                    "rotated:",
-                    "page_rectified",
-                    "single_page",
-                    "orientation_checked",
-                    "orientation_attempted",
-                    "orientation_review",
-                    "orientation_unavailable",
-                    "low_dpi",
-                    "blurry",
-                )
-            )
-        ]
-        # A legacy single-page rotation happened in preprocessing, not in
-        # its raw source. Do not mistake that stale flag for an import warp.
-        if (
-            "split_spread" not in flags
-            and "single_page" not in flags
-            and not geometry_path(source).exists()
-        ):
-            flags = [
-                flag
-                for flag in flags
-                if not flag.startswith(("rotated:", "page_rectified"))
-            ]
+        flags = import_provenance_flags(page)
         if (
             not page["quad_override"]
             and "single_page" in flags
@@ -684,8 +661,17 @@ def _preprocess_one_page(
                     f"Page {page_no}: paper edge not found; keeping full frame for review"
                 )
 
+        use_curl = curl_enabled(project, page)
+        curl_override = (
+            page["curl_override"] if "curl_override" in page.keys() else "inherit"
+        )
+        neural_requested = curl_override != "off" and (
+            bool(project["dewarp"]) or curl_override == "neural"
+        )
+
         if (
             project["dewarp"]
+            and use_curl
             and "page_rectified" not in flags
             and "page_warped" not in flags
         ):
@@ -697,7 +683,7 @@ def _preprocess_one_page(
             except Exception as exc:  # noqa: BLE001
                 logs.append(f"Page {page_no}: UVDoc dewarp failed: {exc}")
                 flags.append("dewarp_failed")
-        elif project["dewarp"]:
+        elif project["dewarp"] and use_curl:
             logs.append(
                 f"Page {page_no}: geometry rectified page; neural unwarp will run "
                 "with edge-preserving normalization and quality guards"
@@ -833,13 +819,6 @@ def _preprocess_one_page(
             "reason": "disabled_in_settings",
             "metrics": {},
         }
-        use_curl = curl_enabled(project, page)
-        curl_override = (
-            page["curl_override"] if "curl_override" in page.keys() else "inherit"
-        )
-        neural_requested = curl_override != "off" and (
-            bool(project["dewarp"]) or curl_override == "neural"
-        )
         before_dewarp_image = None
         geometry_flags = "page_rectified" in flags or "page_warped" in flags
         syntheticdoc_done = False
@@ -875,6 +854,22 @@ def _preprocess_one_page(
                             f"Page {page_no}: SyntheticDoc dewarp edge guard applied — "
                             f"{clipped_count} clipped text line(s) on {sides or 'edge'}; "
                             f"paper border {retry.get('border_px', '?')} px"
+                        )
+                    elif edge_guard.get("triggered"):
+                        sides = ", ".join(edge_guard.get("sides") or [])
+                        clipped = edge_guard.get("clipped_lines") or {}
+                        clipped_count = max(
+                            (
+                                int(clipped.get(side, 0))
+                                for side in edge_guard.get("sides") or []
+                            ),
+                            default=0,
+                        )
+                        flags.append("edge_clip_review")
+                        logs.append(
+                            f"Page {page_no}: SyntheticDoc dewarp edge guard could not "
+                            f"remove clipping — estimated {clipped_count} clipped text "
+                            f"line(s) on {sides or 'edge'}; compare with the before-correction image"
                         )
                     corrected = synth.image
                     if "auto_wb" in flags:
@@ -954,7 +949,7 @@ def _preprocess_one_page(
             not syntheticdoc_done
             and geometry_flags
             and "dewarped" not in flags
-            and curl_override != "off"
+            and use_curl
         ):
             smart_metrics = report.get("metrics") or {}
             strong_curl_evidence = (
@@ -1085,30 +1080,55 @@ def _preprocess_one_page(
         make_thumb_from_image(
             Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)), thumb_path
         )
-        return (
-            "ok",
-            page["id"],
-            {
-                "work_path": str(work_path),
-                "thumb_path": str(thumb_path),
-                "width": int(image.shape[1]),
-                "height": int(image.shape[0]),
-                "status": "preprocessed",
-                "flags": ",".join(flags),
-                "prep_revision": revision,
-                "work_hash": file_hash(work_path),
-            },
-            logs,
+        new_work_hash = file_hash(work_path)
+        old_flags = {flag for flag in (page["flags"] or "").split(",") if flag}
+        new_flags = set(flags)
+        new_unresolved_issue = any(
+            flag not in old_flags and _ATTENTION_FLAG_RE.search(flag)
+            for flag in new_flags
         )
+        output_unchanged = bool(
+            page["status"] == "preprocessed"
+            and page["work_hash"]
+            and page["work_hash"] == new_work_hash
+        )
+        update = {
+            "work_path": str(work_path),
+            "thumb_path": str(thumb_path),
+            "width": int(image.shape[1]),
+            "height": int(image.shape[0]),
+            "status": "preprocessed",
+            "flags": ",".join(flags),
+            "prep_revision": revision,
+            "work_hash": new_work_hash,
+        }
+        if not output_unchanged or new_unresolved_issue:
+            update["approved"] = 0
+        return ("ok", page["id"], update, logs)
     except JobCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - one bad page must not stop the book
         logs.append(f"Page {page_no}: ERROR {exc}")
         logs.append(traceback.format_exc())
+        try:
+            error_flags = import_provenance_flags(page)
+        except Exception:  # noqa: BLE001 - retain a usable error record
+            error_flags = [
+                flag
+                for flag in (page["flags"] or "").split(",")
+                if flag and flag != "error"
+            ]
+        if "error" not in error_flags:
+            error_flags.append("error")
         return (
             "error",
             page["id"],
-            {"status": "error", "flags": "error", "prep_revision": ""},
+            {
+                "status": "error",
+                "flags": ",".join(error_flags),
+                "prep_revision": "",
+                "approved": 0,
+            },
             logs,
         )
 

@@ -13,7 +13,7 @@ from pypdf import PdfReader
 
 from .. import db, settings
 from ..jobs import ProjectBusy, manager
-from ..pipeline.calibration import geometry_path
+from ..pipeline.calibration import geometry_path, import_provenance_flags
 from ..pipeline.import_images import load_rgb
 from ..pipeline.page_geometry import normalize_quad_fraction
 from ..provenance import (
@@ -268,7 +268,8 @@ def edit_page(project_id: int, page_no: int, edit: PageEdit):
                                 for flag in cleaned
                                 if flag != "low_edge_confidence"
                             ]
-                        updates["flags"] = ",".join(cleaned)
+                        rebuilt = import_provenance_flags(page, ",".join(cleaned))
+                        updates["flags"] = ",".join(rebuilt)
                 else:
                     if not page["original_path"]:
                         raise HTTPException(
