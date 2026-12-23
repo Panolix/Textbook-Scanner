@@ -394,7 +394,9 @@ def _read_ocr_pdf(path: Path, count: int):
         raise RuntimeError(f"OCR output could not be validated: {exc}") from exc
 
 
-def _retry_before_curl(project, pages, failed, directory, engine, languages, ctx):
+def _retry_before_curl(
+    project, pages, failed, directory, engine, languages, ctx, reader
+):
     root = Path(project["root_dir"])
     selected = {}
     for index in failed:
@@ -418,13 +420,28 @@ def _retry_before_curl(project, pages, failed, directory, engine, languages, ctx
     retry = directory / "retry"
     retry.mkdir()
     source, candidate = retry / "images.pdf", retry / "searchable.pdf"
-    write_image_pdf(source, project, selected.values())
+    selected_indices = list(selected)
+    selected_boxes = [
+        (
+            float(reader.pages[index].mediabox.width),
+            float(reader.pages[index].mediabox.height),
+        )
+        for index in selected_indices
+    ]
+    write_image_pdf(
+        source,
+        project,
+        [selected[index] for index in selected_indices],
+        page_boxes=selected_boxes,
+    )
     retry_ctx = StageContext(ctx, 90, 98) if isinstance(ctx, JobContext) else ctx
     ocr_document(source, candidate, retry / "text.txt", engine, languages, retry_ctx)
-    reader, texts = _read_ocr_pdf(candidate, len(selected))
+    retry_reader, texts = _read_ocr_pdf(candidate, len(selected))
     return {
         index: replacement
-        for index, replacement, text in zip(selected, reader.pages, texts, strict=True)
+        for index, replacement, text in zip(
+            selected_indices, retry_reader.pages, texts, strict=True
+        )
         if text.strip()
         and not phrase_check(text, json.loads(pages[index]["expected_phrases"]))[
             "missing_phrases"
@@ -892,7 +909,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             if not text.strip() or phrase_check(text, phrases)["missing_phrases"]
         ]
         replacements = _retry_before_curl(
-            project, pages, failed_indexes, temporary, engine, languages, ctx
+            project, pages, failed_indexes, temporary, engine, languages, ctx, reader
         )
         structured_pages = _collect_structured_pages(structured_dir, len(pages))
         for replaced_idx in replacements:

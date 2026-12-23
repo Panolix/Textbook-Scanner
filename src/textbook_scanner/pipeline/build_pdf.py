@@ -24,10 +24,14 @@ from ..provenance import (
 )
 
 
-def write_image_pdf(destination: Path, project, images) -> None:
+def write_image_pdf(destination: Path, project, images, *, page_boxes=None) -> None:
     long_mm = settings.page_long_edge_mm(
         project["page_size"], project["page_width_mm"], project["page_height_mm"]
     )
+    image_paths = [str(image) for image in images]
+    boxes = list(page_boxes) if page_boxes is not None else None
+    if boxes is not None and len(boxes) != len(image_paths):
+        raise ValueError("Page box count must match the image count")
 
     def page_layout(width_px, height_px, dpi):
         # JPEG JFIF rounds DPI to integers; preserve the physical long edge.
@@ -35,9 +39,31 @@ def write_image_pdf(destination: Path, project, images) -> None:
         width, height = width_px * scale, height_px * scale
         return width, height, width, height
 
+    if boxes is not None:
+        box_iter = iter(boxes)
+
+        def retry_layout(width_px, height_px, dpi):
+            box_width, box_height = next(box_iter)
+            box_width, box_height = float(box_width), float(box_height)
+            if box_width <= 0 or box_height <= 0:
+                raise ValueError("Page box dimensions must be positive")
+            image_ratio = float(width_px) / float(height_px)
+            box_ratio = box_width / box_height
+            if image_ratio > box_ratio:
+                image_width = box_width
+                image_height = box_width / image_ratio
+            else:
+                image_width = box_height * image_ratio
+                image_height = box_height
+            return box_width, box_height, image_width, image_height
+
+        layout = retry_layout
+    else:
+        layout = page_layout
+
     with destination.open("wb") as stream:
         img2pdf.convert(
-            [str(image) for image in images],
+            image_paths,
             outputstream=stream,
             title=project["title"],
             author=project["author"],
@@ -45,7 +71,7 @@ def write_image_pdf(destination: Path, project, images) -> None:
             keywords="textbook, scan, OCR",
             creator="Textbook Scanner",
             producer="Textbook Scanner",
-            layout_fun=page_layout,
+            layout_fun=layout,
         )
 
 
