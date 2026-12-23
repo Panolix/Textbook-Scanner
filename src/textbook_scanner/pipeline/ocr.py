@@ -26,6 +26,7 @@ from ..provenance import (
     TEXT_EXPORT_REVISION,
     checkpoint,
     dewarp_paths,
+    export_file_stamp,
     file_hash,
     fingerprint,
     ocr_comparison_key,
@@ -784,12 +785,17 @@ def _export_finished_pdf(
                 ctx.log(
                     f"Kept existing Markdown {md_preferred}; saved new version {md_dest}"
                 )
+        stamp = export_file_stamp(dest)
+        exported_hash = file_hash(dest)
+        if stamp != export_file_stamp(dest):
+            raise OSError("Exported PDF changed during verification")
         write_json(
             Path(project["root_dir"]) / "out" / "export.json",
             {
                 "default_output_dir": str(target_dir.resolve()),
                 "pdf": str(dest.resolve()),
-                "pdf_sha256": file_hash(dest),
+                "pdf_sha256": exported_hash,
+                "pdf_stamp": stamp,
                 "md": str(md_dest.resolve()) if md_dest is not None else "",
                 "md_sha256": file_hash(md_dest) if md_dest is not None else "",
                 "kept_existing": kept_existing,

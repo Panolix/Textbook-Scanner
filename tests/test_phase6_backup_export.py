@@ -255,6 +255,22 @@ class Phase6Tests(unittest.TestCase):
         self.assertEqual(record["pdf_sha256"], file_hash(out_pdf))
         self.assertTrue(any("Kept existing export" in line for line in ctx.logs))
 
+    def test_external_pdf_replacement_and_removal_invalidate_notice(self):
+        pid, book = self.make_book()
+        db.set_setting("default_output_dir", str(self.root / "exports"))
+        saved = ocr_pipeline._export_finished_pdf(db.get_project(pid), book / "out/book.pdf", self.ctx)
+        with patch("textbook_scanner.routes.projects.file_hash", side_effect=AssertionError):
+            self.assertIn("Auto-export copy", self.client.get(f"/projects/{pid}").text)
+        replacement = saved.with_suffix(".tmp")
+        replacement.write_bytes(b"X" * saved.stat().st_size)
+        replacement.replace(saved)
+        for removed in (False, True):
+            if removed:
+                saved.unlink()
+            detail = self.client.get(f"/projects/{pid}").text
+            self.assertNotIn("Auto-export copy", detail)
+            self.assertIn("Auto-export warning", detail)
+
     def test_stale_or_failed_auto_export_is_not_displayed_as_current(self):
         pid, book = self.make_book("Export Status Book")
         export_dir = self.root / "exports"

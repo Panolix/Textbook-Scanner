@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -23,6 +24,7 @@ from ..pipeline.import_images import import_images
 from ..provenance import (
     TEXT_EXPORT_REVISION,
     curl_enabled,
+    export_file_stamp,
     file_hash,
     import_config,
     is_reference_page,
@@ -43,6 +45,15 @@ from .shared import (
 )
 
 router = APIRouter()
+
+
+@lru_cache(maxsize=32)
+def _external_pdf_hash(path: Path, stamp: tuple[int, ...]) -> str:
+    """Only for the UI notice; avoid rereading a large legacy copy on every GET."""
+    digest = file_hash(path)
+    if tuple(export_file_stamp(path)) != stamp:
+        raise OSError("Export changed during verification")
+    return digest
 
 
 def _max_upload_bytes() -> int:
@@ -319,22 +330,27 @@ def project_detail(request: Request, project_id: int):
                 )
             else:
                 pdf_value = export_record.get("pdf")
-                if isinstance(pdf_value, str) and Path(pdf_value).is_file():
+                if isinstance(pdf_value, str) and pdf_value:
                     book_pdf = out_dir / "book.pdf"
-                    current_hash = ""
-                    if book_pdf.is_file():
-                        current_hash = str(project["output_hash"] or "") or file_hash(
-                            book_pdf
-                        )
-                    recorded_hash = export_record.get("pdf_sha256")
-                    if not isinstance(recorded_hash, str) or not recorded_hash:
-                        recorded_hash = file_hash(Path(pdf_value))
-                    if current_hash and recorded_hash == current_hash:
-                        exported_pdf_path = pdf_value
-                    elif current_hash:
+                    try:
+                        saved = Path(pdf_value)
+                        if saved.resolve().parent != configured_dir.resolve() or not saved.is_file():
+                            raise OSError("Auto-export copy is unavailable")
+                        current_hash = project["output_hash"] or file_hash(book_pdf)
+                        recorded_hash = export_record.get("pdf_sha256")
+                        stamp = export_file_stamp(saved)
+                        if not recorded_hash or stamp != export_record.get("pdf_stamp"):
+                            recorded_hash = _external_pdf_hash(saved, tuple(stamp))
+                        if recorded_hash == current_hash:
+                            exported_pdf_path = pdf_value
+                        else:
+                            export_warning = (
+                                "Auto-export warning: the saved copy has changed or is from "
+                                "an earlier PDF revision; export the current book again."
+                            )
+                    except (OSError, ValueError):
                         export_warning = (
-                            "Auto-export warning: the saved copy is from an earlier "
-                            "PDF revision; export the current book again."
+                            "Auto-export warning: the saved copy is missing or could not be verified."
                         )
     comparison_valid = (
         comparison
