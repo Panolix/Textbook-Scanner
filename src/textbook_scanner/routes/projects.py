@@ -395,6 +395,7 @@ def save_settings(
     dewarp: str = Form(""),
     smart_dewarp: str = Form(""),
     start_import: str = Form(""),
+    replace_source: str = Form(""),
 ):
     def fail(message: str, status_code: int = 400):
         if ajax:
@@ -419,7 +420,9 @@ def save_settings(
                 page_size, page_width_mm, page_height_mm
             )
             if page_size == "custom" and (width_mm is None or height_mm is None):
-                return fail("Custom size needs a width and height between 100 and 500 mm")
+                return fail(
+                    "Custom size needs a width and height between 100 and 500 mm"
+                )
             pages = db.list_pages(project_id)
             if flatfield_page is None:
                 flatfield_value = project["flatfield_page"]
@@ -440,9 +443,7 @@ def save_settings(
             printed = project["first_printed_page"]
             if first_printed_page is not None:
                 value = first_printed_page.strip()
-                if value and (
-                    not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1
-                ):
+                if value and (not re.fullmatch(r"[0-9]{1,6}", value) or int(value) < 1):
                     return fail("First printed page must be between 1 and 999999")
                 printed = int(value) if value else None
             db.update_project(
@@ -512,10 +513,9 @@ def save_settings(
                     )
                 ):
                     db.bump_status(project_id, "needs_ocr")
-                elif (
-                    any(project[key] != updated[key] for key in ("title", "author"))
-                    and project["status"] in ("done", "pdf_built", "needs_pdf")
-                ):
+                elif any(
+                    project[key] != updated[key] for key in ("title", "author")
+                ) and project["status"] in ("done", "pdf_built", "needs_pdf"):
                     # PDF metadata (pdf_key) includes title/author; keep more
                     # urgent pending states (needs_import/preprocess/ocr).
                     db.bump_status(project_id, "needs_pdf")
@@ -533,7 +533,14 @@ def save_settings(
                     )
             job_id = None
             if pending_import:
-                job_id = manager.start(project_id, "import", import_images)
+                replace_active = replace_source == "1"
+
+                def run_import(pid, ctx):
+                    if replace_active:
+                        ctx.replace_source = True
+                    import_images(pid, ctx)
+
+                job_id = manager.start(project_id, "import", run_import)
             if warning:
                 if ajax:
                     body = {"ok": True, "warning": warning}

@@ -236,6 +236,10 @@
               <input type="checkbox" name="export_markdown" {% if project['export_markdown'] %}checked{% endif %}>
               <span>Export structured Markdown (.md)</span>
             </label>
+            <label class="check">
+              <input type="checkbox" name="replace_source" value="1">
+              <span>Replace active pages from the source folder (removes pages whose files are no longer there; archived originals are kept)</span>
+            </label>
             <button class="btn" type="submit" name="start_import" value="1">Import photos only</button>
           </div>
         </div>

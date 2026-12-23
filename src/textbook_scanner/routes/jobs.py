@@ -37,7 +37,9 @@ def _safe_job_log(job) -> Path | None:
 
 
 @router.post("/projects/{project_id}/jobs/{kind}")
-def start_job(project_id: int, kind: str, force: bool = False):
+def start_job(
+    project_id: int, kind: str, force: bool = False, replace_source: bool = False
+):
     jobs = _jobs_registry()
     if kind not in jobs:
         raise HTTPException(status_code=404, detail="Unknown job")
@@ -50,6 +52,8 @@ def start_job(project_id: int, kind: str, force: bool = False):
 
         def run(pid, ctx):
             ctx.cache = not force
+            if replace_source:
+                ctx.replace_source = True
             jobs[kind](pid, ctx)
 
         job_id = manager.start(project_id, kind, run)

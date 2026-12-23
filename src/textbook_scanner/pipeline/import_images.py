@@ -23,6 +23,7 @@ from ..provenance import (
     checkpoint,
     file_hash,
     import_config,
+    parse_json,
     project_for_job,
     save_manifest_safe,
 )
@@ -52,6 +53,76 @@ def natural_key(path: Path) -> list[object]:
         int(part) if part.isdigit() else part.lower()
         for part in re.split(r"(\d+)", path.name)
     ]
+
+
+def _page_identity(page: dict | object) -> tuple[str, str, str]:
+    return (
+        page["original_hash"] or "",
+        page["source_name"] or "",
+        page["side"] or "single",
+    )
+
+
+def reconcile_page_order(
+    records: list[dict], previous_pages: list[dict | object]
+) -> None:
+    """Give reimported records unique sort orders while preserving manual order.
+
+    Naturally ordered books keep the newly generated sequential order (which
+    inserts newly captured spreads between their filename neighbours).
+    Manually reordered books keep the existing relative order and place new
+    pages beside their nearest original neighbours from the generated order.
+    """
+    for index, record in enumerate(records, 1):
+        record["sort_order"] = index
+    if not records or not previous_pages:
+        return
+    previous_page_nos = [page["page_no"] for page in previous_pages]
+    if all(
+        left < right for left, right in zip(previous_page_nos, previous_page_nos[1:])
+    ):
+        return
+    generated_ids = [_page_identity(record) for record in records]
+    by_id = {_page_identity(record): record for record in records}
+    old_ids = [
+        _page_identity(page) for page in previous_pages if _page_identity(page) in by_id
+    ]
+    existing = set(old_ids)
+    ordered_ids = list(old_ids)
+    index = 0
+    while index < len(generated_ids):
+        if generated_ids[index] in existing:
+            index += 1
+            continue
+        start = index
+        while index < len(generated_ids) and generated_ids[index] not in existing:
+            index += 1
+        run = generated_ids[start:index]
+        predecessor = next(
+            (
+                generated_ids[pos]
+                for pos in range(start - 1, -1, -1)
+                if generated_ids[pos] in existing
+            ),
+            None,
+        )
+        successor = next(
+            (
+                generated_ids[pos]
+                for pos in range(index, len(generated_ids))
+                if generated_ids[pos] in existing
+            ),
+            None,
+        )
+        if predecessor is not None:
+            insert_at = ordered_ids.index(predecessor) + 1
+        elif successor is not None:
+            insert_at = ordered_ids.index(successor)
+        else:
+            insert_at = len(ordered_ids)
+        ordered_ids[insert_at:insert_at] = run
+    for sort_order, identity in enumerate(ordered_ids, 1):
+        by_id[identity]["sort_order"] = sort_order
 
 
 # Orientation verification OCR is serialized behind one shared GPU engine
@@ -176,7 +247,9 @@ def make_thumb(
     make_thumb_from_image(load_rgb(source), destination, max_size)
 
 
-def import_images(project_id: int, ctx: JobContext) -> None:
+def import_images(
+    project_id: int, ctx: JobContext, *, replace_source: bool = False
+) -> None:
     project = project_for_job(project_id, ctx)
     if project is None:
         raise RuntimeError("Project not found")
@@ -187,48 +260,130 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         raise RuntimeError(
             "Choose the camera folder, not a folder inside this book project"
         )
+    archived_catalog = parse_json(project["original_catalog"], [])
+    if not isinstance(archived_catalog, list):
+        archived_catalog = []
+    archived_catalog = [
+        item
+        for item in archived_catalog
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and item.get("name")
+        and isinstance(item.get("path"), str)
+        and item.get("path")
+        and isinstance(item.get("sha256"), str)
+        and len(item["sha256"]) == 64
+    ]
+    archived_by_name = {item["name"]: item for item in archived_catalog}
+    source_changed = bool(
+        project["import_source_dir"]
+        and project["source_dir"] != project["import_source_dir"]
+    )
+    replace_source = bool(
+        replace_source or getattr(ctx, "replace_source", False) or source_changed
+    )
     available = (
-        bool(raw_source)
-        and source.is_dir()
-        and not getattr(ctx, "use_archived", False)
+        bool(raw_source) and source.is_dir() and not getattr(ctx, "use_archived", False)
     )
     verified_originals = {}
+    expected_live_hashes: dict[Path, tuple[str, str]] = {}
+    supported = settings.IMAGE_EXTS | settings.RAW_EXTS
+    live_candidates: list[Path] = []
     if available:
-        required = (
-            sum(
-                p.stat().st_size
+        live_candidates = sorted(
+            [
+                p
                 for p in source.iterdir()
-                if p.is_file()
-                and p.suffix.lower() in settings.IMAGE_EXTS | settings.RAW_EXTS
-            )
-            * 3
-            + 128 * 1024**2
+                if p.is_file() and p.suffix.lower() in supported
+            ],
+            key=natural_key,
         )
+        required = sum(p.stat().st_size for p in live_candidates) * 3 + 128 * 1024**2
         if shutil.disk_usage(book).free < required:
             raise RuntimeError("Not enough free disk space to safely stage this import")
     if available:
-        candidates = [
-            p
-            for p in source.iterdir()
-            if p.is_file()
-            and p.suffix.lower() in settings.IMAGE_EXTS | settings.RAW_EXTS
-        ]
-        names = {str(p): p.name for p in candidates}
+        if archived_by_name and not replace_source:
+            live_by_name = {p.name: p for p in live_candidates}
+            candidates = []
+            names = {}
+            missing_names = []
+            for item in archived_catalog:
+                name = item["name"]
+                live = live_by_name.get(name)
+                if live is not None:
+                    candidates.append(live)
+                    names[str(live)] = name
+                    expected_live_hashes[live] = (item["sha256"], name)
+                    continue
+                archived_path = book / item["path"]
+                if not archived_path.is_file():
+                    raise RuntimeError(
+                        f"Archived camera original is missing: {name}. Restore it from a backup"
+                    )
+                digest = file_hash(archived_path)
+                if digest != item["sha256"]:
+                    raise RuntimeError(
+                        "An archived camera original has changed; restore it from backup"
+                    )
+                candidates.append(archived_path)
+                names[str(archived_path)] = name
+                verified_originals[archived_path] = digest
+                missing_names.append(name)
+            new_names = []
+            for live in live_candidates:
+                if live.name not in archived_by_name:
+                    candidates.append(live)
+                    names[str(live)] = live.name
+                    new_names.append(live.name)
+            if missing_names:
+                shown = ", ".join(missing_names[:5])
+                more = (
+                    f" and {len(missing_names) - 5} more"
+                    if len(missing_names) > 5
+                    else ""
+                )
+                ctx.log(
+                    f"Preserving {len(missing_names)} archived original(s) not present in the camera folder: {shown}{more}"
+                )
+            if new_names:
+                ctx.log(
+                    f"Adding {len(new_names)} new camera capture(s) to the archived book"
+                )
+        else:
+            candidates = list(live_candidates)
+            names = {str(p): p.name for p in candidates}
+            if replace_source and archived_by_name:
+                live_names = {p.name for p in live_candidates}
+                removed = [
+                    item["name"]
+                    for item in archived_catalog
+                    if item.get("name") not in live_names
+                ]
+                ctx.log(
+                    "Replacing the active source from the selected folder. Archived originals remain in the project"
+                )
+                if removed:
+                    shown = ", ".join(removed[:5])
+                    more = f" and {len(removed) - 5} more" if len(removed) > 5 else ""
+                    ctx.log(
+                        f"Pages from {len(removed)} file(s) no longer in the source folder will leave the active book: {shown}{more}"
+                    )
     else:
-        catalog = json.loads(project["original_catalog"])
-        candidates = [book / item["path"] for item in catalog]
-        names = {str(book / item["path"]): item["name"] for item in catalog}
-        if not candidates:
+        if not archived_catalog:
             raise RuntimeError(f"Source folder does not exist: {source}")
-        ctx.log("Camera folder unavailable; rebuilding from archived originals")
-        for item in catalog:
+        candidates = []
+        names = {}
+        for item in archived_catalog:
             path = book / item["path"]
             digest = file_hash(path)
             if digest != item["sha256"]:
                 raise RuntimeError(
                     "An archived camera original has changed; restore it from backup"
                 )
+            candidates.append(path)
+            names[str(path)] = item["name"]
             verified_originals[path] = digest
+        ctx.log("Camera folder unavailable; rebuilding from archived originals")
     catalog, archives, archive_names = [], [], {}
     archive_hashes = {}
     total_candidates = len(candidates)
@@ -245,6 +400,12 @@ def import_images(project_id: int, ctx: JobContext) -> None:
         if sha == project["flatfield_hash"]:
             ctx.log(f"{path.name}: white-sheet reference, not imported as a book page")
             continue
+        expected = expected_live_hashes.get(path)
+        if expected is not None and sha != expected[0]:
+            ctx.log(
+                f"{expected[1]}: source file content changed since it was archived; "
+                "using the new content and keeping the previous archived original"
+            )
         archived = book / "originals" / sha / Path(names[str(path)]).name
         archived.parent.mkdir(parents=True, exist_ok=True)
         if archived.exists():
@@ -283,14 +444,12 @@ def import_images(project_id: int, ctx: JobContext) -> None:
             archive_names,
             archive_hashes,
         )
+        previous_pages = db.list_pages(project_id)
         previous = {
-            (p["original_hash"], p["source_name"], p["side"]): p
-            for p in db.list_pages(project_id)
+            (p["original_hash"], p["source_name"], p["side"]): p for p in previous_pages
         }
         current_import_config = import_config(project)
-        import_settings_unchanged = (
-            project["import_config"] == current_import_config
-        )
+        import_settings_unchanged = project["import_config"] == current_import_config
         for record in records:
             old = previous.get(
                 (
@@ -304,7 +463,6 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                     "rotation_override",
                     "crop_override",
                     "excluded",
-                    "sort_order",
                     "expected_phrases",
                     "curl_override",
                     "quad_override",
@@ -328,6 +486,7 @@ def import_images(project_id: int, ctx: JobContext) -> None:
                         record[key] = old[key]
                     if old["status"] == "preprocessed" and old["work_path"]:
                         record.update(width=old["width"], height=old["height"])
+        reconcile_page_order(records, previous_pages)
         checkpoint(ctx)
         db.replace_pages(
             project_id,

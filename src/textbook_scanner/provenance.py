@@ -9,7 +9,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from . import db
+from . import db, settings
 from .versions import model_identity, runtime_versions
 
 IMPORT_FIELDS = (
@@ -90,6 +90,7 @@ def project_for_job(project_id: int, ctx):
     result = dict(snapshot)
     for key in (
         "import_config",
+        "import_source_dir",
         "original_catalog",
         "pdf_revision",
         "ocr_revision",
@@ -122,7 +123,64 @@ def dewarp_paths(root: Path, page) -> tuple[Path, Path]:
     )
 
 
+def has_new_source_files(project, catalog=None) -> bool:
+    """True when source_dir contains importable files not yet in the archived catalog."""
+    raw_source = (project["source_dir"] or "").strip()
+    if not raw_source:
+        return False
+    source = Path(raw_source)
+    try:
+        if not source.is_dir():
+            return False
+        if catalog is None:
+            catalog = parse_json(project["original_catalog"], [])
+        known = {
+            str(item.get("name")).casefold()
+            for item in (catalog if isinstance(catalog, list) else [])
+            if isinstance(item, dict) and item.get("name")
+        }
+        supported = settings.IMAGE_EXTS | settings.RAW_EXTS
+        flatfield_hash = (
+            str(project["flatfield_hash"] or "")
+            if hasattr(project, "keys") and "flatfield_hash" in project.keys()
+            else ""
+        )
+        for child in source.iterdir():
+            if (
+                child.is_file()
+                and child.suffix.lower() in supported
+                and child.name.casefold() not in known
+            ):
+                if flatfield_hash:
+                    try:
+                        if file_hash(child) == flatfield_hash:
+                            continue
+                    except OSError:
+                        continue
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def require_current_import(project) -> None:
+    if project["status"] == "needs_import":
+        raise RuntimeError(
+            "Photos or import settings have changed; re-import before running this "
+            "stage, or use Process book to rebuild automatically"
+        )
+    committed_source = project["import_source_dir"] or ""
+    current_source = project["source_dir"] or ""
+    if committed_source != current_source:
+        raise RuntimeError(
+            "The source folder has changed since the last import; re-import before "
+            "running this stage, or use Process book to rebuild automatically"
+        )
+    if has_new_source_files(project):
+        raise RuntimeError(
+            "New camera files are waiting in the source folder; re-import before "
+            "running this stage, or use Process book to rebuild automatically"
+        )
     if project["import_config"] and project["import_config"] != import_config(project):
         raise RuntimeError(
             "Re-import photos after changing geometry settings, or use Process book to rebuild automatically"
