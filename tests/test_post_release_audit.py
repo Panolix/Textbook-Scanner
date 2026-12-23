@@ -325,7 +325,7 @@ class ReleaseConsistencyTests(unittest.TestCase):
         iss = (self.root / "packaging/windows.iss").read_text(encoding="utf-8")
         for needle in (
             "AppPublisher=Panagiotis Smponias",
-            "AppCopyright=© 2025-2026 Panagiotis Smponias",
+            "AppCopyright=Copyright © 2025-2026 Panagiotis Smponias. Licensed under CC BY-NC-SA 4.0.",
             "AppUpdatesURL=https://github.com/Panolix/Textbook-Scanner/releases",
             "LicenseFile=..\\LICENSE",
             "OutputBaseFilename=TextbookScanner-{#AppVersion}-windows-x64-setup",

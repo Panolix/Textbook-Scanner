@@ -11,4 +11,5 @@
   - Windows x64: `TextbookScanner-1.2.0-windows-x64-setup.exe`
   - macOS (Apple Silicon): `TextbookScanner-1.2.0-macos-arm64.dmg`
   - Linux x64 (Debian/Ubuntu): `TextbookScanner-1.2.0-linux-amd64.deb`
+- **Updated bundled `fuji-tether` engine (`1.0.2` → `1.1.0`):** Includes the live document-analysis speedups (persistent 2-worker daemon pool, single grayscale conversions, ROI-cropped `_interior_metrics` with `CV_32F` Laplacian, reduced locking overhead) and removes the legacy compatibility shims.
 - **Workflow inputs:** `release.yml` now accepts versions with or without a leading `v` and prefers `docs/releases/v<version>.md` (with fallback to `docs/RELEASE_<version>.md`).

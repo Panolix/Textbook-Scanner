@@ -580,7 +580,7 @@ class PackagingCrossPlatformTests(unittest.TestCase):
         self.assertNotIn("x86_64.zip", workflow)
         self.assertNotIn("universal.dmg", workflow)
         self.assertIn("make_macos_dmg.sh", workflow)
-        self.assertIn("TextbookScanner_${VERSION}_arm64.dmg", workflow)
+        self.assertIn("TextbookScanner-${VERSION}-macos-arm64.dmg", workflow)
         self.assertIn("SHA256SUMS-macos-arm64.txt", workflow)
         gpu_source = (ROOT / "src" / "textbook_scanner" / "gpu.py").read_text(
             encoding="utf-8"
