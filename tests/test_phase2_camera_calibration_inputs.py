@@ -164,6 +164,23 @@ class Phase2Tests(unittest.TestCase):
                 self.assertEqual(after, before)
                 self.assertTrue(all(Path(path).is_file() for _, path in after))
 
+    def test_legacy_archived_multiframe_tiff_rejected_offline_and_on_merge(self):
+        pid = db.create_project("Legacy", "", str(self.camera))
+        db.update_project(pid, auto_rotate=0, smart_crop=0)
+        photo = self.camera / "old.tiff"
+        self._write_multipage_tiff(photo, 2)
+        with patch("textbook_scanner.pipeline.import_images.tiff_frame_count", return_value=1):
+            import_images(pid, self.ctx)
+        old = db.list_pages(pid)[0]
+        photo.unlink()
+        Image.new("RGB", (120, 160)).save(self.camera / "new.jpg")
+        for offline in (False, True):
+            if offline:
+                self.camera.rename(self.root / "offline")
+            with self.assertRaisesRegex(RuntimeError, "multi-page TIFF"):
+                import_images(pid, self.ctx)
+            self.assertEqual(db.list_pages(pid)[0]["id"], old["id"])
+
     def test_mpo_phone_photograph_imports_primary_photograph_only(self):
         primary = Image.new("RGB", (120, 160), (15, 25, 35))
         gain = Image.new("RGB", (120, 160), (200, 200, 200))

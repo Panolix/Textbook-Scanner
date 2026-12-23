@@ -237,6 +237,37 @@ class Phase1ImportTests(unittest.TestCase):
         self.assertEqual(old_original.read_bytes(), old_a_bytes)
         self.assertTrue(any("content changed" in line for line in self.ctx.logs))
 
+    def test_renamed_spread_keeps_edits_and_separate_live_copies(self):
+        db.update_project(self.pid, split_spreads=1)
+        a = self.add("a.jpg", 40)
+        import_images(self.pid, self.ctx)
+        first, second = db.list_pages(self.pid)
+        db.update_page(first["id"], rotation_override=90, expected_phrases='["First"]')
+        db.reorder_pages(self.pid, [second["id"], first["id"]])
+        new = a.rename(self.camera / "renamed.jpg")
+        ensure_import(self.pid, self.ctx)
+        right, left = db.list_pages(self.pid)
+        self.assertEqual([right["side"], left["side"]], ["right", "left"])
+        self.assertEqual(left["source_name"], new.name)
+        self.assertEqual(left["rotation_override"], 90)
+        self.assertEqual(left["expected_phrases"], '["First"]')
+        self.assertTrue(Path(first["original_path"]).is_file())
+        (self.camera / "copy.jpg").write_bytes(new.read_bytes())
+        ensure_import(self.pid, self.ctx)
+        self.assertEqual(self.hashes(), [file_hash(new)] * 4)
+
+    def test_direct_import_rejects_missing_replacement_even_with_archive(self):
+        self.add("a.jpg", 40)
+        import_images(self.pid, self.ctx)
+        snapshot = db.get_project(self.pid)
+        db.update_project(self.pid, source_dir=str(self.root / "missing"), status="needs_import")
+        with self.assertRaisesRegex(RuntimeError, "source folder"):
+            import_images(self.pid, self.ctx)
+        current = db.get_project(self.pid)
+        for key in ("original_catalog", "import_source_dir"):
+            self.assertEqual(snapshot[key], current[key])
+        self.assertEqual(current["status"], "needs_import")
+
     def test_changing_source_folder_is_explicit_replacement(self):
         a = self.add("01.jpg", 10)
         import_images(self.pid, self.ctx)

@@ -217,8 +217,28 @@ def tiff_frame_count(path: Path) -> int:
             if img.format != "TIFF":
                 return 1
             return max(1, int(getattr(img, "n_frames", 1)))
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return 1
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise RuntimeError(f"Could not verify TIFF frames: {path.name}") from exc
+
+
+def _renamed_originals(previous, current, missing_names):
+    """Match only unambiguous missing/new pairs; never deduplicate live files."""
+    missing = set(missing_names)
+    known = {item["name"] for item in previous}
+    old, new = {}, {}
+    for item in previous:
+        if item["name"] in missing:
+            old.setdefault(item["sha256"], []).append(item["name"])
+    for item in current:
+        if item["name"] not in known:
+            new.setdefault(item["sha256"], []).append(item["name"])
+    return {
+        names[0]: new[digest][0]
+        for digest, names in old.items()
+        if len(names) == 1 and len(new.get(digest, ())) == 1
+        and Path(names[0]).suffix.lower() in settings.IMAGE_EXTS
+        and Path(new[digest][0]).suffix.lower() in settings.IMAGE_EXTS
+    }
 
 
 def load_rgb(path: Path) -> Image.Image:
@@ -273,20 +293,18 @@ def import_images(
         raise RuntimeError(
             "Choose the camera folder, not a folder inside this book project"
         )
-    archived_catalog = parse_json(project["original_catalog"], [])
-    if not isinstance(archived_catalog, list):
-        archived_catalog = []
-    archived_catalog = [
-        item
-        for item in archived_catalog
-        if isinstance(item, dict)
+    archived_catalog = parse_json(project["original_catalog"], None)
+    if not isinstance(archived_catalog, list) or not all(
+        isinstance(item, dict)
         and isinstance(item.get("name"), str)
         and item.get("name")
         and isinstance(item.get("path"), str)
         and item.get("path")
         and isinstance(item.get("sha256"), str)
         and len(item["sha256"]) == 64
-    ]
+        for item in archived_catalog
+    ):
+        raise RuntimeError("Original camera catalog is unreadable; restore it from backup")
     archived_by_name = {item["name"]: item for item in archived_catalog}
     source_changed = bool(
         project["import_source_dir"]
@@ -298,6 +316,9 @@ def import_images(
     available = (
         bool(raw_source) and source.is_dir() and not getattr(ctx, "use_archived", False)
     )
+    if raw_source and not available and (replace_source or project["source_dir"] != project["import_source_dir"]):
+        raise RuntimeError("The new source folder does not exist. Choose a valid folder before importing")
+    missing_names = []
     verified_originals = {}
     expected_live_hashes: dict[Path, tuple[str, str]] = {}
     supported = settings.IMAGE_EXTS | settings.RAW_EXTS
@@ -311,13 +332,6 @@ def import_images(
             ],
             key=natural_key,
         )
-        for path in live_candidates:
-            frames = tiff_frame_count(path)
-            if frames > 1:
-                raise RuntimeError(
-                    f"{path.name} is a multi-page TIFF with {frames} frames. "
-                    "Import one page image per file (split or export the TIFF pages), then re-import"
-                )
         required = sum(p.stat().st_size for p in live_candidates) * 3 + 128 * 1024**2
         if shutil.disk_usage(book).free < required:
             raise RuntimeError("Not enough free disk space to safely stage this import")
@@ -326,7 +340,6 @@ def import_images(
             live_by_name = {p.name: p for p in live_candidates}
             candidates = []
             names = {}
-            missing_names = []
             for item in archived_catalog:
                 name = item["name"]
                 live = live_by_name.get(name)
@@ -355,16 +368,6 @@ def import_images(
                     candidates.append(live)
                     names[str(live)] = live.name
                     new_names.append(live.name)
-            if missing_names:
-                shown = ", ".join(missing_names[:5])
-                more = (
-                    f" and {len(missing_names) - 5} more"
-                    if len(missing_names) > 5
-                    else ""
-                )
-                ctx.log(
-                    f"Preserving {len(missing_names)} archived original(s) not present in the camera folder: {shown}{more}"
-                )
             if new_names:
                 ctx.log(
                     f"Adding {len(new_names)} new camera capture(s) to the archived book"
@@ -411,6 +414,12 @@ def import_images(
         ctx.log(f"Verifying and archiving {total_candidates} camera file(s)...")
     for idx_cand, path in enumerate(candidates, start=1):
         checkpoint(ctx)
+        frames = tiff_frame_count(path)
+        if frames > 1:
+            raise RuntimeError(
+                f"{path.name} is a multi-page TIFF with {frames} frames. "
+                "Import one page image per file (split or export the TIFF pages), then re-import"
+            )
         if idx_cand == 1 or idx_cand % 5 == 0 or idx_cand == total_candidates:
             ctx.progress(
                 1 + int(14 * idx_cand / max(1, total_candidates)),
@@ -450,6 +459,15 @@ def import_images(
                 sha256=sha,
             )
         )
+    renames = _renamed_originals(archived_catalog, catalog, missing_names)
+    if renames:
+        catalog = [item for item in catalog if item["name"] not in renames]
+        archives = [path for path in archives if archive_names[str(path)] not in renames]
+        for old_name, new_name in renames.items():
+            ctx.log(f"Matched renamed photo by checksum: {old_name} → {new_name}; keeping page edits")
+    preserved = [name for name in missing_names if name not in renames]
+    if preserved:
+        ctx.log(f"Preserving {len(preserved)} archived original(s) not present in the camera folder: {', '.join(preserved[:5])}")
     generation = book / "generations" / uuid.uuid4().hex
     for name in ("source/raw", "thumbs"):
         (generation / name).mkdir(parents=True, exist_ok=True)
@@ -465,6 +483,11 @@ def import_images(
             archive_hashes,
         )
         previous_pages = db.list_pages(project_id)
+        if renames:
+            previous_pages = [
+                dict(page, source_name=renames.get(page["source_name"], page["source_name"]))
+                for page in previous_pages
+            ]
         previous = {
             (p["original_hash"], p["source_name"], p["side"]): p for p in previous_pages
         }

@@ -135,7 +135,7 @@ def has_new_source_files(project, catalog=None) -> bool:
         if catalog is None:
             catalog = parse_json(project["original_catalog"], [])
         known = {
-            str(item.get("name")).casefold()
+            str(item.get("name"))
             for item in (catalog if isinstance(catalog, list) else [])
             if isinstance(item, dict) and item.get("name")
         }
@@ -149,7 +149,7 @@ def has_new_source_files(project, catalog=None) -> bool:
             if (
                 child.is_file()
                 and child.suffix.lower() in supported
-                and child.name.casefold() not in known
+                and child.name not in known
             ):
                 if flatfield_hash:
                     try:
