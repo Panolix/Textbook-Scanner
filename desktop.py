@@ -480,15 +480,26 @@ def _serve_in_browser(
         print(f"Textbook Scanner is running at {url} (Ctrl+C to stop)", flush=True)
     except Exception:  # noqa: BLE001
         pass
+    shutdown_raw = os.environ.get("TEXTBOOK_SCANNER_SHUTDOWN_FILE", "").strip()
+    shutdown_file = Path(shutdown_raw) if shutdown_raw else None
+
+    def shutdown_requested() -> bool:
+        return shutdown_file is not None and shutdown_file.exists()
+
     autoclose = _autoclose_seconds()
     if autoclose is not None:
         deadline = time.time() + autoclose
-        while time.time() < deadline and not server_done.is_set():
+        while (
+            time.time() < deadline
+            and not server_done.is_set()
+            and not shutdown_requested()
+        ):
             time.sleep(0.2)
         return
     try:
-        while not server_done.wait(0.5):
-            pass
+        while not server_done.wait(0.25):
+            if shutdown_requested():
+                break
     except KeyboardInterrupt:
         pass
 

@@ -76,6 +76,13 @@ jobs:
       - name: Refresh verified payload manifest
         run: uv run --locked python scripts\refresh_release_manifest.py --dir "dist\Textbook Scanner"
 
+      - name: Packaged OCR smoke (frozen browser mode)
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "packaged-ocr-smoke-$env:GITHUB_RUN_ID"
+          uv run --locked python scripts\packaged_ocr_smoke.py `
+            --exe "dist\Textbook Scanner\Textbook Scanner.exe" `
+            --output $output
+
       - name: Install Inno Setup 6.7.3
         run: |
           $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"

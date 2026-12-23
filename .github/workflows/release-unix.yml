@@ -59,6 +59,12 @@ jobs:
       - name: Build Linux packages
         run: bash scripts/build_linux.sh
 
+      - name: Packaged OCR smoke (frozen browser mode)
+        run: |
+          uv run --locked --extra linux-native python scripts/packaged_ocr_smoke.py \
+            --exe dist/linux-stage/TextbookScanner/textbook-scanner \
+            --output "${RUNNER_TEMP}/packaged-ocr-smoke-${GITHUB_RUN_ID}"
+
       - name: Publish Linux packages to release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,6 +104,12 @@ jobs:
 
       - name: Build arm64 Textbook Scanner.app payload
         run: bash scripts/build_macos.sh
+
+      - name: Packaged OCR smoke (frozen browser mode)
+        run: |
+          uv run --locked python scripts/packaged_ocr_smoke.py \
+            --exe "dist/Textbook Scanner.app/Contents/MacOS/Textbook Scanner" \
+            --output "${RUNNER_TEMP}/packaged-ocr-smoke-${GITHUB_RUN_ID}"
 
       - name: Upload arm64 app artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

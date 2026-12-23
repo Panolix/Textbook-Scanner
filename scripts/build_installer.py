@@ -46,7 +46,16 @@ def main():
         "project"
     ]["version"]
     if version != manifest["version"] or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise SystemExit("Source version and verified release manifest must agree")
+        raise SystemExit(
+            "Source version and verified release manifest must agree; "
+            "packaging/release-manifest.json is historical local-build metadata until "
+            "scripts/refresh_release_manifest.py --dir <built app folder> is run"
+        )
+    if manifest.get("payload_status") != "verified-release-payload":
+        raise SystemExit(
+            "Release manifest is historical/unverified payload metadata; run "
+            "scripts/refresh_release_manifest.py --dir <built app folder> first"
+        )
     app_dir, bootstrapper = args.app_dir.resolve(), args.webview2_bootstrapper.resolve()
     try:
         validate_payload_dir(app_dir)

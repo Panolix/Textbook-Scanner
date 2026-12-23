@@ -15,10 +15,11 @@ follow the version being released:
   packages with `scripts/build_linux.sh`.
 
 The Windows workflow refreshes the `packaging/release-manifest.json` payload hash,
-runs the packaged app and installer install/upgrade/native-startup/uninstall smoke,
-and uploads the setup executable. No user book
-photos, private models or application databases are added by the installer or
-packaging steps.
+runs the packaged OCR smoke in frozen browser mode, then runs the installer
+install/upgrade/uninstall smoke (without a native window in hosted CI) and
+uploads the setup executable. The checked-in manifest is historical local-build
+metadata until the release workflow refreshes it. No user book photos, private
+models or application databases are added by the installer or packaging steps.
 
 The installer displays the CC BY-NC-SA 4.0 license page and installs `LICENSE`,
 `NOTICE`, `COMMERCIAL.md`, `CLA.md`, `THIRD_PARTY_LICENSES.md`,
@@ -138,25 +139,33 @@ The workflow:
 3. runs the source regressions;
 4. builds the one-folder payload with PyInstaller;
 5. refreshes `packaging/release-manifest.json` with the CI payload hash;
-6. installs pinned Inno Setup 6.7.3 and the Microsoft WebView2 bootstrapper;
-7. builds `TextbookScanner-<version>-windows-x64-setup.exe` (plus a local portable
+6. runs `scripts/packaged_ocr_smoke.py` against the frozen payload in browser
+   mode (version, bundled model integrity, tiny-book import, frozen RapidOCR
+   worker and PDF text, clean shutdown);
+7. installs pinned Inno Setup 6.7.3 and the Microsoft WebView2 bootstrapper;
+8. builds `TextbookScanner-<version>-windows-x64-setup.exe` (plus a local portable
    ZIP for smoke testing);
-8. runs the silent install/upgrade/uninstall smoke without the native window;
-9. uploads only the installer to the GitHub release titled
-   `Textbook Scanner v<version>`.
+9. runs the silent install/upgrade/uninstall smoke without the native window
+   (`--skip-native`);
+10. uploads only the installer to the GitHub release titled
+    `Textbook Scanner v<version>`.
 
+`release-unix.yml` runs the same frozen browser-mode OCR smoke for the macOS
+arm64 app and Linux x64 executable after freezing and before publishing.
 `workflow_dispatch` can rebuild an existing tag, but the tag must exist. The
-hashes in this document describe the locally verified build. The native-window launch is
-verified locally rather than on the hosted runner. The current release can also
-be built and published locally with the sequence above plus `gh release upload`.
+hashes in this document describe the locally verified build. The native-window
+launch remains a platform-specific local/manual verification rather than a hosted
+runner check. The current release can also be built and published locally with
+the sequence above plus `gh release upload`.
 
 ## Isolated installer test
 
 The installer smoke checks an isolated install, same-folder upgrade,
 and uninstall with seeded database/original-photo markers intact and production
 shortcuts untouched. The workflow runs the silent isolated smoke (with
-`--skip-native`); packaged app regression and native startup can also be run
-locally against the Windows payload.
+`--skip-native`); the frozen browser-mode OCR smoke runs separately on Windows,
+macOS and Linux, and native window startup can be run locally with
+`scripts/packaged_regression.py` or by omitting `--skip-native`.
 
 ```powershell
 uv run --locked python scripts\test_installer.py `

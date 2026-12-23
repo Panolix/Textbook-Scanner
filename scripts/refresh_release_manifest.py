@@ -46,6 +46,7 @@ def main() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     manifest["version"] = version
+    manifest["payload_status"] = "verified-release-payload"
     manifest["layout"] = "one-folder"
     manifest["app_filename"] = APP_EXE_NAME
     manifest["app_sha256"] = payload_sha256(app_dir)

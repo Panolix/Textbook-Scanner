@@ -1,5 +1,6 @@
 {
   "version": "1.1.8",
+  "payload_status": "historical-local-build",
   "app_sha256": "22a713ba7d80a72b3e0e0d2eb3ebb9ef49236a8cbb2cba40788e866333b329a7",
   "app_filename": "Textbook Scanner.exe",
   "compiler_version": "6.7.3",
