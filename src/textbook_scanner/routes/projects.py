@@ -21,6 +21,7 @@ from ..pipeline import calibration as calibration_mod
 from ..pipeline.calibration import geometry_path, store_reference
 from ..pipeline.import_images import import_images
 from ..provenance import (
+    TEXT_EXPORT_REVISION,
     curl_enabled,
     file_hash,
     import_config,
@@ -368,6 +369,8 @@ def project_detail(request: Request, project_id: int):
             "default_output_dir": default_output_dir,
             "exported_pdf_path": exported_pdf_path,
             "export_warning": export_warning,
+            "legacy_text_export": not isinstance(report_data, dict)
+            or report_data.get("text_export_revision") != TEXT_EXPORT_REVISION,
             "export_pdf_name": export_pdf_name,
             "export_collision": export_collision,
             "pdf_filename": pdf_filename,

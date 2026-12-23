@@ -191,19 +191,27 @@ class Phase4Tests(unittest.TestCase):
                     self.assertEqual(len(calls), count)
                     healthy = {key: (out / key).read_bytes() for key in healthy}
 
-            # Legacy reports without the new metadata still validate on structure.
+            # A plausible page count cannot prove legacy companion integrity.
             for key, content in healthy.items():
                 (out / key).write_bytes(content)
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
             report.pop("report_digest", None)
             report.pop("companion_files", None)
+            report.pop("text_export_revision", None)
             (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
+            (out / "book.txt").write_text("wrong\ftext", encoding="utf-8")
+            (out / "book.md").write_text("# wrong", encoding="utf-8")
+            self.assertIn("refresh older text exports", self.client.get(f"/projects/{pid}").text)
             db.update_project(
                 pid, output_hash=file_hash(out / "book.pdf"), status="done"
             )
             count = len(calls)
             run_ocr(pid, self.ctx)
-            self.assertEqual(len(calls), count)
+            self.assertEqual(len(calls), count + 1)
+            self.assertEqual((out / "book.txt").read_bytes(), healthy["book.txt"])
+            self.assertEqual((out / "book.md").read_bytes(), healthy["book.md"])
+            run_ocr(pid, self.ctx)
+            self.assertEqual(len(calls), count + 1)
 
             # Damaged companion plus failing OCR keeps the previous good PDF.
             (out / "report.json").unlink()

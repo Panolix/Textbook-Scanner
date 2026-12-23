@@ -13,7 +13,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from textbook_scanner import db, settings
+from textbook_scanner import db, provenance, settings
 from textbook_scanner.main import app
 from textbook_scanner.pipeline.calibration import geometry_path
 from textbook_scanner.pipeline.import_images import import_images
@@ -323,6 +323,20 @@ class Phase3Tests(unittest.TestCase):
             preprocess_project(pid, self.ctx)
         self.assertEqual(calls, ["uvdoc"])
         self.assertIn("dewarped", db.list_pages(pid)[0]["flags"])
+
+        # Simulate upgrading a cached page transformed despite its opt-out.
+        db.update_page(page["id"], curl_override="off")
+        def legacy_key(payload):
+            payload["settings"]["uvdoc_renderer"] = 1
+            return fingerprint(payload)
+
+        fingerprint = provenance.fingerprint
+        with patch.object(provenance, "fingerprint", side_effect=legacy_key):
+            revision = provenance.prep_key(db.get_project(pid), db.list_pages(pid)[0])
+        db.update_page(page["id"], prep_revision=revision)
+        preprocess_project(pid, self.ctx)
+        self.assertEqual(self.work_hash(baseline), self.work_hash(pid))
+        self.assertNotIn("dewarped", db.list_pages(pid)[0]["flags"])
 
     def test_approval_preserved_for_identical_output_and_cleared_for_changes_or_failure(
         self,

@@ -49,6 +49,9 @@
           {% if export_warning %}
             <p class="hint calibration-notice" role="alert">{{ export_warning }}</p>
           {% endif %}
+          {% if legacy_text_export %}
+            <p class="hint">The next Process book or Run OCR job will refresh older text exports and verify their checksums. Your current PDF stays available until the new output passes validation.</p>
+          {% endif %}
           {% if export_collision %}
             <p class="hint">Another book shares <code>{{ pdf_filename }}</code>, so auto-export saves this copy as <code>{{ export_pdf_name }}</code>.</p>
           {% endif %}

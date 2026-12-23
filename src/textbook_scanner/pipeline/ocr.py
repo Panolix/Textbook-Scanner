@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from .. import db, gpu, ocr_layout, settings  # noqa: F401 - Register layout plu
 from ..jobs import JobContext, StageContext
 from ..models import bundled_rapidocr_rec_type, ensure_file
 from ..provenance import (
+    TEXT_EXPORT_REVISION,
     checkpoint,
     dewarp_paths,
     file_hash,
@@ -613,57 +615,45 @@ def seal_report(report: dict) -> dict:
 def _ocr_companions_valid(project, pages, revision: str, export_md: bool) -> bool:
     out = Path(project["root_dir"]) / "out"
     report = read_json(out / "report.json")
-    if not isinstance(report, dict) or report.get("ocr_revision") != revision:
+    if (
+        not isinstance(report, dict)
+        or report.get("ocr_revision") != revision
+        or report.get("text_export_revision") != TEXT_EXPORT_REVISION
+    ):
         return False
     report_pages = report.get("pages")
     if (
         report.get("page_count") != len(pages)
         or not isinstance(report_pages, list)
+        or len(report_pages) != len(pages)
         or [p.get("page_no") for p in report_pages if isinstance(p, dict)]
         != [int(p["page_no"]) for p in pages]
     ):
         return False
     digest = report.get("report_digest")
-    if digest is not None:
-        if not isinstance(digest, str) or digest != fingerprint(
-            {key: value for key, value in report.items() if key != "report_digest"}
-        ):
+    if not isinstance(digest, str) or digest != fingerprint(
+        {key: value for key, value in report.items() if key != "report_digest"}
+    ):
+        return False
+    companions = report.get("companion_files")
+    if not isinstance(companions, dict):
+        return False
+    for key in (("txt", "md") if export_md else ("txt",)):
+        entry = companions.get(key)
+        if not isinstance(entry, dict):
             return False
-    sidecar = out / "book.txt"
-    try:
-        sidecar_text = sidecar.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
-    if not sidecar_text.strip() or len(split_sidecar_pages(sidecar_text)) != len(pages):
-        return False
-    md_path = out / "book.md"
-    if export_md:
         try:
-            md_text = md_path.read_text(encoding="utf-8")
+            contents = (out / f"book.{key}").read_bytes()
+            text = contents.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return False
-        if not md_text.strip():
+        if (
+            not text.strip()
+            or len(contents) != entry.get("size")
+            or hashlib.sha256(contents).hexdigest() != entry.get("sha256")
+            or (key == "txt" and len(split_sidecar_pages(text)) != len(pages))
+        ):
             return False
-    companions = report.get("companion_files")
-    if companions is not None:
-        if not isinstance(companions, dict):
-            return False
-        for key, path in (("txt", sidecar), ("md", md_path)):
-            if key == "md" and not export_md:
-                continue
-            entry = companions.get(key)
-            if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
-                return False
-            try:
-                if file_hash(path) != entry["sha256"]:
-                    return False
-                if (
-                    entry.get("size") is not None
-                    and path.stat().st_size != entry["size"]
-                ):
-                    return False
-            except OSError:
-                return False
     return True
 
 
@@ -894,7 +884,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
         return
     if pdf_cache_valid:
         ctx.log(
-            "Published OCR companion files were missing, damaged or stale; rerunning OCR"
+            "Refreshing older, missing or damaged text exports and checksums; rerunning OCR"
         )
     ctx.progress(10, f"OCR engine: {engine}, languages: {'+'.join(languages)}")
     output_pdf.parent.mkdir(parents=True, exist_ok=True)
@@ -1012,6 +1002,7 @@ def run_ocr(project_id: int, ctx: JobContext) -> None:
             "runtime": runtime_versions(),
             "model_identity": model_identity(),
             "companion_files": companion_files,
+            "text_export_revision": TEXT_EXPORT_REVISION,
             "note": "Text counts are not OCR accuracy scores",
         }
         seal_report(report_payload)

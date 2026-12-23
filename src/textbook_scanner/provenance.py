@@ -44,6 +44,7 @@ PATH_FIELDS = (
 )
 
 _MANIFEST_CACHE_NAME = ".manifest-cache.json"
+TEXT_EXPORT_REVISION = 2  # Corrected wrapped compounds and verified companions.
 _manifest_lock = threading.RLock()
 
 
@@ -237,7 +238,8 @@ def prep_key(project, page, *, calibration_hash=...) -> str:
         processing["curl_revision"] = 1
         processing["syntheticdoc_renderer"] = 2
     if project["dewarp"]:
-        processing["uvdoc_renderer"] = 1
+        # Earlier versions could apply raw UVDoc despite an explicit opt-out.
+        processing["uvdoc_renderer"] = 2 if page["curl_override"] == "off" else 1
     return fingerprint(
         {
             "pipeline": 2,
