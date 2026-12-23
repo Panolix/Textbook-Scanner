@@ -30,9 +30,36 @@ def _scaled_view(
     return small, scale
 
 
+class _SpreadPlaneCache:
+    """Lazy per-frame cache of HSV and float32 LAB planes for a resized view."""
+
+    __slots__ = ("small", "scale", "_hsv", "_lab")
+
+    def __init__(self, small: np.ndarray, scale: float = 1.0) -> None:
+        self.small = small
+        self.scale = scale
+        self._hsv: np.ndarray | None = None
+        self._lab: np.ndarray | None = None
+
+    @property
+    def hsv(self) -> np.ndarray:
+        if self._hsv is None:
+            self._hsv = cv2.cvtColor(self.small, cv2.COLOR_BGR2HSV)
+        return self._hsv
+
+    @property
+    def lab(self) -> np.ndarray:
+        if self._lab is None:
+            self._lab = cv2.cvtColor(self.small, cv2.COLOR_BGR2LAB).astype(np.float32)
+        return self._lab
+
+
 def _foreground_mask_scaled(
     image: np.ndarray,
     min_area_ratio: float = 0.06,
+    *,
+    hsv: np.ndarray | None = None,
+    lab: np.ndarray | None = None,
 ) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray] | None:
     """Segment white/tinted paper from dark cradles and colored/wood desks."""
     h, w = image.shape[:2]
@@ -43,8 +70,10 @@ def _foreground_mask_scaled(
 
     # Check all four outer border strips so lamp-lit top/bottom wooden desk edges
     # are detected alongside left/right table borders without affecting dark cradles.
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if hsv is None:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    if lab is None:
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     sx = max(4, int(w * 0.03))
     sy = max(4, int(h * 0.02))
     strips = [
@@ -223,13 +252,20 @@ def _bright_mask(
     return filled, box
 
 
-def _trim_desk_box(small: np.ndarray) -> tuple[int, int, int, int] | None:
+def _trim_desk_box(
+    small: np.ndarray,
+    *,
+    hsv: np.ndarray | None = None,
+    lab: np.ndarray | None = None,
+) -> tuple[int, int, int, int] | None:
     """Conservatively trim uniform colored/wood desk margins around a full-bleed spread."""
     sh, sw = small.shape[:2]
     if min(sh, sw) < 120:
         return None
-    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
-    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    if lab is None:
+        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if hsv is None:
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     sx, sy = max(3, int(sw * 0.015)), max(3, int(sh * 0.015))
     max_x, max_y = int(sw * 0.14), int(sh * 0.14)
     w_vec = np.array([0.45, 1.0, 1.0], np.float32)
@@ -313,8 +349,11 @@ def bright_page_box(
 ) -> tuple[int, int, int, int] | None:
     """Return (x, y, w, h) for the largest book/page region."""
     small, scale = _scaled_view(image, 1200)
+    planes = _SpreadPlaneCache(small, scale)
     sh, sw = small.shape[:2]
-    found = _foreground_mask_scaled(small, min_area_ratio=min_area_ratio)
+    found = _foreground_mask_scaled(
+        small, min_area_ratio=min_area_ratio, hsv=planes.hsv, lab=planes.lab
+    )
     box_s = found[1] if found else None
     # On dark full-bleed spreads, brightness masks lose dark foreground art or hit the borders;
     # prefer conservative uniform desk trimming over cropping half a picture away.
@@ -323,7 +362,7 @@ def bright_page_box(
         or (box_s[0] <= 2 and box_s[0] + box_s[2] >= sw - 2)
         or (box_s[2] < sw * 0.78 or box_s[3] < sh * 0.72)
     ):
-        trimmed = _trim_desk_box(small)
+        trimmed = _trim_desk_box(small, hsv=planes.hsv, lab=planes.lab)
         if trimmed is not None:
             box_s = trimmed
         elif box_s is None or (box_s[0] <= 2 and box_s[0] + box_s[2] >= sw - 2):
@@ -906,13 +945,20 @@ def _fit_desk_side_line(
     return line if slope <= 0.08 else None
 
 
-def _find_desk_spread_quads(small: np.ndarray) -> list[np.ndarray] | None:
+def _find_desk_spread_quads(
+    small: np.ndarray,
+    *,
+    hsv: np.ndarray | None = None,
+    lab: np.ndarray | None = None,
+) -> list[np.ndarray] | None:
     """Detect [left, right] spread quads from surrounding chromatic desk edges + spine crease."""
     sh, sw = small.shape[:2]
     if min(sh, sw) < 160:
         return None
-    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
-    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    if lab is None:
+        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if hsv is None:
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     top_l = _fit_desk_side_line(lab, hsv, "top")
     bot_l = _fit_desk_side_line(lab, hsv, "bot")
     left_l = _fit_desk_side_line(lab, hsv, "left")
@@ -993,15 +1039,16 @@ def _legacy_spread_page_quads(image: np.ndarray) -> list[np.ndarray] | None:
     Corners are ordered top-left, top-right, bottom-right, bottom-left.
     """
     small, scale = _scaled_view(image, 1200)
+    planes = _SpreadPlaneCache(small, scale)
     sh, sw = small.shape[:2]
-    found = _foreground_mask_scaled(small)
+    found = _foreground_mask_scaled(small, hsv=planes.hsv, lab=planes.lab)
     quads_s: list[np.ndarray] | None = None
     has_cradle_fold = False
     if found is not None:
         has_cradle_fold = _fold(_profiles(found[0], found[1])) is not None
         quads_s = _quads_from_mask(small, found[0], found[1])
     if quads_s is None or not has_cradle_fold:
-        desk_quads = _find_desk_spread_quads(small)
+        desk_quads = _find_desk_spread_quads(small, hsv=planes.hsv, lab=planes.lab)
         if desk_quads is not None:
             if quads_s is None:
                 quads_s = desk_quads

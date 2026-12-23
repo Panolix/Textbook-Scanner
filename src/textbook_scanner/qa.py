@@ -6,13 +6,100 @@ from statistics import median
 
 
 _WRAPPED_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\r?\n[ \t]*(?=[^\W\d_])")
-_SOFT_DEHYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\r?\n[ \t]*(?=[a-zäöüß])")
+_NEWLINE_HYPHEN = re.compile(
+    r"([A-Za-zÄÖÜäöüß0-9]+)[-\u00ad][ \t]*\r?\n[ \t]*([A-Za-zÄÖÜäöüß0-9]+)"
+)
+_SPACE_HYPHEN = re.compile(r"([A-Za-zÄÖÜäöüß]{2,})- +([A-Za-zÄÖÜäöüß]{2,})")
+_GERMAN_ORDINAL_DATE = re.compile(
+    r"\b(\d{1,2})\.(Januar|Februar|März|Maerz|April|Mai|Juni|Juli|August|"
+    r"September|Oktober|November|Dezember)\b"
+)
 _BETWEEN_LETTERS = re.compile(r"(?<=[^\W\d_])(?=[^\W\d_])")
+
+# Shared German + English coordinating words that follow a real hyphen
+# ("Staats- und", "pre- and") and must not be glued onto the preceding word.
+# NOTE: Do NOT add prefixes like "deutsch" or "anti" to newline-hyphen blocking,
+# because German wraps single words like "Deutsch-\nland" and "anti-\nfaschistisch".
+COORDINATING_RIGHT = frozenset(
+    {
+        "und",
+        "oder",
+        "bis",
+        "bzw",
+        "sowie",
+        "wie",
+        "als",
+        "vom",
+        "zum",
+        "zur",
+        "and",
+        "or",
+        "to",
+        "nor",
+    }
+)
+
+# Only used for inline space-after-hyphen artifacts ("DDR- Bürgern", "self- control"),
+# never to block legitimate newline wraps like "Deutsch-\nland".
+INLINE_COMPOUND_PREFIXES = frozenset(
+    {
+        "self",
+        "well",
+        "non",
+        "multi",
+        "cross",
+        "mid",
+        "pre",
+        "post",
+        "ns",
+        "us",
+        "eu",
+        "ddr",
+        "brd",
+        "spd",
+        "cdu",
+        "csu",
+        "fdp",
+        "sed",
+    }
+)
+
+
+def _join_newline_break(match: re.Match[str]) -> str:
+    left, right = match.group(1), match.group(2)
+    # Keep soft-hyphenated lowercase wraps joined ("Wissen-\nschaft" -> "Wissenschaft",
+    # "Deutsch-\nland" -> "Deutschland"); preserve real hyphens before uppercase,
+    # digits, and German/English coordinating conjunctions.
+    if (
+        right[0].isupper()
+        or right[0].isdigit()
+        or left[-1].isdigit()
+        or right.lower() in COORDINATING_RIGHT
+    ):
+        return match.group(0)
+    return left + right
+
+
+def _join_space_break(match: re.Match[str]) -> str:
+    left, right = match.group(1), match.group(2)
+    if right.lower() in COORDINATING_RIGHT:
+        return f"{left}- {right}"
+    if right[0].isupper() or left.lower() in INLINE_COMPOUND_PREFIXES:
+        return f"{left}-{right}"
+    return left + right
 
 
 def dehyphenate_text(text: str) -> str:
-    """Join wrapped word-break hyphens when the next line continues lowercase."""
-    return _SOFT_DEHYPHEN.sub("", text)
+    """Join wrapped/spaced soft-hyphens while preserving German/English compounds."""
+    if not text:
+        return text
+    if "-" in text or "\u00ad" in text:
+        text = _NEWLINE_HYPHEN.sub(_join_newline_break, text)
+        text = text.replace("\u00ad", "")
+        text = _SPACE_HYPHEN.sub(_join_space_break, text)
+    if "." in text:
+        text = _GERMAN_ORDINAL_DATE.sub(r"\1. \2", text)
+    return text
 
 
 def normalize(text: str) -> str:
