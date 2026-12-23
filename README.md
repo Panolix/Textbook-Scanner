@@ -28,8 +28,8 @@ Prebuilt installers are available on [GitHub Releases](https://github.com/Panoli
 | Platform | Installer |
 | --- | --- |
 | Windows x64 | `TextbookScanner-<version>-windows-x64-setup.exe` — per-user Inno Setup wizard |
-| macOS 15+ (Apple Silicon) | `TextbookScanner_<version>_arm64.dmg` — drag **Textbook Scanner.app** to Applications |
-| Linux x64 (Debian/Ubuntu) | `TextbookScanner_<version>_amd64.deb` |
+| macOS 15+ (Apple Silicon) | `TextbookScanner-<version>-macos-arm64.dmg` — drag **Textbook Scanner.app** to Applications |
+| Linux x64 (Debian/Ubuntu) | `TextbookScanner-<version>-linux-amd64.deb` |
 
 ### Windows
 
@@ -49,7 +49,7 @@ xattr -dr com.apple.quarantine "/Applications/Textbook Scanner.app"
 Install the Debian package with:
 
 ```bash
-sudo apt install ./TextbookScanner_<version>_amd64.deb
+sudo apt install ./TextbookScanner-<version>-linux-amd64.deb
 ```
 
 App data (`projects/` and `data/`) lives in the OS user-data directory (`%LOCALAPPDATA%\Textbook Scanner`, `~/Library/Application Support/Textbook Scanner`, `$XDG_DATA_HOME/textbook-scanner`) for installed/macOS bundles. See [docs/PLATFORMS.md](docs/PLATFORMS.md) for platform details.

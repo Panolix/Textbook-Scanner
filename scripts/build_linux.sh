@@ -97,7 +97,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # ---- Debian/Ubuntu .deb --------------------------------------------------
 DEB_ROOT="$WORK/deb"
-DEB="$ROOT/dist/release/TextbookScanner_${VERSION}_amd64.deb"
+DEB="$ROOT/dist/release/TextbookScanner-${VERSION}-linux-amd64.deb"
 mkdir -p "$DEB_ROOT/DEBIAN" \
   "$DEB_ROOT/opt/textbook-scanner" \
   "$DEB_ROOT/usr/bin" \

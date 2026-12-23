@@ -63,15 +63,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION="${TAG#v}"
+          TAG="v${VERSION}"
           for _ in $(seq 1 90); do
             if gh release view "$TAG" >/dev/null 2>&1; then break; fi
             echo "Waiting for GitHub release $TAG..."
             sleep 10
           done
           gh release view "$TAG" >/dev/null
-          VERSION="${TAG#v}"
           gh release upload "$TAG" \
-            "dist/release/TextbookScanner_${VERSION}_amd64.deb" \
+            "dist/release/TextbookScanner-${VERSION}-linux-amd64.deb" \
             --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'
 
@@ -141,14 +142,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION="${TAG#v}"
+          TAG="v${VERSION}"
           for _ in $(seq 1 90); do
             if gh release view "$TAG" >/dev/null 2>&1; then break; fi
             echo "Waiting for GitHub release $TAG..."
             sleep 10
           done
           gh release view "$TAG" >/dev/null
-          VERSION="${TAG#v}"
           gh release upload "$TAG" \
-            "dist/release/TextbookScanner_${VERSION}_arm64.dmg" \
+            "dist/release/TextbookScanner-${VERSION}-macos-arm64.dmg" \
             --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'

@@ -1,6 +1,6 @@
 ; Per-user installation. Never delete or recursively uninstall user book/state folders.
 #ifndef AppVersion
-  #define AppVersion "1.1.12"
+  #define AppVersion "1.2.0"
 #endif
 #ifndef AppDir
   #error Supply /DAppDir with the verified one-folder release directory
@@ -22,8 +22,8 @@ AppPublisher=Panagiotis Smponias
 AppPublisherURL=https://github.com/Panolix/Textbook-Scanner
 AppSupportURL=https://github.com/Panolix/Textbook-Scanner/issues
 AppUpdatesURL=https://github.com/Panolix/Textbook-Scanner/releases
-AppCopyright=© 2025-2026 Panagiotis Smponias
-DefaultDirName={autopf}\Textbook Scanner
+AppCopyright=Copyright © 2025-2026 Panagiotis Smponias. Licensed under CC BY-NC-SA 4.0.
+DefaultDirName={localappdata}\Programs\Textbook Scanner
 DefaultGroupName=Textbook Scanner
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -42,8 +42,8 @@ VersionInfoVersion={#AppVersion}.0
 VersionInfoCompany=Panagiotis Smponias
 VersionInfoDescription=Textbook Scanner - camera pages to searchable PDF
 VersionInfoProductName=Textbook Scanner
-VersionInfoCopyright=© 2025-2026 Panagiotis Smponias
-Compression=lzma2
+VersionInfoCopyright=Copyright © 2025-2026 Panagiotis Smponias. Licensed under CC BY-NC-SA 4.0.
+Compression=lzma2/ultra64
 SolidCompression=yes
 CloseApplications=yes
 CloseApplicationsFilter=Textbook Scanner.exe
@@ -78,7 +78,7 @@ Name: "{group}\Uninstall Textbook Scanner"; Filename: "{uninstallexe}"; WorkingD
 Name: "{autodesktop}\Textbook Scanner"; Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; AppUserModelID: "Panolix.TextbookScanner"; Tasks: desktopicon; Check: not IsTestMode
 
 [Run]
-Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; Description: "Launch Textbook Scanner"; Flags: nowait postinstall skipifsilent unchecked; Check: not IsTestMode
+Filename: "{app}\Textbook Scanner.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Textbook Scanner}"; Flags: nowait postinstall skipifsilent; Check: not IsTestMode
 
 [Code]
 function IsTestMode: Boolean;

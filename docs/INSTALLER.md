@@ -6,11 +6,11 @@ follow the version being released:
 
 - **Windows:** `TextbookScanner-<version>-windows-x64-setup.exe` (per-user Inno Setup
   wizard), built by `.github/workflows/release.yml`.
-- **macOS 15+ (Apple Silicon / arm64):** `TextbookScanner_<version>_arm64.dmg`
+- **macOS 15+ (Apple Silicon / arm64):** `TextbookScanner-<version>-macos-arm64.dmg`
   — drag `Textbook Scanner.app` to Applications; a single native arm64 (CoreML)
   app bundle, built by `.github/workflows/release-unix.yml`. Intel Macs are not
   supported.
-- **Linux x86_64 (Debian/Ubuntu):** `TextbookScanner_<version>_amd64.deb`, built by
+- **Linux x86_64 (Debian/Ubuntu):** `TextbookScanner-<version>-linux-amd64.deb`, built by
   the same workflow. Local builds can also produce AppImage, RPM and tarball
   packages with `scripts/build_linux.sh`.
 

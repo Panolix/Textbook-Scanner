@@ -48,13 +48,14 @@ jobs:
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          $tag = "$env:INPUT_TAG".Trim()
-          if (-not $tag) {
-            $tag = $env:GITHUB_REF_NAME
+          $raw = "$env:INPUT_TAG".Trim()
+          if (-not $raw) {
+            $raw = $env:GITHUB_REF_NAME
           }
           $version = (uv run --locked python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])").Trim()
+          $tag = "v" + ($raw -replace '^v', '')
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
-            throw "Release tag must look like v1.2.3, got '$tag'"
+            throw "Release tag must look like v1.2.3 or 1.2.3, got '$raw'"
           }
           if ($tag -ne "v$version") {
             throw "Tag '$tag' does not match pyproject version '$version'"
@@ -145,9 +146,12 @@ jobs:
           $assets = @(
             "dist\release\TextbookScanner-$env:VERSION-windows-x64-setup.exe"
           )
-          $sourceNotes = "docs\RELEASE_$env:VERSION.md"
+          $sourceNotes = "docs\releases\v$env:VERSION.md"
           if (-not (Test-Path -LiteralPath $sourceNotes)) {
-            throw "Missing patch notes: $sourceNotes"
+            $sourceNotes = "docs\RELEASE_$env:VERSION.md"
+          }
+          if (-not (Test-Path -LiteralPath $sourceNotes)) {
+            throw "Missing patch notes: docs\releases\v$env:VERSION.md or docs\RELEASE_$env:VERSION.md"
           }
           $notes = Join-Path $env:RUNNER_TEMP "release-notes-$env:VERSION.md"
           Copy-Item -LiteralPath $sourceNotes -Destination $notes

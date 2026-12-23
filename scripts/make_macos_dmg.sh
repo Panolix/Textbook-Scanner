@@ -71,16 +71,11 @@ ln -s /Applications "$WORK/dmg/Applications"
 VOLNAME="Textbook Scanner"
 APP_NAME="Textbook Scanner.app"
 RW_DMG="$WORK/rw.dmg"
-hdiutil create -volname "$VOLNAME" -srcfolder "$WORK/dmg" -ov -format UDRW "$RW_DMG" >/dev/null
+hdiutil create -volname "$VOLNAME" -srcfolder "$WORK/dmg" -fs HFS+ -ov -format UDRW "$RW_DMG" >/dev/null
 
 MOUNT_DIR="$MOUNT_ROOT/$VOLNAME"
 mkdir -p "$MOUNT_DIR"
 hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" >/dev/null
-cp assets/TextbookScanner.icns "$MOUNT_DIR/.VolumeIcon.icns"
-if command -v SetFile >/dev/null 2>&1; then
-  SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns" || true
-  SetFile -a C "$MOUNT_DIR" || true
-fi
 layout_ok=0
 for attempt in 1 2 3; do
   if osascript <<EOF
@@ -118,10 +113,47 @@ fi
 detach_mount "$MOUNT_DIR"
 MOUNT_DIR=""
 
+# Apply the custom volume icon in a separate -nobrowse pass after Finder
+# finishes writing .DS_Store, matching the Tauri DMG pipeline.
+if ! command -v SetFile >/dev/null 2>&1 || ! command -v GetFileInfo >/dev/null 2>&1; then
+  echo "SetFile/GetFileInfo are required to set and verify the DMG volume icon" >&2
+  exit 1
+fi
+MOUNT_DIR="$MOUNT_ROOT/icon"
+mkdir -p "$MOUNT_DIR"
+hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -nobrowse -mountpoint "$MOUNT_DIR" >/dev/null
+cp assets/TextbookScanner.icns "$MOUNT_DIR/.VolumeIcon.icns"
+SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns"
+SetFile -a C "$MOUNT_DIR"
+sync
+detach_mount "$MOUNT_DIR"
+MOUNT_DIR=""
+
 mkdir -p dist/release
-DMG="dist/release/TextbookScanner_${VERSION}_arm64.dmg"
+DMG="dist/release/TextbookScanner-${VERSION}-macos-arm64.dmg"
 rm -f "$DMG"
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG" >/dev/null
+
+# Verify the custom volume icon persisted into the final compressed DMG.
+VERIFY_DIR="$MOUNT_ROOT/verify"
+mkdir -p "$VERIFY_DIR"
+hdiutil attach "$DMG" -readonly -nobrowse -noverify -noautoopen -mountpoint "$VERIFY_DIR" >/dev/null
+MOUNT_DIR="$VERIFY_DIR"
+if [[ ! -f "$VERIFY_DIR/.VolumeIcon.icns" ]]; then
+  echo "Final DMG is missing .VolumeIcon.icns: $DMG" >&2
+  exit 1
+fi
+if ! GetFileInfo -a "$VERIFY_DIR" | grep -q 'C'; then
+  echo "Final DMG volume root is missing the custom-icon attribute (C): $DMG" >&2
+  exit 1
+fi
+if ! GetFileInfo -c "$VERIFY_DIR/.VolumeIcon.icns" | grep -q 'icnC'; then
+  echo "Final DMG .VolumeIcon.icns is missing creator code icnC: $DMG" >&2
+  exit 1
+fi
+detach_mount "$VERIFY_DIR"
+MOUNT_DIR=""
+
 (
   cd dist/release
   shasum -a 256 "$(basename "$DMG")" > "SHA256SUMS-macos-arm64.txt"
