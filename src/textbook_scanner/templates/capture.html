@@ -324,7 +324,7 @@
       const pts = prim.points.map(mapPoint);
       const isSpine = prim.style === "spine";
       const closed = prim.closed === true || prim.type === "polygon";
-      ctx.strokeStyle = isSpine ? "#fbbf24" : (overlay.ready ? "#4ade80" : "#6aa6ff");
+      ctx.strokeStyle = isSpine ? "#fbbf24" : (overlay.ready ? "#4ade80" : "#38aee6");
       ctx.lineWidth = isSpine ? 2 : 2.5;
       ctx.setLineDash(isSpine ? [6, 4] : []);
       ctx.beginPath();
