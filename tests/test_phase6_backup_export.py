@@ -185,7 +185,10 @@ class Phase6Tests(unittest.TestCase):
             data={"title": "x" * 241, "source_dir": str(self.camera)},
             follow_redirects=False,
         )
-        self.assertEqual(too_long.status_code, 400)
+        self.assertEqual(too_long.status_code, 303)
+        self.assertIn("level=error", too_long.headers["location"])
+        self.assertIn("240", too_long.headers["location"])
+        self.assertEqual(len(db.list_projects()), 1)
         settings_resp = self.client.post(
             f"/projects/{pid}/settings",
             data={"source_dir": str(self.camera), "title": "y" * 241},
