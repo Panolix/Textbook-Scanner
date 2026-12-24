@@ -430,6 +430,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   padding-top: var(--s4);
   border-top: 1px solid var(--border);
 }
+.form-actions-pair { justify-content: stretch; }
+.form-actions-pair .btn { flex: 1 1 0; min-width: 0; }
 
 /* ---------- Buttons ---------- */
 
@@ -844,6 +846,10 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   .field-grid-2, .field-grid-3, .check-grid { grid-template-columns: 1fr; }
   .form-actions { justify-content: stretch; }
   .form-actions .btn { flex: 1; }
+}
+@media (max-width: 420px) {
+  .form-actions-pair { flex-wrap: wrap; }
+  .form-actions-pair .btn { flex-basis: 100%; }
 }
 
 /* Review keeps the established dark desktop workspace, with native focus isolation. */
