@@ -487,9 +487,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 }
 .btn-primary:hover,
 .btn-primary:focus-visible {
-  background: var(--accent);
+  background: #52c0f2;
   border-color: transparent;
-  filter: brightness(1.08);
 }
 .btn:focus-visible {
   outline: none;

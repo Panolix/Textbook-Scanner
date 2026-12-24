@@ -152,12 +152,16 @@ def create_project_route(
     if not title and clean_dir:
         title = Path(clean_dir).name or clean_dir
     if not title:
-        raise HTTPException(
-            status_code=400, detail="Title or source folder is required"
+        return redirect_url(
+            "/",
+            "Enter a book title or choose a camera photo folder.",
+            "error",
         )
     if len(title) > 240:
-        raise HTTPException(
-            status_code=400, detail="Title must be 240 characters or fewer"
+        return redirect_url(
+            "/",
+            "Title must be 240 characters or fewer.",
+            "error",
         )
     page_size = (
         page_size if page_size in settings.PAGE_SIZES or page_size == "auto" else "a4"

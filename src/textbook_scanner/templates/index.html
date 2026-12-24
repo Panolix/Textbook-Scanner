@@ -70,7 +70,7 @@
           <p class="card-sub">Step 1 lets you review spreads, DPI, and cleanup options before processing starts.</p>
         </div>
       </div>
-      <form method="post" action="/projects" class="settings-form">
+      <form id="new-book-form" method="post" action="/projects" class="settings-form" novalidate>
         <div class="field">
           <label class="field-label" for="new-source-dir">Camera photo folder</label>
           <div class="folder-field">
@@ -89,11 +89,31 @@
             <input name="author" placeholder="Optional">
           </label>
         </div>
+        <p id="new-book-error" class="hint calibration-notice hidden" role="alert">Enter a book title or choose a camera photo folder.</p>
         <div class="form-actions">
           <button class="btn btn-primary" type="submit">Continue to setup →</button>
           <a class="btn" href="/capture">Capture with Camera →</a>
         </div>
       </form>
+      <script>
+        (function () {
+          const form = document.getElementById("new-book-form");
+          const dir = document.getElementById("new-source-dir");
+          const title = document.getElementById("new-title");
+          const err = document.getElementById("new-book-error");
+          if (!form || !dir || !title || !err) return;
+          const clear = () => { if (dir.value.trim() || title.value.trim()) err.classList.add("hidden"); };
+          dir.addEventListener("input", clear);
+          title.addEventListener("input", clear);
+          form.addEventListener("submit", (e) => {
+            if (!dir.value.trim() && !title.value.trim()) {
+              e.preventDefault();
+              err.classList.remove("hidden");
+              dir.focus();
+            }
+          });
+        })();
+      </script>
     </section>
 
     <details class="card environment-panel">
