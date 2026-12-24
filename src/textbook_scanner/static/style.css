@@ -486,10 +486,11 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
   transition: background .14s ease, border-color .14s ease;
 }
-.btn:hover { background: #222e3c; border-color: #415164; }
+.btn:hover { background: #222e3c; border-color: #415164; text-decoration: none; }
 .btn-primary {
   background: var(--accent);
   border-color: transparent;
